@@ -249,19 +249,6 @@
       }
     },
     {
-      "project": "kith",
-      "journey": "home",
-      "url": "https://kith.significanthobbies.com/",
-      "budget_ms": 3000,
-      "expect": {
-        "content_type": "text/html",
-        "body_includes": [
-          "<title>Kith"
-        ],
-        "first_party_asset": false
-      }
-    },
-    {
       "project": "rolepatch",
       "journey": "home",
       "url": "https://rolepatch.com/",
