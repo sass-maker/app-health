@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { resolveMonitoringSource, type MonitoringBindings } from './monitoring-source.js';
 import { emptyState, runProbes, type ProbeState } from '../../probe/src/run.ts';
 import { journeyKey, parseSpec } from '../../probe/src/spec.ts';
+import { parseEdge, parseServerTiming } from '../../probe/src/response-timing.ts';
 import type { HttpResult, Measure } from '../../probe/src/types.d.ts';
 import type { ProbeLog } from '../../probe/src/emit.ts';
 import { reviewedMonitoringRevisions } from './monitoring-configuration.js';
@@ -39,6 +40,7 @@ export function workerMeasure(fetcher: typeof fetch, deadline: number): Measure 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.min(requestLimit, remaining));
     const phases: HttpResult['phases'] = { total_ms: 0 };
+    const metadata: Pick<HttpResult, 'serverMs' | 'edge'> = {};
     let response: Response | undefined;
     try {
       response = await fetcher(request.url, {
@@ -48,6 +50,8 @@ export function workerMeasure(fetcher: typeof fetch, deadline: number): Measure 
         signal: controller.signal,
       });
       phases.headers_ms = performance.now() - started;
+      metadata.serverMs = parseServerTiming(response.headers.get('server-timing'));
+      metadata.edge = parseEdge(response.headers.get('cf-ray'));
       const reader = response.body?.getReader();
       const chunks: Uint8Array[] = [];
       let size = 0;
@@ -58,7 +62,11 @@ export function workerMeasure(fetcher: typeof fetch, deadline: number): Measure 
           size += chunk.value.byteLength;
           if (size > request.maxBytes) {
             await reader.cancel();
-            return { failure: 'body_too_large', phases: { total_ms: performance.now() - started } };
+            return {
+              ...metadata,
+              failure: 'body_too_large',
+              phases: { ...phases, total_ms: performance.now() - started },
+            };
           }
           chunks.push(chunk.value);
         }
@@ -69,9 +77,11 @@ export function workerMeasure(fetcher: typeof fetch, deadline: number): Measure 
         contentType: response.headers.get('content-type') ?? undefined,
         body: Buffer.concat(chunks),
         phases,
+        ...metadata,
       };
     } catch {
       return {
+        ...metadata,
         failure: controller.signal.aborted
           ? runLimited
             ? 'run_deadline'

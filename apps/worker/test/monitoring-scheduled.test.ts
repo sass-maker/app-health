@@ -60,10 +60,30 @@ it('runs only an explicitly declared owned public check, persists incidents and 
       },
       now,
     );
-    fetcher.mockImplementation(async () => new Response('down', { status: 503 }));
+    fetcher.mockImplementation(
+      async () =>
+        new Response('down', {
+          status: 503,
+          headers: {
+            'server-timing': 'app;dur=63, total;dur=72.3;desc="synthetic detail"',
+            'cf-ray': '8f00aa11bb22cc33-BOM',
+          },
+        }),
+    );
     await runScheduledMonitoring(env, fetcher, now);
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0][0]).toBe('https://health.sassmaker.com/v1/health');
+    const receipt = sqlite
+      .prepare("SELECT props FROM log_events WHERE event = 'probe.result'")
+      .get();
+    expect(receipt?.props).not.toContain('8f00aa11bb22cc33');
+    expect(receipt?.props).not.toContain('synthetic detail');
+    expect(JSON.parse(String(receipt?.props))).toMatchObject({
+      edge: 'BOM',
+      server_ms: 72.3,
+      headers_ms: expect.any(Number),
+      body_ms: expect.any(Number),
+    });
     expect(
       (
         await readMonitoringReport(db, 'ws', now, undefined, { appId: 'app', environmentId: 'env' })

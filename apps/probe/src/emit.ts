@@ -154,6 +154,11 @@ export function resultLog(
       failure: observation.failure,
       http_status: observation.status,
       total_ms: observation.phases.total_ms,
+      headers_ms: observation.phases.headers_ms,
+      body_ms: observation.phases.body_ms,
+      asset_total_ms: observation.assetTotalMs,
+      server_ms: observation.serverMs,
+      edge: observation.edge,
       budget_ms: observation.journey.budget_ms,
     }),
   };
