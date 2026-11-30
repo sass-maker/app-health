@@ -1,7 +1,8 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { classifyError, measureHttp, parseEdge, parseServerTiming } from '../src/measure.ts';
+import { classifyError, measureHttp } from '../src/measure.ts';
+import { parseEdge, parseServerTiming } from '../src/response-timing.ts';
 
 let server: Server;
 let origin = '';

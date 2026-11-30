@@ -7,6 +7,7 @@
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { Socket } from 'node:net';
+import { parseEdge, parseServerTiming } from './response-timing.ts';
 import type { FailureKind, HttpResult, Phases, Measure } from './types.d.ts';
 export type { FailureKind, HttpResult, Measure } from './types.d.ts';
 
@@ -37,29 +38,6 @@ export function classifyError(
   if (marks.connect === undefined) return 'connect';
   if (https && marks.secure === undefined) return 'tls';
   return 'network';
-}
-
-/** Numeric `dur` of the `total` entry, else the largest entry. Names and descriptions are dropped. */
-export function parseServerTiming(header: string | string[] | undefined): number | undefined {
-  if (!header) return undefined;
-  const values = (Array.isArray(header) ? header.join(',') : header).split(',');
-  let total: number | undefined;
-  let largest: number | undefined;
-  for (const value of values) {
-    const [name, ...params] = value.trim().split(';');
-    const dur = params.map((param) => /^\s*dur=([0-9.]+)\s*$/.exec(param)?.[1]).find(Boolean);
-    const parsed = dur === undefined ? NaN : Number(dur);
-    if (!Number.isFinite(parsed)) continue;
-    if (name?.trim() === 'total') total = parsed;
-    largest = largest === undefined ? parsed : Math.max(largest, parsed);
-  }
-  const chosen = total ?? largest;
-  return chosen === undefined ? undefined : round(chosen);
-}
-
-export function parseEdge(header: string | string[] | undefined): string | undefined {
-  const value = Array.isArray(header) ? header[0] : header;
-  return value ? /-([A-Z]{3})$/.exec(value.trim())?.[1] : undefined;
 }
 
 function phasesFrom(marks: Marks, now: number): Phases {
