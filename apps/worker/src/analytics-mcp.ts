@@ -1,9 +1,12 @@
+import { EndpointQueryResponseV1, WINDOWS } from '@app-health/contracts';
 import type { OwnerIdentity } from './identity.js';
 import { readPublicJson } from './public-body.js';
 
 type Dispatch = (request: Request, owner: OwnerIdentity) => Promise<Response>;
 const versions = ['2025-03-26', '2025-06-18', '2025-11-25'];
 const scopeProperties = { app_id: { type: 'string' }, environment_id: { type: 'string' } };
+const DEFAULT_ENDPOINT_LIMIT = 25;
+const MAX_ENDPOINT_LIMIT = 50;
 const tools: {
   name: string;
   description: string;
@@ -34,6 +37,32 @@ const tools: {
     path: '/v1/apps',
     properties: {},
     required: [],
+  },
+  {
+    name: 'installation_status',
+    description:
+      'Read the backend installation state and first and last accepted request receipts for an authorized project environment.',
+    path: '/v1/installation/status',
+    properties: scopeProperties,
+    required: ['app_id', 'environment_id'],
+  },
+  {
+    name: 'request_health',
+    description:
+      'Read paginated backend request counts, error rates and latency by normalized route for an authorized environment. Returns aggregate measurements and sampling status. Follow next_offset for more routes.',
+    path: '/v1/endpoints',
+    properties: {
+      ...scopeProperties,
+      window: { enum: WINDOWS },
+      limit: {
+        type: 'integer',
+        minimum: 1,
+        maximum: MAX_ENDPOINT_LIMIT,
+        default: DEFAULT_ENDPOINT_LIMIT,
+      },
+      offset: { type: 'integer', minimum: 0, default: 0 },
+    },
+    required: ['app_id', 'environment_id'],
   },
   {
     name: 'traffic_report',
@@ -109,7 +138,7 @@ const rpcError = (id: unknown, code: number, message: string) =>
   json(200, { jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
 export function integrationSkill(owner: OwnerIdentity, origin: string) {
-  return `---\nname: app-health-instance\ndescription: Query this App Health instance and manage authorized conversion definitions.\n---\n\n# App Health\n\nUse the stateless Streamable HTTP MCP endpoint at ${origin}/v1/mcp.\nAuthenticate with Authorization: Bearer and an App Health workspace API token.\nKeep the token in your client's secret configuration. Never place it in browser storage, source control, prompts, URLs, or report output.\n\nThe token is restricted to these project/environment pairs:\n${(owner.apiScopes ?? []).map((scope) => `- ${scope.app_id} / ${scope.environment_id}`).join('\n')}\n\nAvailable reports include traffic and named events, archived goals/funnels/properties, and recorded revenue. Read sampling and source-coverage fields before interpreting counts. Revenue currencies remain separate. No provider completeness is inferred. For revenue_report, the default is custom recorded cashflows; pass basis=provider (or provider=stripe|polar|dodo) for connected-provider revenue and read coverage_note.\n\n${owner.apiPermission === 'manage' ? 'This token can also create, update and delete goals, funnels and saved segments.' : 'This token is read-only.'}\nIt cannot create API tokens, manage members or invitations, rotate ingest keys, or publish analytics shares.\n\nCall sites first, then a report with explicit app_id and environment_id. Use short periods when archive limits are reached. For conversion definitions, list_definitions precedes any mutation; reuse an existing definition id when updating.\n`;
+  return `---\nname: app-health-instance\ndescription: Query this App Health instance and manage authorized conversion definitions.\n---\n\n# App Health\n\nUse the stateless Streamable HTTP MCP endpoint at ${origin}/v1/mcp.\nAuthenticate with Authorization: Bearer and an App Health workspace API token.\nKeep the token in your client's secret configuration. Never place it in browser storage, source control, prompts, URLs, or report output.\n\nThe token is restricted to these project/environment pairs:\n${(owner.apiScopes ?? []).map((scope) => `- ${scope.app_id} / ${scope.environment_id}`).join('\n')}\n\nAvailable reports include traffic and named events, archived goals/funnels/properties, and recorded revenue. Read sampling and source-coverage fields before interpreting counts. Revenue currencies remain separate. No provider completeness is inferred. For revenue_report, the default is custom recorded cashflows; pass basis=provider (or provider=stripe|polar|dodo) for connected-provider revenue and read coverage_note.\n\n${owner.apiPermission === 'manage' ? 'This token can also create, update and delete goals, funnels and saved segments.' : 'This token is read-only.'}\nIt cannot create API tokens, manage members or invitations, rotate ingest keys, or publish analytics shares.\n\nCall sites first, then a report with explicit app_id and environment_id. Use installation_status to confirm the first and latest accepted backend request. Use request_health to inspect aggregated route measurements and follow next_offset to page. Use short periods when archive limits are reached. For conversion definitions, list_definitions precedes any mutation; reuse an existing definition id when updating.\n`;
 }
 
 function revenuePath(input: Record<string, unknown>) {
@@ -122,6 +151,32 @@ function revenuePath(input: Record<string, unknown>) {
   )
     throw new Error('Invalid revenue basis');
   return basis === 'provider' ? '/v1/analytics/provider-revenue' : '/v1/analytics/revenue';
+}
+
+function endpointPage(limit: unknown = DEFAULT_ENDPOINT_LIMIT, offset: unknown = 0) {
+  if (
+    typeof limit !== 'number' ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > MAX_ENDPOINT_LIMIT ||
+    typeof offset !== 'number' ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0
+  )
+    throw new Error('Invalid endpoint pagination');
+  return { limit, offset };
+}
+
+function endpointReport(body: unknown, { limit, offset }: ReturnType<typeof endpointPage>) {
+  const { endpoints, ...summary } = EndpointQueryResponseV1.parse(body);
+  const items = endpoints.slice(offset, offset + limit);
+  const end = offset + items.length;
+  return {
+    ...summary,
+    endpoints: items,
+    total_endpoints: endpoints.length,
+    next_offset: end < endpoints.length ? end : null,
+  };
 }
 
 async function callTool(params: unknown, owner: OwnerIdentity, origin: string, dispatch: Dispatch) {
@@ -142,13 +197,15 @@ async function callTool(params: unknown, owner: OwnerIdentity, origin: string, d
     tool.required.some((key) => input[key] === undefined)
   )
     throw new Error('Invalid tool arguments');
+  const { limit, offset, ...query } = input;
+  const page = name === 'request_health' ? endpointPage(limit, offset) : null;
   const target = new URL(name === 'revenue_report' ? revenuePath(input) : tool.path, origin);
   if (tool.write && input.id !== undefined) {
     if (typeof input.id !== 'string' || !/^[a-f0-9-]{36}$/.test(input.id))
       throw new Error('Invalid definition id');
     target.pathname += `/${input.id}`;
   }
-  for (const [key, value] of Object.entries(input)) {
+  for (const [key, value] of Object.entries(query)) {
     if (['definition', 'id', 'basis'].includes(key)) continue;
     if (key === 'filters') target.searchParams.set(key, JSON.stringify(value));
     else if (typeof value === 'string' || typeof value === 'number')
@@ -170,7 +227,15 @@ async function callTool(params: unknown, owner: OwnerIdentity, origin: string, d
     owner,
   );
   const body = await response.json();
-  return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: !response.ok };
+  return {
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify(page && response.ok ? endpointReport(body, page) : body),
+      },
+    ],
+    isError: !response.ok,
+  };
 }
 
 export async function handleAnalyticsMcp(
