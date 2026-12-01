@@ -1,0 +1,131 @@
+import { expect, it, vi } from 'vitest';
+import { EndpointQueryResponseV1, type EndpointAggregateV1 } from '@app-health/contracts';
+import { D1ControlPlane } from '../src/d1-adapter.js';
+import { D1EndpointWriter } from '../src/endpoint-durable.js';
+import worker, { type Env } from '../src/index.js';
+import { createApiToken } from '../src/workspace-access.js';
+import { analysisDatabase } from './analysis-sqlite.js';
+
+it('reads installation and paginated request measurements only for the authorized environment', async () => {
+  const { db, sqlite } = analysisDatabase();
+  const analytics = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    expect(url.hostname).toBe('api.cloudflare.com');
+    return Response.json({ data: [] });
+  });
+  try {
+    sqlite.exec(`
+      INSERT INTO environments(id, app_id, name, created_at) VALUES ('staging', 'app', 'staging', 1);
+      INSERT INTO keys (id, app_id, environment_id, verifier_hash, created_at)
+      VALUES ('synthetic-key', 'app', 'env', 'synthetic-verifier', 1);
+    `);
+    const scope = { app_id: 'app', environment_id: 'env' };
+    const token = await createApiToken(
+      db,
+      { id: 'user', label: 'Owner', workspaceId: 'ws', workspaceRole: 'owner' },
+      { name: 'Backend reader', permission: 'read', scopes: [scope] },
+    );
+    const env: Env = {
+      DB: db,
+      APP_HEALTH_DASHBOARD_HOST: 'dashboard.test',
+      APP_HEALTH_INGEST_HOST: 'ingest.test',
+      APP_HEALTH_INGEST_ORIGIN: 'https://ingest.test',
+      OWNER_AUTH_TOKEN: 'synthetic-backend-mcp-fixture',
+      CLOUDFLARE_ACCOUNT_ID: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      ANALYTICS_ENGINE_QUERY_TOKEN: 'synthetic',
+      TELEMETRY: { writeDataPoint() {} },
+    };
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const http = await worker.fetch(
+        new Request('https://dashboard.test/mcp', {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token.token}`,
+            accept: 'application/json, text/event-stream',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name, arguments: { ...scope, ...args } },
+          }),
+        }),
+        env,
+      );
+      expect(http.status).toBe(200);
+      return (await http.json()) as {
+        error?: { code: number };
+        result: { isError: boolean; content: { text: string }[] };
+      };
+    };
+
+    const waiting = await call('installation_status');
+    expect(waiting.result.isError).toBe(false);
+    expect(JSON.parse(waiting.result.content[0].text)).toMatchObject({
+      state: 'waiting',
+      first_seen: null,
+      last_seen: null,
+    });
+    const now = Date.now();
+    const at = now - 120_000;
+    const control = new D1ControlPlane(db, 'ws');
+    await control.recordIngest('app', 'env', 'worker', at);
+    const connected = await call('installation_status');
+    expect(JSON.parse(connected.result.content[0].text)).toMatchObject({
+      state: 'connected',
+      runtime: 'worker',
+      first_seen: at,
+      last_seen: at,
+    });
+
+    await new D1EndpointWriter(db).accept(
+      'app',
+      'env',
+      'worker',
+      undefined,
+      [
+        { event_id: 'failed', route: '/items/:id', status_code: 503 },
+        { event_id: 'passed', route: '/browse', status_code: 200 },
+      ].map((event) => ({ ...event, method: 'GET', timestamp: at, duration_ms: 25 })),
+      { now },
+    );
+    const direct = await worker.fetch(
+      new Request('https://dashboard.test/v1/endpoints?app_id=app&environment_id=env&window=15m', {
+        headers: { authorization: `Bearer ${token.token}` },
+      }),
+      env,
+    );
+    expect(direct.status).toBe(200);
+    const first = await call('request_health', { window: '15m', limit: 1 });
+    const second = await call('request_health', { window: '15m', limit: 1, offset: 1 });
+    expect(first).toMatchObject({ result: { isError: false } });
+    expect(second).toMatchObject({ result: { isError: false } });
+    const one = JSON.parse(first.result.content[0].text);
+    const two = JSON.parse(second.result.content[0].text);
+    expect(one).toMatchObject({ window: '15m', total_endpoints: 2, next_offset: 1 });
+    expect(two).toMatchObject({ window: '15m', total_endpoints: 2, next_offset: null });
+    const expected = EndpointQueryResponseV1.parse(await direct.json());
+    expect([...one.endpoints, ...two.endpoints]).toEqual(expected.endpoints);
+    expect(
+      [...one.endpoints, ...two.endpoints].map((e: EndpointAggregateV1) => e.route).sort(),
+    ).toEqual(['/browse', '/items/:id']);
+    expect([...one.endpoints, ...two.endpoints]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ route: '/items/:id', request_count: 1, error_count: 1 }),
+        expect.objectContaining({ route: '/browse', request_count: 1, error_count: 0 }),
+      ]),
+    );
+    expect((await call('request_health', { limit: 51 })).error?.code).toBe(-32602);
+    for (const name of ['installation_status', 'request_health']) {
+      const denied = (await call(name, { environment_id: 'staging' })).result;
+      expect(denied.isError).toBe(true);
+      expect(JSON.parse(denied.content[0].text)).toEqual({
+        error: 'Credential or workspace role does not permit this route',
+      });
+    }
+  } finally {
+    analytics.mockRestore();
+    sqlite.close();
+  }
+});
