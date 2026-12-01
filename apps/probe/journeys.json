@@ -570,6 +570,48 @@
       }
     },
     {
+      "project": "techdata",
+      "journey": "product-hunt-catalog-api",
+      "url": "https://data.highsignal.app/api/ph/catalog/1",
+      "budget_ms": 3000,
+      "expect": {
+        "content_type": "application/json",
+        "json": [
+          {
+            "path": "rows",
+            "min_items": 1
+          },
+          {
+            "path": "provenance.source",
+            "equals": "Product Hunt"
+          },
+          {
+            "path": "provenance.catalogPage",
+            "equals": 1
+          }
+        ]
+      }
+    },
+    {
+      "project": "techdata",
+      "journey": "nomad-place-api",
+      "url": "https://data.highsignal.app/api/nomad/places/bangkok-thailand",
+      "budget_ms": 3000,
+      "expect": {
+        "content_type": "application/json",
+        "json": [
+          {
+            "path": "data.slug",
+            "equals": "bangkok-thailand"
+          },
+          {
+            "path": "provenance.source",
+            "equals": "Nomads.com"
+          }
+        ]
+      }
+    },
+    {
       "project": "linkedin-insights",
       "journey": "home",
       "url": "https://linkedin.significanthobbies.com/",
