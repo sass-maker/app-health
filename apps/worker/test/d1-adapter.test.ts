@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { ListAppsResponseV1 } from '@app-health/contracts';
 import { AppHealthService } from '../src/service.js';
+import { D1Capabilities } from '../src/capability-store.js';
 import type { BucketRepository } from '../src/repository.js';
 import {
   D1ControlPlane,
@@ -85,6 +86,44 @@ class SQLiteD1 implements D1DatabaseLike {
 }
 
 describe('D1 control plane', () => {
+  it('coalesces capability freshness writes for an active scope without changing preferences', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      sqlite.exec(`CREATE TABLE environment_capabilities (
+        app_id TEXT, environment_id TEXT, capability TEXT, enabled INTEGER,
+        first_received_at INTEGER, last_received_at INTEGER,
+        PRIMARY KEY (app_id, environment_id, capability)
+      )`);
+      const capabilities = new D1Capabilities(new SQLiteD1(sqlite));
+      const changes = () => sqlite.prepare('SELECT total_changes() AS writes').get()?.writes;
+      const start = 120_000;
+      await capabilities.recordCapability('app', 'production', 'endpoints', start);
+      await capabilities.setCapabilities('app', 'production', []);
+      const before = changes();
+      for (let index = 1; index <= 300; index++) {
+        await capabilities.recordCapability('app', 'production', 'endpoints', start + index * 199);
+      }
+      await capabilities.recordCapability('app', 'production', 'endpoints', start - 1);
+      expect(changes()).toBe(before);
+      const first = (await capabilities.getCapabilities('app', 'production')).find(
+        (scope) => scope.id === 'endpoints',
+      );
+      expect(first).toMatchObject({
+        enabled: false,
+        first_received_at: start,
+        last_received_at: start,
+      });
+      await capabilities.recordCapability('app', 'production', 'endpoints', start + 60_000);
+      expect(changes()).toBe(Number(before) + 1);
+      const next = (await capabilities.getCapabilities('app', 'production')).find(
+        (scope) => scope.id === 'endpoints',
+      );
+      expect(next).toEqual({ ...first, last_received_at: start + 60_000 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('excludes archived projects from every owner inventory while preserving records', async () => {
     const sqlite = new DatabaseSync(':memory:');
     sqlite.exec(`CREATE TABLE apps (id TEXT PRIMARY KEY, name TEXT, created_at INTEGER, archived_at INTEGER);

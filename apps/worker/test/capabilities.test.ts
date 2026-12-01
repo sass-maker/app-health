@@ -133,7 +133,7 @@ describe('independent environment capability foundation', () => {
     expect(latest[0]).toMatchObject({
       enabled: false,
       first_received_at: 10,
-      last_received_at: 20,
+      last_received_at: 10,
     });
     expect(latest[2].first_received_at).toBe(11);
   });
