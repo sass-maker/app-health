@@ -15,6 +15,10 @@ a heartbeat every 30 seconds. Presence does not use the Queue or archive, and a
 workspace with no dashboard watcher avoids the live stream's frequent cleanup
 alarms. Reports use a 60-second workspace-scoped cache. Hidden dashboards stop analytics, project, setup, endpoint and log polling; analytics requests are aborted and live sockets close until the dashboard becomes visible again.
 
+App Health records the first capability receipt immediately and refreshes the timestamp at most
+once per minute per project, environment and capability. The setup and workspace freshness
+displays use this timestamp, which can lag the latest receipt by less than one minute.
+
 The Queue consumer hashes each batch identity into one of 16 stable shards per
 workspace. The shard writes SQLite stage rows before acknowledging Queue
 messages, so an R2 outage retries from the Durable Object alarm without losing the accepted stage. Queue delivery retries only if staging fails. It

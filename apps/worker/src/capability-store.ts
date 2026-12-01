@@ -2,6 +2,8 @@ import { CAPABILITY_IDS, type CapabilityId, type CapabilityState } from '@app-he
 import type { CapabilityRepository } from './repository.js';
 import type { D1DatabaseLike } from './d1-adapter.js';
 
+const CAPABILITY_REFRESH_INTERVAL_MS = 60_000;
+
 const empty = (id: CapabilityId): CapabilityState => ({
   id,
   enabled: false,
@@ -27,9 +29,18 @@ export class MemoryCapabilities implements CapabilityRepository {
   async recordCapability(app: string, env: string, id: CapabilityId, now: number) {
     const rows = this.read(app, env);
     const row = rows.find((candidate) => candidate.id === id)!;
-    if (row.first_received_at === null) row.enabled = true;
-    row.first_received_at ??= now;
-    row.last_received_at = Math.max(row.last_received_at ?? 0, now);
+    const firstReceipt = row.first_received_at === null;
+    if (firstReceipt) {
+      row.enabled = true;
+      row.first_received_at = now;
+    }
+    if (
+      firstReceipt ||
+      row.last_received_at === null ||
+      now - row.last_received_at >= CAPABILITY_REFRESH_INTERVAL_MS
+    ) {
+      row.last_received_at = Math.max(row.last_received_at ?? 0, now);
+    }
     this.rows.set(`${app}:${env}`, rows);
   }
 }
@@ -64,9 +75,19 @@ export class D1Capabilities implements CapabilityRepository {
   async recordCapability(app: string, env: string, id: CapabilityId, now: number) {
     await this.db
       .prepare(
-        'INSERT INTO environment_capabilities (app_id, environment_id, capability, enabled, first_received_at, last_received_at) VALUES (?, ?, ?, 1, ?, ?) ON CONFLICT(app_id, environment_id, capability) DO UPDATE SET enabled = CASE WHEN environment_capabilities.first_received_at IS NULL THEN 1 ELSE environment_capabilities.enabled END, first_received_at = COALESCE(environment_capabilities.first_received_at, excluded.first_received_at), last_received_at = MAX(COALESCE(environment_capabilities.last_received_at, 0), excluded.last_received_at)',
+        `INSERT INTO environment_capabilities
+           (app_id, environment_id, capability, enabled, first_received_at, last_received_at)
+         VALUES (?, ?, ?, 1, ?, ?)
+         ON CONFLICT(app_id, environment_id, capability) DO UPDATE SET
+           enabled = CASE WHEN environment_capabilities.first_received_at IS NULL
+                          THEN 1 ELSE environment_capabilities.enabled END,
+           first_received_at = COALESCE(environment_capabilities.first_received_at, excluded.first_received_at),
+           last_received_at = MAX(COALESCE(environment_capabilities.last_received_at, 0), excluded.last_received_at)
+         WHERE environment_capabilities.first_received_at IS NULL
+            OR environment_capabilities.last_received_at IS NULL
+            OR excluded.last_received_at - environment_capabilities.last_received_at >= ?`,
       )
-      .bind(app, env, id, now, now)
+      .bind(app, env, id, now, now, CAPABILITY_REFRESH_INTERVAL_MS)
       .run();
   }
 }
