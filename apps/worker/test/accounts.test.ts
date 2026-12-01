@@ -1330,7 +1330,7 @@ describe('Google account boundary with real D1 SQL', () => {
       created.app.id,
       staging.environment.id,
       'logs',
-      2000,
+      61_000,
     );
     const state = (await (await request(path)).json()) as {
       app_id: string;
@@ -1361,7 +1361,7 @@ describe('Google account boundary with real D1 SQL', () => {
     expect(state.capabilities.find((c) => c.id === 'logs')).toMatchObject({
       enabled: false,
       first_received_at: 1000,
-      last_received_at: 2000,
+      last_received_at: 61_000,
     });
     expect(state.capabilities.find((c) => c.id === 'analytics')?.first_received_at).toBeNull();
     const rotated = (await (

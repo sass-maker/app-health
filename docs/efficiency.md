@@ -15,10 +15,9 @@ a heartbeat every 30 seconds. Presence does not use the Queue or archive, and a
 workspace with no dashboard watcher avoids the live stream's frequent cleanup
 alarms. Reports use a 60-second workspace-scoped cache. Hidden dashboards stop analytics, project, setup, endpoint and log polling; analytics requests are aborted and live sockets close until the dashboard becomes visible again.
 
-Capability freshness records the first receipt immediately and refreshes a scope at most once
-per minute. The reported capability timestamp can lag the latest input by less than one minute.
-Backend installation receipts, endpoint aggregates, event storage and alert delivery still
-process each accepted batch through their existing paths.
+App Health records the first capability receipt immediately and refreshes the timestamp at most
+once per minute per project, environment and capability. The setup and workspace freshness
+displays use this timestamp, which can lag the latest receipt by less than one minute.
 
 The Queue consumer hashes each batch identity into one of 16 stable shards per
 workspace. The shard writes SQLite stage rows before acknowledging Queue
