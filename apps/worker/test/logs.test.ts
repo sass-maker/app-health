@@ -325,29 +325,34 @@ describe('log service and in-memory repository', () => {
     const routine = log(51, { event: 'traffic.summary', level: 'info' });
     const warning = log(52, { event: 'traffic.summary', level: 'warn' });
     const important = log(53, { event: 'checkout.failed', level: 'error' });
+    const cache = log(54, { event: 'web.cache.summary', level: 'debug' });
+    const timing = log(55, { event: 'api.stage_timing', level: 'debug' });
+    const diagnostics = [routine, cache, timing];
 
-    expect(await service.ingestLogs(SEED_KEY, batch([routine]), NOW)).toMatchObject({
+    expect(await service.ingestLogs(SEED_KEY, batch(diagnostics), NOW)).toMatchObject({
       ok: true,
-      accepted: 1,
+      accepted: 3,
       sinks: {},
     });
     expect(markSeen).not.toHaveBeenCalled();
     expect(recordLogs).not.toHaveBeenCalled();
     expect(recordCapability).not.toHaveBeenCalled();
 
-    const mixed = await service.ingestLogs(SEED_KEY, batch([routine, warning, important]), NOW);
+    const mixed = await service.ingestLogs(
+      SEED_KEY,
+      batch([...diagnostics, warning, important]),
+      NOW,
+    );
     expect(mixed.ok && mixed.sinks.store?.map((entry) => entry.log_id)).toEqual([
       warning.log_id,
       important.log_id,
     ]);
     expect(markSeen).toHaveBeenCalledTimes(1);
 
-    const optedIn = await service.ingestLogs(SEED_KEY, batch([routine]), NOW, [
-      { match: { source: 'server', event: 'traffic.summary' }, sinks: ['store'] },
+    const optedIn = await service.ingestLogs(SEED_KEY, batch(diagnostics), NOW, [
+      { match: { source: 'server', event: 'web.cache.summary' }, sinks: ['store'] },
     ]);
-    expect(optedIn.ok && optedIn.sinks.store?.map((entry) => entry.log_id)).toEqual([
-      routine.log_id,
-    ]);
+    expect(optedIn.ok && optedIn.sinks.store?.map((entry) => entry.log_id)).toEqual([cache.log_id]);
   });
 
   it('does not expose expired logs while physical cleanup is pending', async () => {

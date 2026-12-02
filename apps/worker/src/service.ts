@@ -70,6 +70,11 @@ export type LogIngestResult =
   | { ok: false; status: number; error: string; details?: string[] };
 
 const QUOTA_WINDOW_MS = 60 * 1000;
+const ROUTINE_SERVER_LOG_LEVELS = new Map<string, LogLevel>([
+  ['traffic.summary', 'info'],
+  ['web.cache.summary', 'debug'],
+  ['api.stage_timing', 'debug'],
+]);
 
 export type EndpointEvent = EventV1 & { upstream_sampled?: boolean };
 export type OtlpEndpointEvent = EndpointEvent & { environment?: string };
@@ -662,11 +667,8 @@ export class AppHealthService {
       .filter(
         (log) =>
           log.source !== 'server' ||
-          log.event !== 'traffic.summary' ||
-          log.level !== 'info' ||
-          routes.some(
-            (route) => route.match.event === 'traffic.summary' && logMatchesRoute(log, route),
-          ),
+          ROUTINE_SERVER_LOG_LEVELS.get(log.event) !== log.level ||
+          routes.some((route) => route.match.event === log.event && logMatchesRoute(log, route)),
       );
     // A batch of routine summaries has no sink by default. Acknowledge it
     // without writing retry receipts or capability state.
