@@ -150,6 +150,7 @@ function database() {
     '0015_response_payload_bytes.sql',
     '0045_endpoint_exact_degraded_threshold.sql',
     '0027_endpoint_cold_archives.sql',
+    '0046_endpoint_archive_formats.sql',
   ]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   }

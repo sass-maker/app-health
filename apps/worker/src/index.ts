@@ -1673,6 +1673,7 @@ const unmonitoredWorker = {
         Date.now() - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000,
         10_000,
       );
+      await control.cleanupTrafficSummariesExpired(Date.now() - 24 * 60 * 60 * 1000, 1_000);
       await control.cleanupBrowserQuotaExpired(Date.now() - 60 * 60 * 1000);
       if (env.APP_HEALTH_ACCOUNTS === 'enabled') {
         const accounts = await cleanupExpiredAccountRecords(env.DB);

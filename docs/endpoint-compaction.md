@@ -9,6 +9,11 @@ Recent reads stay on indexed D1. Minute aggregates remain hot for at least
 in D1. Compaction preserves the complete higher-resolution aggregate history
 in immutable, checksummed gzip objects. It never stores raw requests.
 
+Version 2 stores the series dimensions once and packs each bucket's counters
+into a fixed-order array. It also preserves the exact 1,000 ms measurements
+from migration 0045. Version 1 objects remain readable with the measurement
+coverage they originally recorded.
+
 Each partition contains one complete series in one closed UTC day. A scheduled
 invocation processes at most 32 partitions within a shared 10-second budget,
 stopping when idle or when a changed snapshot needs a later retry.
@@ -74,8 +79,8 @@ Inspect aggregate shadow/retired manifest counts to distinguish incomplete
 work from successful retirement.
 
 To stop new work, remove the activation flag while retaining the reader and
-the history binding. Do not roll back to a version without cold-history reads
-after any retirement. Preserve the bucket, manifests and daily aggregates.
+the history binding. After version 2 retirement, the reader must support both
+archive versions. Preserve the bucket, manifests and daily aggregates.
 If an object is unavailable, restore the exact checksummed object from recovery
 storage and verify it before retrying the read. Never substitute an empty
 object or delete a manifest to make a report appear healthy.

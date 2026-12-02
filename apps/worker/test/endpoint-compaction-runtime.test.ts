@@ -28,6 +28,7 @@ it('preserves historical endpoint reads through minute and hour retirement on re
       '0015_response_payload_bytes.sql',
       '0045_endpoint_exact_degraded_threshold.sql',
       '0027_endpoint_cold_archives.sql',
+      '0046_endpoint_archive_formats.sql',
     ]) {
       const schema = await readFile(new URL(`../migrations/${migration}`, import.meta.url), 'utf8');
       for (const sql of schema
@@ -60,7 +61,7 @@ it('preserves historical endpoint reads through minute and hour retirement on re
           method: 'GET',
           route: '/health',
           status_code: 503,
-          duration_ms: 25,
+          duration_ms: 1000,
           response_bytes: 150,
           upstream_sampled: true,
         },
@@ -91,6 +92,8 @@ it('preserves historical endpoint reads through minute and hour retirement on re
       upstream_sampled: true,
       response_bytes_sum: 225,
       response_bytes_measured: 2,
+      latency_h8_classified_count: 1,
+      latency_exact_1000ms_count: 1,
     });
     for (let index = 0; index < 4; index += 1) {
       const result = await compactEndpointRollupPartition({

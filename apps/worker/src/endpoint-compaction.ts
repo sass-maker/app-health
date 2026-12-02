@@ -25,6 +25,8 @@ const COUNTERS = [
   'request_count',
   'error_count',
   'response_bytes_measured',
+  'h8_classified_count',
+  'h8_exact_1000ms_count',
   ...Array.from({ length: 16 }, (_, index) => `h${index}`),
 ];
 const SUMS = [...COUNTERS, 'duration_sum_ms', 'response_bytes_sum'];

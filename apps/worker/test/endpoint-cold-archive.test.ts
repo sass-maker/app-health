@@ -158,6 +158,8 @@ function row(overrides: Partial<EndpointRollupColdRow> = {}): EndpointRollupCold
     h6: 0,
     h7: 0,
     h8: 0,
+    h8_classified_count: 0,
+    h8_exact_1000ms_count: 0,
     h9: 0,
     h10: 0,
     h11: 0,
@@ -169,7 +171,7 @@ function row(overrides: Partial<EndpointRollupColdRow> = {}): EndpointRollupCold
   };
 }
 
-function database() {
+function database(applyArchiveUpgrade = true) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON');
   sqlite.exec(
@@ -193,7 +195,17 @@ function database() {
   sqlite.exec(
     readFileSync(new URL('../migrations/0027_endpoint_cold_archives.sql', import.meta.url), 'utf8'),
   );
+  if (applyArchiveUpgrade) upgradeArchiveFormats(sqlite);
   return { sqlite, db: new SQLiteD1(sqlite) };
+}
+
+function upgradeArchiveFormats(sqlite: DatabaseSync) {
+  sqlite.exec(
+    readFileSync(
+      new URL('../migrations/0046_endpoint_archive_formats.sql', import.meta.url),
+      'utf8',
+    ),
+  );
 }
 
 function toBytes(value: Uint8Array): ArrayBuffer {
@@ -218,7 +230,7 @@ describe('verified endpoint cold archives', () => {
     const r2 = new FakeR2();
     r2.loseNextPutResponse = true;
     const rows = [
-      row(),
+      row({ h8: 1, h15: 0, h8_classified_count: 1, h8_exact_1000ms_count: 1 }),
       row({
         bucket_start: DAY + 60_000,
         last_seen: DAY + 119_000,
@@ -237,6 +249,7 @@ describe('verified endpoint cold archives', () => {
     });
     expect(manifest.source_removed_at).toBeNull();
     expect(manifest.row_count).toBe(2);
+    expect(manifest.schema_version).toBe(2);
     expect(await readEndpointColdArchiveRows(bucket(r2), manifest)).toEqual(rows);
     const legacy = await archiveEndpointRollupSnapshot(bucket(r2), db, {
       range: RANGE,
@@ -346,6 +359,70 @@ describe('verified endpoint cold archives', () => {
     await expect(readEndpointColdArchiveRows(bucket(r2), manifest)).rejects.toThrow(
       'gzip is invalid or exceeds its byte limit',
     );
+  });
+
+  it('preserves a retired version-one manifest and reads its original measurement coverage', async () => {
+    const { sqlite, db } = database(false);
+    databases.push(sqlite);
+    const r2 = new FakeR2();
+    const original = row({ h8: 1, h15: 0 });
+    const { h8_classified_count, h8_exact_1000ms_count, ...oldRow } = original;
+    expect(h8_classified_count).toBe(0);
+    expect(h8_exact_1000ms_count).toBe(0);
+    const canonical = JSON.stringify({
+      format: 'app-health-endpoint-rollups',
+      schema_version: 1,
+      range: RANGE,
+      rows: [
+        Object.fromEntries(Object.entries(oldRow).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+      ],
+    });
+    const compressed = new Uint8Array(
+      await new Response(
+        new Blob([canonical]).stream().pipeThrough(new CompressionStream('gzip')),
+      ).arrayBuffer(),
+    );
+    const digest = await sha256(compressed);
+    const manifest: EndpointColdArchiveManifest = {
+      ...RANGE,
+      object_key: endpointColdArchiveObjectKey({ ...RANGE, content_sha256: digest }),
+      content_sha256: digest,
+      row_count: 1,
+      uncompressed_bytes: new TextEncoder().encode(canonical).byteLength,
+      compressed_bytes: compressed.byteLength,
+      schema_version: 1,
+      completed_at: DAY,
+      source_removed_at: DAY,
+    };
+    r2.objects.set(manifest.object_key, { bytes: compressed });
+    sqlite
+      .prepare(
+        `INSERT INTO endpoint_cold_archives
+        (object_key,app_id,environment_id,resolution_ms,bucket_from,bucket_to,content_sha256,
+         row_count,uncompressed_bytes,compressed_bytes,schema_version,completed_at,source_removed_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        manifest.object_key,
+        manifest.app_id,
+        manifest.environment_id,
+        manifest.resolution_ms,
+        manifest.bucket_from,
+        manifest.bucket_to,
+        manifest.content_sha256,
+        manifest.row_count,
+        manifest.uncompressed_bytes,
+        manifest.compressed_bytes,
+        manifest.schema_version,
+        manifest.completed_at,
+        manifest.source_removed_at,
+      );
+    upgradeArchiveFormats(sqlite);
+    const persisted = await db.prepare('SELECT * FROM endpoint_cold_archives').bind().first();
+    expect(persisted).toEqual(manifest);
+    await expect(
+      readEndpointColdArchiveRows(bucket(r2), persisted as EndpointColdArchiveManifest),
+    ).resolves.toEqual([original]);
   });
 
   it('enforces the maximum snapshot row count before storage', async () => {
