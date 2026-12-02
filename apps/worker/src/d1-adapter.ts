@@ -49,7 +49,7 @@ import type {
   SetupRepository,
   WorkspaceHealthRepository,
 } from './repository.js';
-import { MAX_ENVIRONMENTS_PER_APP } from './repository.js';
+import { MAX_ENVIRONMENTS_PER_APP, TELEMETRY_METADATA_REFRESH_MS } from './repository.js';
 import { D1WorkspaceHealth } from './workspace-health.js';
 
 export interface D1RunResult {
@@ -638,9 +638,18 @@ export class D1ControlPlane
   async recordIngest(appId: string, envId: string, runtime: Runtime, now: number): Promise<void> {
     await this.db
       .prepare(
-        'INSERT INTO installation_status (app_id, environment_id, runtime, first_seen, last_seen) VALUES (?, ?, ?, ?, ?) ON CONFLICT(app_id, environment_id) DO UPDATE SET runtime = excluded.runtime, first_seen = COALESCE(installation_status.first_seen, excluded.first_seen), last_seen = excluded.last_seen',
+        `INSERT INTO installation_status (app_id, environment_id, runtime, first_seen, last_seen)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(app_id, environment_id) DO UPDATE SET
+           runtime = excluded.runtime,
+           first_seen = COALESCE(installation_status.first_seen, excluded.first_seen),
+           last_seen = excluded.last_seen
+         WHERE installation_status.last_seen IS NULL
+            OR excluded.last_seen >= installation_status.last_seen + ?
+            OR (installation_status.runtime IS NOT excluded.runtime
+                AND excluded.last_seen >= installation_status.last_seen)`,
       )
-      .bind(appId, envId, runtime, now, now)
+      .bind(appId, envId, runtime, now, now, TELEMETRY_METADATA_REFRESH_MS)
       .run();
   }
 
@@ -992,9 +1001,23 @@ export class D1ControlPlane
       [...unique.values()].map((endpoint) =>
         this.db
           .prepare(
-            'INSERT INTO observed_endpoints (app_id, environment_id, method, route, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(app_id, environment_id, method, route) DO UPDATE SET first_seen = MIN(observed_endpoints.first_seen, excluded.first_seen), last_seen = MAX(observed_endpoints.last_seen, excluded.last_seen)',
+            `INSERT INTO observed_endpoints (app_id, environment_id, method, route, first_seen, last_seen)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(app_id, environment_id, method, route) DO UPDATE SET
+               first_seen = MIN(observed_endpoints.first_seen, excluded.first_seen),
+               last_seen = MAX(observed_endpoints.last_seen, excluded.last_seen)
+             WHERE excluded.first_seen < observed_endpoints.first_seen
+                OR excluded.last_seen >= observed_endpoints.last_seen + ?`,
           )
-          .bind(appId, envId, endpoint.method, endpoint.route, endpoint.first, endpoint.last),
+          .bind(
+            appId,
+            envId,
+            endpoint.method,
+            endpoint.route,
+            endpoint.first,
+            endpoint.last,
+            TELEMETRY_METADATA_REFRESH_MS,
+          ),
       ),
     );
     if (results.some((result) => !result.success))

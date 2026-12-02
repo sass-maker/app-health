@@ -275,6 +275,10 @@ export interface WorkspaceHealthRepository {
 
 export const MAX_ENVIRONMENTS_PER_APP = 20;
 
+// Receipt timestamps describe recent activity. Persist a refresh at most once
+// per minute for an unchanged status, well inside the installation stale window.
+export const TELEMETRY_METADATA_REFRESH_MS = 60_000;
+
 /** Aggregate of all V0 repositories. The in-memory adapter implements this. */
 export interface AppHealthRepositories {
   durableEndpoints?: DurableEndpointWriter;

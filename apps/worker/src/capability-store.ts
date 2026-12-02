@@ -1,5 +1,6 @@
 import { CAPABILITY_IDS, type CapabilityId, type CapabilityState } from '@app-health/contracts';
 import type { CapabilityRepository } from './repository.js';
+import { TELEMETRY_METADATA_REFRESH_MS } from './repository.js';
 import type { D1DatabaseLike } from './d1-adapter.js';
 
 const empty = (id: CapabilityId): CapabilityState => ({
@@ -64,9 +65,18 @@ export class D1Capabilities implements CapabilityRepository {
   async recordCapability(app: string, env: string, id: CapabilityId, now: number) {
     await this.db
       .prepare(
-        'INSERT INTO environment_capabilities (app_id, environment_id, capability, enabled, first_received_at, last_received_at) VALUES (?, ?, ?, 1, ?, ?) ON CONFLICT(app_id, environment_id, capability) DO UPDATE SET enabled = CASE WHEN environment_capabilities.first_received_at IS NULL THEN 1 ELSE environment_capabilities.enabled END, first_received_at = COALESCE(environment_capabilities.first_received_at, excluded.first_received_at), last_received_at = MAX(COALESCE(environment_capabilities.last_received_at, 0), excluded.last_received_at)',
+        `INSERT INTO environment_capabilities
+           (app_id, environment_id, capability, enabled, first_received_at, last_received_at)
+         VALUES (?, ?, ?, 1, ?, ?)
+         ON CONFLICT(app_id, environment_id, capability) DO UPDATE SET
+           enabled = CASE WHEN environment_capabilities.first_received_at IS NULL THEN 1 ELSE environment_capabilities.enabled END,
+           first_received_at = COALESCE(environment_capabilities.first_received_at, excluded.first_received_at),
+           last_received_at = MAX(COALESCE(environment_capabilities.last_received_at, 0), excluded.last_received_at)
+         WHERE environment_capabilities.first_received_at IS NULL
+            OR environment_capabilities.last_received_at IS NULL
+            OR excluded.last_received_at >= environment_capabilities.last_received_at + ?`,
       )
-      .bind(app, env, id, now, now)
+      .bind(app, env, id, now, now, id === 'endpoints' ? TELEMETRY_METADATA_REFRESH_MS : 0)
       .run();
   }
 }

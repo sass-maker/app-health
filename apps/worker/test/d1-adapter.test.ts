@@ -2,6 +2,7 @@ import { portfolioFixture } from './portfolio-fixture.js';
 import { describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { ListAppsResponseV1 } from '@app-health/contracts';
+import { D1Capabilities } from '../src/capability-store.js';
 import { AppHealthService } from '../src/service.js';
 import type { BucketRepository } from '../src/repository.js';
 import {
@@ -328,7 +329,15 @@ describe('D1 control plane', () => {
 
     expect(db.statements).toHaveLength(2);
     expect(db.statements[0].sql).toContain('INSERT INTO observed_endpoints');
-    expect(db.statements[0].values).toEqual(['app-1', 'env-1', 'GET', '/users/:id', 100, 200]);
+    expect(db.statements[0].values).toEqual([
+      'app-1',
+      'env-1',
+      'GET',
+      '/users/:id',
+      100,
+      200,
+      60_000,
+    ]);
     expect(JSON.stringify(db.statements.map(({ sql, values }) => ({ sql, values })))).not.toMatch(
       /status_code|duration_ms|payload|headers/,
     );
@@ -338,6 +347,68 @@ describe('D1 control plane', () => {
       { method: 'GET', route: '/users/:id', first_seen: 100, last_seen: 200 },
     ]);
     expect(db.statements.at(-1)?.values).toEqual(['app-1', 'env-1']);
+  });
+
+  it('coalesces frequent D1 metadata writes while retaining receipt and inventory boundaries', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE installation_status (app_id TEXT, environment_id TEXT, runtime TEXT,
+        first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (app_id, environment_id));
+      CREATE TABLE environment_capabilities (app_id TEXT, environment_id TEXT, capability TEXT,
+        enabled INTEGER, first_received_at INTEGER, last_received_at INTEGER,
+        PRIMARY KEY (app_id, environment_id, capability));
+      CREATE TABLE observed_endpoints (app_id TEXT, environment_id TEXT, method TEXT, route TEXT,
+        first_seen INTEGER, last_seen INTEGER, PRIMARY KEY (app_id, environment_id, method, route));
+    `);
+    const db = new SQLiteD1(sqlite);
+    const control = new D1ControlPlane(db);
+    const capabilities = new D1Capabilities(db);
+    const start = 200_000;
+
+    for (let second = 0; second <= 60; second++) {
+      const timestamp = start + second * 1000;
+      await control.recordIngest('app', 'env', 'worker', timestamp);
+      await capabilities.recordCapability('app', 'env', 'endpoints', timestamp);
+      await control.recordObserved('app', 'env', [{ method: 'GET', route: '/health', timestamp }]);
+    }
+    expect(sqlite.prepare('SELECT total_changes() AS writes').get()?.writes).toBe(6);
+    expect(
+      (await capabilities.getCapabilities('app', 'env')).find((row) => row.id === 'endpoints'),
+    ).toMatchObject({
+      enabled: true,
+      first_received_at: start,
+      last_received_at: start + 60_000,
+    });
+
+    await capabilities.setCapabilities('app', 'env', []);
+    await capabilities.recordCapability('app', 'env', 'endpoints', start + 120_000);
+    expect(
+      (await capabilities.getCapabilities('app', 'env')).find((row) => row.id === 'endpoints'),
+    ).toMatchObject({
+      enabled: false,
+      last_received_at: start + 120_000,
+    });
+    await control.recordObserved('app', 'env', [
+      { method: 'GET', route: '/health', timestamp: start - 1 },
+    ]);
+    await control.recordObserved('app', 'env', [
+      { method: 'POST', route: '/orders', timestamp: start + 61_000 },
+    ]);
+    expect(await control.listObserved('app', 'env')).toEqual([
+      { method: 'GET', route: '/health', first_seen: start - 1, last_seen: start + 60_000 },
+      { method: 'POST', route: '/orders', first_seen: start + 61_000, last_seen: start + 61_000 },
+    ]);
+
+    await control.recordIngest('app', 'env', 'node', start + 61_000);
+    await control.recordIngest('app', 'env', 'go', start - 1);
+    expect(
+      sqlite.prepare('SELECT runtime, first_seen, last_seen FROM installation_status').get(),
+    ).toMatchObject({
+      runtime: 'node',
+      first_seen: start,
+      last_seen: start + 61_000,
+    });
+    sqlite.close();
   });
 
   it('lists only scoped recent failures with a server-provided bound', async () => {
