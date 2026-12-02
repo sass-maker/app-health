@@ -98,7 +98,7 @@
     {
       "project": "high-signal",
       "journey": "home",
-      "url": "https://highsignal.app/",
+      "url": "https://highsignal.app/daily/",
       "budget_ms": 3000,
       "expect": {
         "content_type": "text/html",
