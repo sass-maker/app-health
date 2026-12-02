@@ -76,7 +76,7 @@ export class D1Capabilities implements CapabilityRepository {
             OR environment_capabilities.last_received_at IS NULL
             OR excluded.last_received_at >= environment_capabilities.last_received_at + ?`,
       )
-      .bind(app, env, id, now, now, TELEMETRY_METADATA_REFRESH_MS)
+      .bind(app, env, id, now, now, id === 'endpoints' ? TELEMETRY_METADATA_REFRESH_MS : 0)
       .run();
   }
 }
