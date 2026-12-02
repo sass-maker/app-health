@@ -119,8 +119,9 @@ Logs tab.
 Failures keep 24 hours because they are high-volume and derived. Logs are
 low-volume and hand-picked, so a month is enough to answer "what happened last
 week" without an unbounded table. Routine server `traffic.summary` info events
-keep 24 hours. The hourly job prunes them in bounded batches and retains the
-ordinary 30-day window for warnings, errors and other application logs.
+are acknowledged without writing to D1 unless a matching rule explicitly names
+that event. Stored summaries keep 24 hours. The hourly job retains the ordinary
+30-day window for warnings, errors and other application logs.
 
 ### 2026-09-05 Browser logs use a separate public key, never the ingest key
 
