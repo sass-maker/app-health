@@ -129,6 +129,7 @@ const candidateNames: Readonly<Record<string, string>> = {
 };
 
 const productsWithoutCandidate = [
+  'domain-inbox',
   'site-health',
   'chatgpt-connections',
   'fleet-social',
@@ -146,6 +147,7 @@ const productsWithoutCandidate = [
 
 /** These products have no visitor-facing primary action in their current form. */
 export const DAILY_CTA_NOT_APPLICABLE_IDS = [
+  'domain-inbox',
   'site-health',
   'chatgpt-connections',
   'fleet-social',

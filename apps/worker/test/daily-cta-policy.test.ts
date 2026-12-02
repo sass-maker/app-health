@@ -7,8 +7,8 @@ import {
 } from '../src/daily-cta-policy.js';
 
 describe('daily CTA policy', () => {
-  it('covers the 55-product rollout scope while distinguishing verified events from candidates', () => {
-    expect(Object.keys(DAILY_CTA_POLICY)).toHaveLength(55);
+  it('covers the rollout scope while distinguishing verified events from candidates', () => {
+    expect(Object.keys(DAILY_CTA_POLICY)).toHaveLength(56);
     expect(
       Object.values(DAILY_CTA_POLICY).filter((policy) => policy.qualification === 'candidate_only'),
     ).toHaveLength(0);
@@ -33,10 +33,16 @@ describe('daily CTA policy', () => {
       qualification: 'not_applicable',
       qualifiedAppHealthEvents: [],
     });
-    expect(DAILY_CTA_NOT_APPLICABLE_IDS).toHaveLength(7);
+    expect(DAILY_CTA_POLICY['domain-inbox']).toEqual({
+      clarityCandidate: null,
+      qualification: 'not_applicable',
+      qualifiedAppHealthEvents: [],
+    });
+    expect(DAILY_CTA_NOT_APPLICABLE_IDS).toContain('domain-inbox');
+    expect(DAILY_CTA_NOT_APPLICABLE_IDS).toHaveLength(8);
     expect(
       Object.values(DAILY_CTA_POLICY).filter((policy) => policy.qualification === 'not_applicable'),
-    ).toHaveLength(7);
+    ).toHaveLength(8);
     expect(
       Object.values(DAILY_CTA_POLICY)
         .filter((policy) => policy.qualification === 'verified')
