@@ -4,29 +4,31 @@ Tracking and production approval: [#130](https://github.com/sass-maker/app-healt
 
 ## Source behavior
 
-Recent reads stay on indexed D1. Minute aggregates remain hot for at least
-35 days, hourly aggregates for at least 400 days, and daily aggregates remain
+Recent reads stay on indexed D1. With grouped compaction, minute aggregates
+remain hot for at least seven days, hourly aggregates for at least 400 days, and daily aggregates remain
 in D1. Compaction preserves the complete higher-resolution aggregate history
 in immutable, checksummed gzip objects. It never stores raw requests.
 
-Version 2 stores the series dimensions once and packs each bucket's counters
-into a fixed-order array. It also preserves the exact 1,000 ms measurements
-from migration 0045. Version 1 objects remain readable with the measurement
-coverage they originally recorded.
+Version 3 packs the minute rows of one application environment and UTC hour
+together, with each series' dimensions written once. Versions 2 and 3 preserve
+the exact 1,000 ms measurements from migration 0045. Version 1 objects remain
+readable with their original measurement coverage.
 
-Each partition contains one complete series in one closed UTC day. A scheduled
-invocation processes at most 32 partitions within a shared 10-second budget,
-stopping when idle or when a changed snapshot needs a later retry.
-It checks the hourly/daily successor counters, histograms, bytes, sampling and
-last-seen values, writes and reads back the archive, and records a shadow
+Minute compaction verifies each included series against its hourly rollup.
+Hourly compaction still handles one complete series per UTC day and verifies
+it against the daily rollup. A scheduled invocation processes at most 32
+partitions within a shared 10-second budget. It checks counters, histograms,
+bytes, sampling and last-seen values, writes and reads back the archive, and records a shadow
 manifest. Only a transaction that still matches every source field and the
 complete partition size can mark the manifest retired and remove its rows.
 Concurrent attempts, a changed snapshot and failed verification preserve hot
 data. Readers select hot data and retired manifests in the same D1 transaction
 before loading immutable objects, so retirement cannot double counts.
 
-Limits per partition: 1,440 rows; 8 MiB uncompressed; 4 MiB gzip; 1.9 MB
-retirement SQL payload; 10 seconds by default. A late upload completion can
+Limits per partition are 2,000 minute rows for an environment hour and 1,440
+rows for a single series, with 8 MiB uncompressed, 4 MiB gzip, and a 1.9 MB
+retirement SQL payload. A dense minute hour falls back to one complete series
+for that hour until the remaining group fits. A late upload completion can
 record a verified shadow, but cannot start retirement after the time budget.
 An already issued D1 transaction may complete after the caller times out;
 retry uses the durable manifest and source rows to determine progress.
@@ -40,8 +42,8 @@ is an explicit coverage limit, not a claim of unlimited archive querying.
 ## Evidence collected September 30, 2026
 
 A read-only production query found 20,882 minute, 4,002 hourly and 1,174 daily
-rollup rows. None were older than 35 days, so no source rows are currently
-eligible for the proposed retention policy. The database size reported by D1
+rollup rows. At the time, none were older than the original 35-day policy.
+The database size reported by D1
 was 99,819,520 bytes; this includes other tables and is not endpoint-only size.
 
 A synthetic 1,440-row minute partition used 797,761 bytes of row JSON and
@@ -69,6 +71,11 @@ reviewed production setup; source approval alone does not activate retirement.
    and historical report bounds. Activate scheduled retirement only after this
    evidence and explicit activation approval.
 
+When upgrading an existing endpoint archive, apply migration
+`0046_endpoint_archive_formats.sql` before releasing the grouped reader and
+writer. Keep the existing archive binding and use the same readback and recovery
+checks for the first grouped retirement.
+
 ## Operational recovery
 
 The durable checkpoint is `endpoint_cold_archives.source_removed_at`: NULL
@@ -79,8 +86,9 @@ Inspect aggregate shadow/retired manifest counts to distinguish incomplete
 work from successful retirement.
 
 To stop new work, remove the activation flag while retaining the reader and
-the history binding. After version 2 retirement, the reader must support both
-archive versions. Preserve the bucket, manifests and daily aggregates.
+the history binding. After grouped retirement, the reader must support
+all archive versions present in the manifests. Preserve the bucket, manifests
+and daily aggregates.
 If an object is unavailable, restore the exact checksummed object from recovery
 storage and verify it before retrying the read. Never substitute an empty
 object or delete a manifest to make a report appear healthy.
