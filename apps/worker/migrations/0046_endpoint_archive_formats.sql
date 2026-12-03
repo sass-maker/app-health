@@ -12,7 +12,7 @@ CREATE TABLE endpoint_cold_archives_v2 (
   row_count INTEGER NOT NULL CHECK (row_count > 0),
   uncompressed_bytes INTEGER NOT NULL CHECK (uncompressed_bytes > 0),
   compressed_bytes INTEGER NOT NULL CHECK (compressed_bytes > 0),
-  schema_version INTEGER NOT NULL CHECK (schema_version IN (1, 2)),
+  schema_version INTEGER NOT NULL CHECK (schema_version IN (1, 2, 3)),
   completed_at INTEGER NOT NULL CHECK (completed_at >= 0),
   source_removed_at INTEGER CHECK (source_removed_at IS NULL OR source_removed_at >= completed_at),
   UNIQUE (app_id, environment_id, resolution_ms, bucket_from, bucket_to, content_sha256),

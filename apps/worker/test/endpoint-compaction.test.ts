@@ -211,6 +211,48 @@ afterEach(() => {
 });
 
 describe('endpoint rollup compaction', () => {
+  it('retains exact minute reads for more routes than the previous cold-object cap', async () => {
+    const { sqlite, db } = database();
+    databases.push(sqlite);
+    const r2 = new FakeR2();
+    const bucket = r2Bucket(r2);
+    const now = DAY + 8 * 86_400_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const events = Array.from({ length: 150 }, (_, index) => ({
+      ...measurement(`route-${index}`, DAY + 30_000, index % 2 ? 1_000 : 1_001),
+      route: `/route-${index}`,
+    }));
+    await new D1EndpointWriter(db).accept(APP, ENV, 'node', 'release-compaction', events, {
+      now,
+      batchId: 'grouped-minutes',
+    });
+    const before = await readEndpointBuckets(db, APP, ENV, DAY, DAY + 60_000, bucket);
+    expect(before).toHaveLength(150);
+    sqlite.exec(`UPDATE endpoint_rollups SET h8_exact_1000ms_count = 0
+      WHERE route = '/route-1' AND resolution_ms = 3600000`);
+    await expect(
+      compactEndpointRollupPartition({ db, bucket, now, retire: true, groupMinutes: true }),
+    ).rejects.toThrow('Endpoint grouped hour aggregate mismatch');
+    expect(await countRows(sqlite, 60_000)).toBe(150);
+    expect(r2.objects.size).toBe(0);
+    sqlite.exec(`UPDATE endpoint_rollups SET h8_exact_1000ms_count = 1
+      WHERE route = '/route-1' AND resolution_ms = 3600000`);
+
+    const result = await compactEndpointRollupPartition({
+      db,
+      bucket,
+      now,
+      retire: true,
+      groupMinutes: true,
+    });
+    expect(result).toMatchObject({ state: 'retired', rows: 150, manifest: { schema_version: 3 } });
+    expect(r2.objects.size).toBe(1);
+    expect(await countRows(sqlite, 60_000)).toBe(0);
+    expect(await countRows(sqlite, 3_600_000)).toBe(150);
+    expect(await readEndpointBuckets(db, APP, ENV, DAY, DAY + 60_000, bucket)).toEqual(before);
+  });
+
   it('keeps archive-only snapshots shadowed and retires verified minutes with exact boundary reads', async () => {
     const { sqlite, db } = database();
     databases.push(sqlite);

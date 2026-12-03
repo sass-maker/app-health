@@ -6,7 +6,7 @@ import { compactEndpointRollupPartition } from '../src/endpoint-compaction.js';
 import { D1EndpointWriter } from '../src/endpoint-durable.js';
 import { readEndpointBuckets } from '../src/endpoint-read.js';
 
-it('preserves historical endpoint reads through minute and hour retirement on real workerd D1 and R2', async () => {
+async function verifyEndpointRetirement(groupMinutes: boolean) {
   const mf = new Miniflare({
     modules: true,
     script: 'export default { fetch() { return new Response("ok"); } }',
@@ -95,12 +95,14 @@ it('preserves historical endpoint reads through minute and hour retirement on re
       latency_h8_classified_count: 1,
       latency_exact_1000ms_count: 1,
     });
-    for (let index = 0; index < 4; index += 1) {
+    const expectedObjects = groupMinutes ? 5 : 4;
+    for (let index = 0; index < expectedObjects; index += 1) {
       const result = await compactEndpointRollupPartition({
         db,
         bucket,
         now: Date.now(),
         retire: true,
+        groupMinutes,
       });
       expect(result.state).toBe('retired');
       expect(await readEndpointBuckets(db, 'runtime-app', 'prod', from, to, bucket)).toEqual(
@@ -108,16 +110,28 @@ it('preserves historical endpoint reads through minute and hour retirement on re
       );
     }
     expect(
-      await compactEndpointRollupPartition({ db, bucket, now: Date.now(), retire: true }),
+      await compactEndpointRollupPartition({
+        db,
+        bucket,
+        now: Date.now(),
+        retire: true,
+        groupMinutes,
+      }),
     ).toEqual({ state: 'idle', rows: 0 });
     expect(
       (await db.prepare('SELECT DISTINCT resolution_ms FROM endpoint_rollups').all()).results,
     ).toEqual([{ resolution_ms: 86400000 }]);
-    expect((await runtimeBucket.list()).objects).toHaveLength(4);
+    expect((await runtimeBucket.list()).objects).toHaveLength(expectedObjects);
     await expect(readEndpointBuckets(db, 'runtime-app', 'prod', from, to)).rejects.toThrow(
       'history is unavailable',
     );
   } finally {
     await mf.dispose();
   }
-}, 20_000);
+}
+
+it.each([false, true])(
+  'preserves historical endpoint reads through workerd retirement with grouped minutes %s',
+  verifyEndpointRetirement,
+  20_000,
+);

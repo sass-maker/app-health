@@ -1501,6 +1501,7 @@ async function compactEndpointHistoryIfEnabled(env: Env): Promise<void> {
         bucket: env.ENDPOINT_HISTORY,
         now: Date.now(),
         retire: true,
+        groupMinutes: true,
         maxRuntimeMs: remaining,
       });
       if (result.state !== 'retired') {

@@ -10,7 +10,8 @@ import {
 import type { D1DatabaseLike } from './d1-adapter.js';
 
 const ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION = 2 as const;
-type ArchiveVersion = 1 | typeof ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION;
+const GROUPED_ARCHIVE_VERSION = 3 as const;
+type ArchiveVersion = 1 | 2 | 3;
 export const MAX_ENDPOINT_COLD_ARCHIVE_ROWS = 10_000;
 const MAX_ENDPOINT_COLD_ARCHIVE_UNCOMPRESSED_BYTES = 8 * 1024 * 1024;
 export const MAX_ENDPOINT_COLD_ARCHIVE_COMPRESSED_BYTES = 4 * 1024 * 1024;
@@ -104,6 +105,7 @@ type ArchiveEnvelope = {
   rows?: unknown[];
   series?: unknown[];
   points?: unknown[];
+  groups?: Array<{ series: unknown[]; points: unknown[] }>;
 };
 
 function validIdentifier(value: string): boolean {
@@ -253,6 +255,7 @@ function validateRow(row: EndpointRollupColdRow, range: EndpointColdArchiveRange
 function canonicalRows(
   range: EndpointColdArchiveRange,
   rows: readonly EndpointRollupColdRow[],
+  version: ArchiveVersion,
 ): EndpointRollupColdRow[] {
   validRange(range);
   if (!rows.length || rows.length > MAX_ENDPOINT_COLD_ARCHIVE_ROWS)
@@ -264,9 +267,20 @@ function canonicalRows(
     ) as EndpointRollupColdRow;
   });
   const first = canonical[0]!;
-  if (canonical.some((row) => SERIES_COLUMNS.some((key) => row[key] !== first[key])))
+  if (
+    version !== GROUPED_ARCHIVE_VERSION &&
+    canonical.some((row) => SERIES_COLUMNS.some((key) => row[key] !== first[key]))
+  )
     throw new Error('Endpoint cold archive snapshot spans multiple series');
-  canonical.sort((left, right) => rowIdentity(left).localeCompare(rowIdentity(right)));
+  canonical.sort((left, right) => {
+    const lhs = rowIdentity(left);
+    const rhs = rowIdentity(right);
+    if (version !== GROUPED_ARCHIVE_VERSION) return lhs.localeCompare(rhs);
+    // Packed groups must reconstruct the same total order even for routes that
+    // compare equal under locale collation.
+    if (lhs === rhs) return 0;
+    return lhs < rhs ? -1 : 1;
+  });
   for (let index = 1; index < canonical.length; index++)
     if (rowIdentity(canonical[index - 1]!) === rowIdentity(canonical[index]!))
       throw new Error('Duplicate endpoint cold archive row');
@@ -293,6 +307,17 @@ function serializeArchive(
       ),
     });
   }
+  if (version === GROUPED_ARCHIVE_VERSION) {
+    const groups = new Map<string, { series: unknown[]; points: unknown[][] }>();
+    for (const row of rows) {
+      const series = SERIES_COLUMNS.map((key) => row[key]);
+      const key = JSON.stringify(series);
+      const group = groups.get(key) ?? { series, points: [] };
+      group.points.push(POINT_COLUMNS.map((column) => row[column as keyof EndpointRollupColdRow]));
+      groups.set(key, group);
+    }
+    return JSON.stringify({ ...header, groups: Array.from(groups.values()) });
+  }
   return JSON.stringify({
     ...header,
     series: SERIES_COLUMNS.map((key) => rows[0]![key]),
@@ -310,14 +335,32 @@ function unpackRows(envelope: ArchiveEnvelope, manifest: EndpointColdArchiveMani
       h8_exact_1000ms_count: 0,
     }));
   }
-  const { series, points } = envelope;
-  if (
-    !Array.isArray(series) ||
-    series.length !== SERIES_COLUMNS.length ||
-    !Array.isArray(points) ||
-    points.length !== manifest.row_count
-  )
+  const groups = envelope.schema_version === GROUPED_ARCHIVE_VERSION ? envelope.groups : [envelope];
+  if (!Array.isArray(groups) || !groups.length || groups.length > manifest.row_count)
+    throw new Error('Endpoint cold archive groups do not match their manifest');
+  const pointCount = groups.reduce(
+    (count, group) => count + (Array.isArray(group?.points) ? group.points.length : 0),
+    0,
+  );
+  if (pointCount !== manifest.row_count)
     throw new Error('Endpoint cold archive points do not match their manifest');
+  return groups.flatMap((group) => unpackGroup(group, manifest));
+}
+
+function unpackGroup(
+  group: Pick<ArchiveEnvelope, 'series' | 'points'>,
+  manifest: EndpointColdArchiveManifest,
+) {
+  if (
+    !group ||
+    !Array.isArray(group.series) ||
+    group.series.length !== SERIES_COLUMNS.length ||
+    !Array.isArray(group.points) ||
+    !group.points.length ||
+    group.points.length > manifest.row_count
+  )
+    throw new Error('Invalid endpoint cold archive group');
+  const { series, points } = group;
   const dimensions = Object.fromEntries(SERIES_COLUMNS.map((key, index) => [key, series[index]]));
   return points.map((point) => {
     if (!Array.isArray(point) || point.length !== POINT_COLUMNS.length)
@@ -398,8 +441,9 @@ function hasInvalidManifestSizes(manifest: EndpointColdArchiveManifest): boolean
 
 function hasInvalidManifestCompletion(manifest: EndpointColdArchiveManifest): boolean {
   return (
-    (manifest.schema_version !== 1 &&
-      manifest.schema_version !== ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION) ||
+    ![1, ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION, GROUPED_ARCHIVE_VERSION].includes(
+      manifest.schema_version,
+    ) ||
     !Number.isSafeInteger(manifest.completed_at) ||
     manifest.completed_at < 0 ||
     (manifest.source_removed_at !== null &&
@@ -489,7 +533,7 @@ async function readVerifiedObject(
     !equalRange(envelope.range, manifest)
   )
     throw new Error('Endpoint cold archive contents do not match their manifest');
-  const rows = canonicalRows(manifest, unpackRows(envelope, manifest));
+  const rows = canonicalRows(manifest, unpackRows(envelope, manifest), manifest.schema_version);
   if (serializeArchive(rangeFromManifest(manifest), rows, manifest.schema_version) !== plain)
     throw new Error('Endpoint cold archive JSON is not canonical');
   return rows;
@@ -598,12 +642,13 @@ export async function archiveEndpointRollupSnapshot(
     range: EndpointColdArchiveRange;
     rows: readonly EndpointRollupColdRow[];
     now: number;
+    grouped?: boolean;
   },
 ): Promise<EndpointColdArchiveManifest> {
   if (!Number.isSafeInteger(input.now) || input.now < 0)
     throw new Error('Invalid endpoint cold archive completion time');
-  const rows = canonicalRows(input.range, input.rows);
-  const version = ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION;
+  const version = input.grouped ? GROUPED_ARCHIVE_VERSION : ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION;
+  const rows = canonicalRows(input.range, input.rows, version);
   const plain = serializeArchive(input.range, rows, version);
   const plainBytes = new TextEncoder().encode(plain);
   if (plainBytes.byteLength > MAX_ENDPOINT_COLD_ARCHIVE_UNCOMPRESSED_BYTES)
