@@ -31,11 +31,12 @@ async function verifyEndpointRetirement(groupMinutes: boolean) {
       '0046_endpoint_archive_formats.sql',
     ]) {
       const schema = await readFile(new URL(`../migrations/${migration}`, import.meta.url), 'utf8');
-      for (const sql of schema
-        .replace(/--[^\n]*/g, '')
-        .split(';')
-        .filter((sql) => sql.trim()))
-        await db.prepare(sql).run();
+      const cleaned = schema.replace(/--[^\n]*/g, '').trim();
+      const statements =
+        migration === '0046_endpoint_archive_formats.sql'
+          ? cleaned.split(/\n(?=CREATE |INSERT |DROP |ALTER )/)
+          : cleaned.split(';');
+      for (const sql of statements.filter((sql) => sql.trim())) await db.prepare(sql).run();
     }
     const day = Date.UTC(2025, 0, 1);
     const from = day + 18.5 * 3_600_000;

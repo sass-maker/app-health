@@ -425,6 +425,47 @@ describe('verified endpoint cold archives', () => {
     ).resolves.toEqual([original]);
   });
 
+  it('keeps an existing scope hold in force when rebuilding the archive table', () => {
+    const { sqlite } = database(false);
+    databases.push(sqlite);
+    sqlite.exec(`CREATE TABLE endpoint_retirement_holds (
+      app_id TEXT, environment_id TEXT, resolution_ms INTEGER, bucket_from INTEGER,
+      bucket_to INTEGER, PRIMARY KEY (app_id, environment_id, resolution_ms, bucket_from))`);
+    sqlite
+      .prepare('INSERT INTO endpoint_retirement_holds VALUES (?,?,?,?,?)')
+      .run(RANGE.app_id, RANGE.environment_id, 60_000, DAY, DAY + 86_400_000);
+    sqlite.exec(`CREATE TRIGGER endpoint_retirement_hold_guard BEFORE UPDATE OF source_removed_at
+      ON endpoint_cold_archives BEGIN SELECT RAISE(ABORT, 'old guard'); END;`);
+    upgradeArchiveFormats(sqlite);
+    const insert = sqlite.prepare(
+      'INSERT INTO endpoint_cold_archives VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    );
+    for (const [key, from] of [
+      ['held', DAY],
+      ['unheld', DAY + 86_400_000],
+    ] as const)
+      insert.run(
+        key,
+        RANGE.app_id,
+        RANGE.environment_id,
+        60_000,
+        from,
+        from + 3_600_000,
+        '0'.repeat(64),
+        1,
+        10,
+        5,
+        3,
+        from,
+        null,
+      );
+    const retire = sqlite.prepare(
+      'UPDATE endpoint_cold_archives SET source_removed_at=completed_at WHERE object_key=?',
+    );
+    expect(() => retire.run('held')).toThrow('Endpoint retirement range held');
+    expect(retire.run('unheld').changes).toBe(1);
+  });
+
   it('enforces the maximum snapshot row count before storage', async () => {
     const { sqlite, db } = database();
     databases.push(sqlite);
