@@ -125,14 +125,12 @@ export class D1EndpointWriter implements DurableEndpointWriter {
   }
 
   async cleanupReceipts(now: number): Promise<void> {
-    // SQLite assigns rowids in insertion order. Inspect a bounded prefix first,
-    // then check each receipt's actual age so clock skew cannot expire a valid retry.
+    // Both receipt layouts have this composite key and an index on seen_at.
     await this.db
       .prepare(
-        `DELETE FROM endpoint_receipts WHERE rowid IN (
-      SELECT candidate FROM (
-        SELECT rowid AS candidate, seen_at FROM endpoint_receipts ORDER BY rowid LIMIT 10000
-      ) WHERE seen_at < ?
+        `DELETE FROM endpoint_receipts WHERE (app_id, environment_id, receipt_id) IN (
+      SELECT app_id, environment_id, receipt_id FROM endpoint_receipts
+      WHERE seen_at < ? ORDER BY seen_at LIMIT 10000
     )`,
       )
       .bind(now - 86_400_000)

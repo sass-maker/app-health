@@ -204,30 +204,50 @@ it('expires only stale receipts and retains all aggregate history', async () => 
   expect((await totals()).map((row) => row.requests)).toEqual([2, 2, 2]);
 });
 
-it('bounds the expiry scan and preserves the 24-hour boundary with out-of-order arrival times', async () => {
+it('uses indexed oldest-first expiry despite newer receipts sorting first', async () => {
   const cutoff = now - 86_400_000;
   await db
     .prepare(
-      `WITH RECURSIVE ids(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM ids WHERE i < 10001)
-     INSERT INTO endpoint_receipts (app_id, environment_id, receipt_id, seen_at)
-     SELECT 'a', 'prod', printf('sdk:%05d', i), CASE WHEN i = 1 THEN ? ELSE ? END FROM ids`,
+      `WITH RECURSIVE ids(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM ids WHERE i < 10002)
+       INSERT INTO endpoint_receipts (app_id, environment_id, receipt_id, seen_at)
+       SELECT 'a', 'prod', printf('sdk:%05d', i), CASE WHEN i = 1 THEN ? ELSE ? - i END FROM ids`,
     )
-    .bind(cutoff, cutoff - 1)
+    .bind(cutoff, cutoff)
     .run();
   await writer.cleanupReceipts(now);
   const remaining = () =>
-    db.prepare('SELECT receipt_id FROM endpoint_receipts ORDER BY rowid').all();
+    db.prepare('SELECT receipt_id FROM endpoint_receipts ORDER BY receipt_id').all();
   expect((await remaining()).results).toEqual([
     { receipt_id: 'sdk:00001' },
-    { receipt_id: 'sdk:10001' },
+    { receipt_id: 'sdk:00002' },
   ]);
   await writer.cleanupReceipts(now);
   expect((await remaining()).results).toEqual([{ receipt_id: 'sdk:00001' }]);
-  expect(
+});
+
+it('supports the legacy expiry query without touching the same receipt ID in a fresh scope', async () => {
+  const cutoff = now - 86_400_000;
+  for (const [app, env, seen] of [
+    ['a/b', 'c', cutoff - 1],
+    ['a', 'b/c', cutoff],
+  ] as const)
     await db
-      .prepare("SELECT name FROM sqlite_schema WHERE name = 'idx_endpoint_receipts_expiry'")
-      .first(),
-  ).toBeNull();
+      .prepare(
+        'INSERT INTO endpoint_receipts (app_id,environment_id,receipt_id,seen_at) VALUES (?,?,?,?)',
+      )
+      .bind(app, env, 'sdk:same', seen)
+      .run();
+  await db
+    .prepare(
+      `DELETE FROM endpoint_receipts WHERE rowid IN (
+    SELECT rowid FROM endpoint_receipts WHERE seen_at < ? ORDER BY seen_at LIMIT 10000
+  )`,
+    )
+    .bind(cutoff)
+    .run();
+  expect(
+    (await db.prepare('SELECT app_id, environment_id FROM endpoint_receipts').all()).results,
+  ).toEqual([{ app_id: 'a', environment_id: 'b/c' }]);
 });
 
 it('accepts durably when projection fails and bypasses the separate pre-commit dedupe claim', async () => {
