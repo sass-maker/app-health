@@ -125,12 +125,14 @@ export class D1EndpointWriter implements DurableEndpointWriter {
   }
 
   async cleanupReceipts(now: number): Promise<void> {
-    // Ingest rejects events outside five minutes, so a 24-hour receipt is safely
-    // older than any valid retry. Verified compaction preserves aggregate history.
+    // SQLite assigns rowids in insertion order. Inspect a bounded prefix first,
+    // then check each receipt's actual age so clock skew cannot expire a valid retry.
     await this.db
       .prepare(
         `DELETE FROM endpoint_receipts WHERE rowid IN (
-      SELECT rowid FROM endpoint_receipts WHERE seen_at < ? ORDER BY seen_at LIMIT 10000
+      SELECT candidate FROM (
+        SELECT rowid AS candidate, seen_at FROM endpoint_receipts ORDER BY rowid LIMIT 10000
+      ) WHERE seen_at < ?
     )`,
       )
       .bind(now - 86_400_000)

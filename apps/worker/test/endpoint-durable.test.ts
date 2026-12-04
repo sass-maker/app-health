@@ -34,6 +34,7 @@ beforeAll(async () => {
     '0014_endpoint_rollups.sql',
     '0015_response_payload_bytes.sql',
     '0045_endpoint_exact_degraded_threshold.sql',
+    '0047_endpoint_receipt_write_cost.sql',
   ]) {
     const schema = await readFile(new URL(`../migrations/${migration}`, import.meta.url), 'utf8');
     for (const sql of schema
@@ -201,6 +202,32 @@ it('expires only stale receipts and retains all aggregate history', async () => 
   await writer.cleanupReceipts(now);
   expect(await db.prepare('SELECT COUNT(*) AS n FROM endpoint_receipts').first('n')).toBe(1);
   expect((await totals()).map((row) => row.requests)).toEqual([2, 2, 2]);
+});
+
+it('bounds the expiry scan and preserves the 24-hour boundary with out-of-order arrival times', async () => {
+  const cutoff = now - 86_400_000;
+  await db
+    .prepare(
+      `WITH RECURSIVE ids(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM ids WHERE i < 10001)
+     INSERT INTO endpoint_receipts (app_id, environment_id, receipt_id, seen_at)
+     SELECT 'a', 'prod', printf('sdk:%05d', i), CASE WHEN i = 1 THEN ? ELSE ? END FROM ids`,
+    )
+    .bind(cutoff, cutoff - 1)
+    .run();
+  await writer.cleanupReceipts(now);
+  const remaining = () =>
+    db.prepare('SELECT receipt_id FROM endpoint_receipts ORDER BY rowid').all();
+  expect((await remaining()).results).toEqual([
+    { receipt_id: 'sdk:00001' },
+    { receipt_id: 'sdk:10001' },
+  ]);
+  await writer.cleanupReceipts(now);
+  expect((await remaining()).results).toEqual([{ receipt_id: 'sdk:00001' }]);
+  expect(
+    await db
+      .prepare("SELECT name FROM sqlite_schema WHERE name = 'idx_endpoint_receipts_expiry'")
+      .first(),
+  ).toBeNull();
 });
 
 it('accepts durably when projection fails and bypasses the separate pre-commit dedupe claim', async () => {
