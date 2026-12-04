@@ -92,18 +92,18 @@ it('skips successful dashboard requests before transport and keeps failures and 
     await Promise.all(ctx.pending);
     return ctx.pending.length;
   }
-  for (let i = 0; i < 100; i++) expect(await visit('/v1/endpoints', 200)).toBe(0);
   expect(fetch).not.toHaveBeenCalled();
   expect(await Promise.all([visit('/v1/health', 200), visit('/v1/health', 200)])).toEqual([1, 0]);
+  for (let i = 0; i < 100; i++) expect(await visit('/v1/endpoints', 200)).toBe(0);
   expect(await visit('/v1/endpoints', 503)).toBe(1);
   expect(await visit('/v1/account', 403)).toBe(1);
   clock.mockReturnValue(2_300_000);
-  expect(await visit('/v1/health', 200)).toBe(1);
+  expect(await visit('/v1/endpoints', 200)).toBe(1);
   expect(batches.map(({ route, status_code }) => [route, status_code])).toEqual([
     ['/v1/health', 200],
     ['/v1/endpoints', 503],
     ['/v1/account', 403],
-    ['/v1/health', 200],
+    ['/v1/endpoints', 200],
   ]);
 });
 

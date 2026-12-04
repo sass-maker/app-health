@@ -62,7 +62,7 @@ function routeFor(request: Request, env: SelfBackendBindings): string | undefine
 }
 
 // Keep the installation's existing 15-minute liveness check useful while
-// coalescing successful health polls. Store only a timestamp per Worker env.
+// coalescing successful measurements. Store only a timestamp per Worker env.
 const heartbeatIntervalMs = 5 * 60 * 1000;
 const healthHeartbeats = new WeakMap<SelfBackendBindings, number>();
 
@@ -74,7 +74,9 @@ function shouldReport(
 ): boolean {
   if (status >= 500 || env.APP_HEALTH_SELF_ENDPOINT_TELEMETRY === '1') return true;
   if (status >= 400) return requestBotClass(request) === null;
-  if (route !== '/v1/health') return false;
+  // The public health probe can be an hour apart. A genuine dashboard
+  // request also sustains installation freshness during that interval.
+  if (route !== '/v1/health' && requestBotClass(request)) return false;
   const now = Date.now();
   if (now < (healthHeartbeats.get(env) ?? 0)) return false;
   healthHeartbeats.set(env, now + heartbeatIntervalMs);

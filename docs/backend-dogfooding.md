@@ -39,9 +39,10 @@ monitoring of complete collector outages, since delivery uses App Health itself.
 
 The default producer sends failures on monitored dashboard routes (HTTP 4xx
 and 5xx, including thrown exceptions). Known crawler 4xx responses are omitted.
-Server errors retain their normal monitoring regardless of user agent. Successful dashboard calls incur no
-ingest request. Successful `/v1/health` polls provide at most one heartbeat
-every five minutes per active Worker isolate. Multiple isolates can each emit
+Server errors retain their normal monitoring regardless of user agent. The first
+successful health poll or eligible dashboard request provides a heartbeat, at most
+once every five minutes per active Worker isolate. Other successes skip
+transport, including known crawlers on dashboard routes. Multiple isolates can each emit
 a heartbeat. This supports the 15-minute installation freshness check while
 the route is being polled. In this mode the Backend view shows selected
 samples. Total request volume, overall error rates and all-request latency
