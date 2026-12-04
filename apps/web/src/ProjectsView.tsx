@@ -142,12 +142,14 @@ function attentionLabel(row: WatchtowerRow): string {
   if (!endpoints) return 'health has not loaded';
   const metrics = endpoints.metrics;
   if (metrics?.health_state === 'unhealthy') {
+    if (metrics.successes_at_edge) return 'slow captured requests';
     const errors = metrics.error_rate >= UNHEALTHY_ERROR_RATE;
     const slow = metrics.p95_ms >= UNHEALTHY_P95_MS;
     return requestIssueLabel('unhealthy', errors, slow);
   }
   if (endpoints.state === 'revoked') return 'ingest key revoked';
   if (metrics?.health_state === 'degraded') {
+    if (metrics.successes_at_edge) return 'slow captured requests';
     const errors = metrics.error_rate >= DEGRADED_ERROR_RATE;
     const slow = metrics.p95_ms >= DEGRADED_P95_MS;
     return requestIssueLabel('degraded', errors, slow);
@@ -177,6 +179,8 @@ function statusBadge(row: WatchtowerRow) {
     return <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300">degraded</Badge>;
   if (endpoints.state !== 'connected')
     return <Badge variant="outline">{stateLabels[endpoints.state]}</Badge>;
+  if (endpoints.metrics?.successes_at_edge)
+    return <Badge variant="secondary">public successes counted at edge</Badge>;
   if (requestHealth === 'healthy')
     return (
       <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">healthy</Badge>
@@ -191,7 +195,9 @@ function WatchtowerTotals({ rows, healthReady }: { rows: WatchtowerRow[]; health
     row.health?.endpoints.metrics ? [row.health.endpoints.metrics] : [],
   );
   const requests = metrics.reduce((sum, item) => sum + item.request_count, 0);
-  const errors = metrics.reduce((sum, item) => sum + item.error_count, 0);
+  const complete = metrics.filter((item) => !item.successes_at_edge);
+  const measured = complete.reduce((sum, item) => sum + item.request_count, 0);
+  const errors = complete.reduce((sum, item) => sum + item.error_count, 0);
   const cells = [
     {
       label: 'tracked apps',
@@ -207,8 +213,11 @@ function WatchtowerTotals({ rows, healthReady }: { rows: WatchtowerRow[]; health
     },
     {
       label: 'request error rate',
-      value: requests ? percent(errors / requests) : metrics.length ? '0%' : null,
-      note: '5xx responses · last 24 hours',
+      value: measured ? percent(errors / measured) : complete.length ? '0%' : null,
+      note:
+        complete.length === metrics.length
+          ? '5xx responses · last 24 hours'
+          : 'complete request coverage only · last 24 hours',
       color: 'var(--chart-4)',
     },
     {
@@ -310,7 +319,7 @@ function AttentionQueue({
 function ReliabilityField({ rows }: { rows: WatchtowerRow[] }) {
   const points = rows.flatMap((row) => {
     const metrics = row.health?.endpoints.metrics;
-    if (!metrics) return [];
+    if (!metrics || metrics.successes_at_edge) return [];
     return [
       {
         name: `${row.project.name} · ${row.project.environment}`,
@@ -432,7 +441,9 @@ const inventoryBaseColumns: DataColumn<WatchtowerRow>[] = [
             {statusBadge(row)}
             {row.health?.endpoints.metrics ? (
               <span className="text-xs tabular-nums text-muted-foreground">
-                {number(row.health.endpoints.metrics.request_count)} requests
+                {row.health.endpoints.metrics.successes_at_edge
+                  ? number(row.health.endpoints.metrics.error_count) + ' captured 5xx'
+                  : number(row.health.endpoints.metrics.request_count) + ' requests'}
               </span>
             ) : null}
           </div>
@@ -713,12 +724,14 @@ function briefingHealth(rows: WatchtowerRow[], reportAppIds: ReadonlySet<string>
             ? 'unknown'
             : endpoints.state !== 'connected'
               ? stateLabels[endpoints.state]
-              : state === 'healthy'
-                ? 'healthy'
-                : endpoints.metrics &&
-                    endpoints.metrics.request_count >= INSUFFICIENT_DATA_MIN_REQUESTS
-                  ? 'latency uncertain'
-                  : 'low volume';
+              : endpoints.metrics?.successes_at_edge
+                ? 'public successes counted at edge'
+                : state === 'healthy'
+                  ? 'healthy'
+                  : endpoints.metrics &&
+                      endpoints.metrics.request_count >= INSUFFICIENT_DATA_MIN_REQUESTS
+                    ? 'latency uncertain'
+                    : 'low volume';
       return [
         row.project.appId,
         {
@@ -739,7 +752,9 @@ function briefingHealth(rows: WatchtowerRow[], reportAppIds: ReadonlySet<string>
       name: row.project.name,
       label: attentionLabel(row),
       p95_ms: row.health?.endpoints.metrics?.p95_ms ?? null,
-      error_rate: row.health?.endpoints.metrics?.error_rate ?? null,
+      error_rate: row.health?.endpoints.metrics?.successes_at_edge
+        ? null
+        : (row.health?.endpoints.metrics?.error_rate ?? null),
       report_scoped: reportAppIds?.has(row.project.appId),
     })),
     healthCoverage: reportAppIds
