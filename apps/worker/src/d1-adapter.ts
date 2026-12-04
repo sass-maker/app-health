@@ -962,20 +962,6 @@ export class D1ControlPlane
       .run();
     return result.meta.changes ?? 0;
   }
-  async cleanupTrafficSummariesExpired(before: number, limit: number): Promise<number> {
-    const result = await this.db
-      .prepare(
-        `DELETE FROM log_events WHERE rowid IN (
-          SELECT rowid FROM log_events INDEXED BY idx_log_events_event_time
-          WHERE event = 'traffic.summary' AND timestamp < ?
-            AND level = 'info' AND source = 'server'
-          ORDER BY timestamp LIMIT ?
-        )`,
-      )
-      .bind(before, limit)
-      .run();
-    return result.meta.changes ?? 0;
-  }
   async cleanupFailuresExpired(before: number, limit: number): Promise<number> {
     const result = await this.db
       .prepare(

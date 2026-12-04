@@ -114,14 +114,11 @@ is down. Slack delivery runs in `ctx.waitUntil` so a slow webhook never slows
 the sending app. A failed post is logged, not retried; the row is still in the
 Logs tab.
 
-### Log retention
+### 2026-09-05 Thirty-day retention, hourly pruning
 
 Failures keep 24 hours because they are high-volume and derived. Logs are
 low-volume and hand-picked, so a month is enough to answer "what happened last
-week" without an unbounded table. Routine server `traffic.summary` info events
-are acknowledged without writing to D1 unless a matching rule explicitly names
-that event. Stored summaries keep 24 hours. The hourly job retains the ordinary
-30-day window for warnings, errors and other application logs.
+week" without an unbounded table. The existing hourly cron prunes both.
 
 ### 2026-09-05 Browser logs use a separate public key, never the ingest key
 

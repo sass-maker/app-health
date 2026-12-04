@@ -141,6 +141,8 @@ export interface Env
   ENDPOINT_HISTORY?: Pick<R2Bucket, 'put' | 'get'>;
   /** Explicitly activated only after schema, retention and recovery qualification. */
   ENDPOINT_COMPACTION_ENABLED?: string;
+  /** Select the seven-day minute window only after the grouped archive canary. */
+  ENDPOINT_GROUPED_MINUTES_ENABLED?: string;
   TELEMETRY?: AnalyticsEngineDatasetLike;
   ASSETS?: { fetch(request: Request): Promise<Response> };
 }
@@ -1501,7 +1503,7 @@ async function compactEndpointHistoryIfEnabled(env: Env): Promise<void> {
         bucket: env.ENDPOINT_HISTORY,
         now: Date.now(),
         retire: true,
-        groupMinutes: true,
+        groupMinutes: env.ENDPOINT_GROUPED_MINUTES_ENABLED === 'enabled',
         maxRuntimeMs: remaining,
       });
       if (result.state !== 'retired') {
@@ -1674,7 +1676,6 @@ const unmonitoredWorker = {
         Date.now() - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000,
         10_000,
       );
-      await control.cleanupTrafficSummariesExpired(Date.now() - 24 * 60 * 60 * 1000, 1_000);
       await control.cleanupBrowserQuotaExpired(Date.now() - 60 * 60 * 1000);
       if (env.APP_HEALTH_ACCOUNTS === 'enabled') {
         const accounts = await cleanupExpiredAccountRecords(env.DB);

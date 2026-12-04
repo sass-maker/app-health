@@ -6,7 +6,9 @@ Tracking and production approval: [#130](https://github.com/sass-maker/app-healt
 
 Recent reads stay on indexed D1. With grouped compaction, minute aggregates
 remain hot for at least seven days, hourly aggregates for at least 400 days, and daily aggregates remain
-in D1. Compaction preserves the complete higher-resolution aggregate history
+in D1. The existing scheduled compactor keeps its 35-day minute window
+until `ENDPOINT_GROUPED_MINUTES_ENABLED=enabled` explicitly selects grouped
+retirement. Compaction preserves the complete higher-resolution aggregate history
 in immutable, checksummed gzip objects. It never stores raw requests.
 
 Version 3 packs the minute rows of one application environment and UTC hour
@@ -73,8 +75,12 @@ reviewed production setup; source approval alone does not activate retirement.
 
 When upgrading an existing endpoint archive, apply migration
 `0046_endpoint_archive_formats.sql` before releasing the grouped reader and
-writer. Keep the existing archive binding and use the same readback and recovery
-checks for the first grouped retirement.
+writer. Keep the existing archive binding. Leave
+`ENDPOINT_GROUPED_MINUTES_ENABLED` unset while validating the reader, ordinary
+scheduled retirement and an isolated grouped canary. Enable this switch after
+the grouped readback and recovery checks succeed. Removing the switch restores
+the 35-day eligibility window for any future minute retirements. Keep a reader
+that supports every archive format already written.
 
 ## Operational recovery
 

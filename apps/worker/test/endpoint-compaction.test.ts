@@ -231,6 +231,10 @@ describe('endpoint rollup compaction', () => {
       });
       const before = await readEndpointBuckets(db, APP, ENV, DAY, DAY + 60_000, bucket);
       expect(before).toHaveLength(count);
+      expect((await compactEndpointRollupPartition({ db, bucket, now, retire: true })).state).toBe(
+        'idle',
+      );
+      expect(r2.objects.size).toBe(0);
       if (count <= 2000) {
         sqlite.exec(`UPDATE endpoint_rollups SET h8_exact_1000ms_count = 0
         WHERE route = '/route-1' AND resolution_ms = 3600000`);

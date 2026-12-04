@@ -10,7 +10,6 @@ import {
   LOG_RETENTION_DAYS,
   LogQueryResponseV1,
   defaultLogRoutes,
-  logMatchesRoute,
   routeLogs,
   WINDOW_MS,
   FailureQueryResponseV1,
@@ -70,11 +69,6 @@ export type LogIngestResult =
   | { ok: false; status: number; error: string; details?: string[] };
 
 const QUOTA_WINDOW_MS = 60 * 1000;
-const ROUTINE_SERVER_LOG_LEVELS = new Map<string, LogLevel>([
-  ['traffic.summary', 'info'],
-  ['web.cache.summary', 'debug'],
-  ['api.stage_timing', 'debug'],
-]);
 
 export type EndpointEvent = EventV1 & { upstream_sampled?: boolean };
 export type OtlpEndpointEvent = EndpointEvent & { environment?: string };
@@ -662,18 +656,7 @@ export class AppHealthService {
     now: number,
     batchId: string,
   ): Promise<LogIngestResult> {
-    const stored = logs
-      .map((log) => ({ ...log, source }))
-      .filter(
-        (log) =>
-          log.source !== 'server' ||
-          ROUTINE_SERVER_LOG_LEVELS.get(log.event) !== log.level ||
-          routes.some((route) => route.match.event === log.event && logMatchesRoute(log, route)),
-      );
-    // A batch of routine summaries has no sink by default. Acknowledge it
-    // without writing retry receipts or capability state.
-    if (!stored.length)
-      return { ok: true, accepted: logs.length, duplicates: 0, ...scope, source, sinks: {} };
+    const stored = logs.map((log) => ({ ...log, source }));
     const claimId = `logs:${source}:${batchId}`;
     const claimed = await this.repos.dedupe.markSeen(
       scope.app_id,
@@ -687,12 +670,13 @@ export class AppHealthService {
     try {
       if (sinks.store)
         await this.repos.logs?.recordLogs(scope.app_id, scope.environment_id, sinks.store, source);
-      await this.repos.capabilities?.recordCapability(
-        scope.app_id,
-        scope.environment_id,
-        'logs',
-        now,
-      );
+      if (logs.length)
+        await this.repos.capabilities?.recordCapability(
+          scope.app_id,
+          scope.environment_id,
+          'logs',
+          now,
+        );
       return { ok: true, accepted: logs.length, duplicates: 0, ...scope, source, sinks };
     } catch (error) {
       await this.repos.dedupe.forget(scope.app_id, scope.environment_id, claimId);

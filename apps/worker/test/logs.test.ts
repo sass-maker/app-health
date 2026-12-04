@@ -315,46 +315,6 @@ describe('log alerts', () => {
 });
 
 describe('log service and in-memory repository', () => {
-  it('acknowledges routine summaries before writing receipts, capability state or logs', async () => {
-    const adapter = await InMemoryAdapter.create();
-    const repos = adapter.asRepositories();
-    const markSeen = vi.spyOn(repos.dedupe, 'markSeen');
-    const recordLogs = vi.spyOn(repos.logs!, 'recordLogs');
-    const recordCapability = vi.spyOn(repos.capabilities!, 'recordCapability');
-    const service = new AppHealthService(repos);
-    const routine = log(51, { event: 'traffic.summary', level: 'info' });
-    const warning = log(52, { event: 'traffic.summary', level: 'warn' });
-    const important = log(53, { event: 'checkout.failed', level: 'error' });
-    const cache = log(54, { event: 'web.cache.summary', level: 'debug' });
-    const timing = log(55, { event: 'api.stage_timing', level: 'debug' });
-    const diagnostics = [routine, cache, timing];
-
-    expect(await service.ingestLogs(SEED_KEY, batch(diagnostics), NOW)).toMatchObject({
-      ok: true,
-      accepted: 3,
-      sinks: {},
-    });
-    expect(markSeen).not.toHaveBeenCalled();
-    expect(recordLogs).not.toHaveBeenCalled();
-    expect(recordCapability).not.toHaveBeenCalled();
-
-    const mixed = await service.ingestLogs(
-      SEED_KEY,
-      batch([...diagnostics, warning, important]),
-      NOW,
-    );
-    expect(mixed.ok && mixed.sinks.store?.map((entry) => entry.log_id)).toEqual([
-      warning.log_id,
-      important.log_id,
-    ]);
-    expect(markSeen).toHaveBeenCalledTimes(1);
-
-    const optedIn = await service.ingestLogs(SEED_KEY, batch(diagnostics), NOW, [
-      { match: { source: 'server', event: 'web.cache.summary' }, sinks: ['store'] },
-    ]);
-    expect(optedIn.ok && optedIn.sinks.store?.map((entry) => entry.log_id)).toEqual([cache.log_id]);
-  });
-
   it('does not expose expired logs while physical cleanup is pending', async () => {
     const adapter = await InMemoryAdapter.create();
     await adapter.recordLogs(

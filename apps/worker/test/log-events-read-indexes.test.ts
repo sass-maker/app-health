@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readOwnerAlertFeed } from '../src/alert-feed.js';
-import { D1ControlPlane, type D1DatabaseLike } from '../src/d1-adapter.js';
+import type { D1DatabaseLike } from '../src/d1-adapter.js';
 import { readDailyEngagementLogs } from '../src/daily-engagement-report.js';
 
 // Production (2026-10-09) holds ~370k log_events in the 30-day window, 99.5% of
@@ -69,11 +69,6 @@ function seed(sqlite: DatabaseSync) {
 
 function capturingD1(sqlite: DatabaseSync, captured: Captured[]) {
   const statement = (sql: string, values: unknown[]) => ({
-    run: async () => {
-      captured.push({ sql, values });
-      const result = sqlite.prepare(sql).run(...(values as Array<string | number>));
-      return { success: true, meta: { changes: Number(result.changes) } };
-    },
     all: async () => {
       captured.push({ sql, values });
       return {
@@ -107,41 +102,6 @@ describe('owner log_events reads', () => {
     seed(sqlite);
   });
   afterEach(() => sqlite.close());
-
-  it('prunes only old routine server traffic summaries within the write budget', async () => {
-    sqlite.exec(`
-      INSERT INTO log_events (log_id, app_id, environment_id, timestamp, event, level, source)
-      VALUES
-        ('important-warning', 'app-noisy', 'env-noisy', ${NOW - DAY * 2}, 'traffic.summary', 'warn', 'server'),
-        ('browser-log', 'app-noisy', 'env-noisy', ${NOW - DAY * 2}, 'traffic.summary', 'info', 'browser'),
-        ('normal-log', 'app-noisy', 'env-noisy', ${NOW - DAY * 2}, 'normal.event', 'info', 'server'),
-        ('cutoff', 'app-noisy', 'env-noisy', ${NOW - DAY}, 'traffic.summary', 'info', 'server');
-    `);
-    const captured: Captured[] = [];
-    const control = new D1ControlPlane(capturingD1(sqlite, captured));
-    expect(await control.cleanupTrafficSummariesExpired(NOW - DAY, 1_000)).toBe(1_000);
-    expect(await control.cleanupTrafficSummariesExpired(NOW - DAY, 10_000)).toBe(2_855);
-    expect(await control.cleanupTrafficSummariesExpired(NOW - DAY, 10_000)).toBe(0);
-    expect(
-      sqlite
-        .prepare("SELECT log_id FROM log_events WHERE log_id NOT LIKE 'noise-%' ORDER BY log_id")
-        .all(),
-    ).toEqual(
-      [
-        'browser-log',
-        'cutoff',
-        'degraded',
-        'error',
-        'feedback',
-        'important-warning',
-        'normal-log',
-        'probe',
-      ].map((log_id) => ({ log_id })),
-    );
-    expect(logEventPlan(sqlite, captured[0]!)).toContain(
-      'SEARCH log_events USING INDEX idx_log_events_event_time (event=? AND timestamp<?)',
-    );
-  });
 
   it('reach alert-feed rows through the event and level indexes', async () => {
     const captured: Captured[] = [];
