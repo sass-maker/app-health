@@ -38,9 +38,12 @@ async function candidate(db: D1DatabaseLike, now: number) {
   return db
     .prepare(
       `SELECT ${ENDPOINT_COLD_ROW_COLUMNS.join(',')} FROM endpoint_rollups
-    WHERE (resolution_ms = 60000 AND bucket_start < ?)
-      OR (resolution_ms = 3600000 AND bucket_start < ?)
-    ORDER BY resolution_ms, bucket_start LIMIT 1`,
+    WHERE rowid = COALESCE(
+      (SELECT rowid FROM endpoint_rollups WHERE resolution_ms = 60000 AND bucket_start < ?
+       ORDER BY bucket_start LIMIT 1),
+      (SELECT rowid FROM endpoint_rollups WHERE resolution_ms = 3600000 AND bucket_start < ?
+       ORDER BY bucket_start LIMIT 1)
+    )`,
     )
     .bind(cutoff(60_000, now), cutoff(3_600_000, now))
     .first<EndpointRollupColdRow>();

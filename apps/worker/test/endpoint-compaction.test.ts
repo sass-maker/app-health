@@ -210,6 +210,27 @@ afterEach(() => {
 });
 
 describe('endpoint rollup compaction', () => {
+  it('finds the next eligible row without sorting the retirement backlog', async () => {
+    const { sqlite, db } = database();
+    databases.push(sqlite);
+    const prepared = vi.spyOn(db, 'prepare');
+    const result = await compactEndpointRollupPartition({
+      db,
+      bucket: r2Bucket(new FakeR2()),
+      now: DAY,
+      retire: false,
+    });
+    expect(result.state).toBe('idle');
+
+    const query = prepared.mock.calls[0]![0];
+    const plan = sqlite.prepare('EXPLAIN QUERY PLAN ' + query).all(DAY, DAY);
+    const details = plan.map((row) => String(row.detail));
+    expect(
+      details.filter((detail) => detail.includes('idx_endpoint_rollups_retirement_window')),
+    ).toHaveLength(2);
+    expect(details.join(' ')).not.toMatch(/TEMP B-TREE|SCAN endpoint_rollups/);
+  });
+
   it('keeps archive-only snapshots shadowed and retires verified minutes with exact boundary reads', async () => {
     const { sqlite, db } = database();
     databases.push(sqlite);
