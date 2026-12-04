@@ -23,7 +23,7 @@ const mf = new Miniflare({
   modules: true,
   script: 'export default { fetch() { return new Response("ok"); } }',
   compatibilityDate: '2026-07-22',
-  d1Databases: ['DB'],
+  d1Databases: ['DB', 'MIGRATION'],
   cf: false,
 });
 let db: Awaited<ReturnType<typeof mf.getD1Database>>;
@@ -202,6 +202,32 @@ it('expires only stale receipts and retains all aggregate history', async () => 
   await writer.cleanupReceipts(now);
   expect(await db.prepare('SELECT COUNT(*) AS n FROM endpoint_receipts').first('n')).toBe(1);
   expect((await totals()).map((row) => row.requests)).toEqual([2, 2, 2]);
+});
+
+it('migrates populated receipt keys intact and rolls back the original layout on failure', async () => {
+  const isolated = await mf.getD1Database('MIGRATION');
+  const migration = async (filename: string) =>
+    (await readFile(new URL('../migrations/' + filename, import.meta.url), 'utf8'))
+      .replace(/--[^\n]*/g, '')
+      .split(';')
+      .filter((statement) => statement.trim())
+      .map((statement) => isolated.prepare(statement));
+  await isolated.batch(await migration('0014_endpoint_rollups.sql'));
+  const insert =
+    "INSERT INTO endpoint_receipts(app_id,environment_id,receipt_id,seen_at) VALUES ('a','prod','sdk:keep',123)";
+  const baseline = await isolated.prepare(insert).run();
+  const rebuild = await migration('0047_endpoint_receipt_write_cost.sql');
+  await expect(isolated.batch([...rebuild, isolated.prepare(insert)])).rejects.toThrow();
+  const read = () =>
+    isolated
+      .prepare('SELECT app_id, environment_id, receipt_id, seen_at FROM endpoint_receipts')
+      .all();
+  const original = [{ app_id: 'a', environment_id: 'prod', receipt_id: 'sdk:keep', seen_at: 123 }];
+  expect((await read()).results).toEqual(original);
+  await isolated.batch(rebuild);
+  expect((await read()).results).toEqual(original);
+  const next = await isolated.prepare(insert.replace('sdk:keep', 'sdk:next')).run();
+  expect([baseline.meta.rows_written, next.meta.rows_written]).toEqual([3, 2]);
 });
 
 it('uses indexed oldest-first expiry despite newer receipts sorting first', async () => {
