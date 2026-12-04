@@ -102,6 +102,11 @@ function origin(value: string) {
     throw new Error('Use the HTTPS App Health origin');
   return url.origin;
 }
+function scheduledRun(args: string[]) {
+  if (!args.length) return false;
+  if (args.length === 1 && args[0] === '--scheduled') return true;
+  throw new Error('Unexpected arguments');
+}
 function xml(value: string) {
   return value
     .replaceAll('&', '&amp;')
@@ -158,13 +163,13 @@ class LocalPublisher {
       this.host.output(await checkCatalogSource(source));
       return;
     }
+    if (action === 'run') return this.run(scheduledRun(args));
     if (args.length) throw new Error('Unexpected arguments');
     if (action === 'install') {
       await this.install();
       this.host.output({ state: 'installed', interval_seconds: 60 });
       return;
     }
-    if (action === 'run') return this.run();
     if (action === 'stop') {
       await this.stop();
       this.host.output({
@@ -225,7 +230,7 @@ class LocalPublisher {
       `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>Label</key><string>${label}</string>
-<key>ProgramArguments</key><array><string>${xml(this.host.node)}</string><string>${xml(this.installedEntry)}</string><string>run</string></array>
+<key>ProgramArguments</key><array><string>${xml(this.host.node)}</string><string>${xml(this.installedEntry)}</string><string>run</string><string>--scheduled</string></array>
 <key>RunAtLoad</key><true/><key>StartInterval</key><integer>60</integer>
 <key>ProcessType</key><string>Background</string>
 <key>StandardOutPath</key><string>${xml(join(this.directory, 'service.log'))}</string>
@@ -274,11 +279,31 @@ class LocalPublisher {
       throw new PublisherFailure('credential_unavailable');
     }
   }
-  private async run() {
+  private async run(scheduled: boolean) {
     try {
       const { connection, secret } = await this.connectionCredential();
-      const result = await publishOnce(connection, secret);
-      await atomicJson(join(this.directory, 'status.json'), { ...result, checked_at: Date.now() });
+      const statusPath = join(this.directory, 'status.json');
+      const previous = await readFile(statusPath, 'utf8')
+        .then(
+          (text) =>
+            JSON.parse(text)?.remote_confirmation as { key: string; at: number } | undefined,
+        )
+        .catch(() => undefined);
+      const age = Date.now() - (previous?.at ?? 0);
+      // launchd checks local changes every minute. An unchanged projection sends
+      // a remote heartbeat roughly every two minutes, inside the three-minute UI window.
+      let remote = age >= 0 && age < 90_000 ? previous : undefined;
+      const result = await publishOnce(connection, secret, 500, {
+        recent: scheduled ? remote?.key : undefined,
+        verified: (key) => {
+          remote = { key, at: Date.now() };
+        },
+      });
+      await atomicJson(statusPath, {
+        ...result,
+        checked_at: Date.now(),
+        remote_confirmation: result.state === 'pending' ? undefined : remote,
+      });
       this.host.output(result);
     } catch (error) {
       const code = error instanceof PublisherFailure ? error.code : 'service_unavailable';
