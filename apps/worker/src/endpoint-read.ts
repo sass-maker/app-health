@@ -5,12 +5,27 @@ import {
   type BucketV1,
 } from '@app-health/contracts';
 import type { D1DatabaseLike } from './d1-adapter.js';
-import { endpointReadRanges } from './endpoint-read-ranges.js';
+import { endpointReadRanges, onlineEndpointWindow } from './endpoint-read-ranges.js';
 import { readEndpointHistory } from './endpoint-cold-read.js';
 export { endpointReadRanges } from './endpoint-read-ranges.js';
 
 const HISTOGRAM = Array.from({ length: LATENCY_HISTOGRAM_BUCKETS }, (_, i) => `h${i}`);
 const MAX_ROWS = 10_000;
+
+/** A caller returning endpoint totals must disclose any change of effective bounds. */
+export async function readOnlineEndpointBuckets(
+  db: D1DatabaseLike,
+  appId: string,
+  envId: string,
+  from: number,
+  to: number,
+  coldBucket?: Pick<R2Bucket, 'get'>,
+) {
+  const window = onlineEndpointWindow(from, to, Date.now());
+  if (window.from !== from || window.to !== to)
+    throw new Error('Historical endpoint queries require complete UTC hours');
+  return readEndpointBuckets(db, appId, envId, from, to, coldBucket);
+}
 
 /** Read completed UTC minutes; indexed scope/range filtering precedes aggregation. */
 export async function readEndpointBuckets(
