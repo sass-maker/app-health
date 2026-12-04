@@ -1,3 +1,4 @@
+import { nextUnheldEndpoint } from './endpoint-retirement-holds.js';
 import type { D1DatabaseLike } from './d1-adapter.js';
 import {
   archiveEndpointRollupSnapshot,
@@ -34,9 +35,17 @@ const COUNTERS = [
 ];
 const SUMS = [...COUNTERS, 'duration_sum_ms', 'response_bytes_sum'];
 
-async function candidate(db: D1DatabaseLike, now: number, groupMinutes: boolean) {
+async function candidate(
+  db: D1DatabaseLike,
+  now: number,
+  groupMinutes: boolean,
+  hasMinuteHolds: boolean,
+) {
   const today = Math.floor(now / DAY) * DAY;
   const minuteDays = groupMinutes ? ENDPOINT_MINUTE_HOT_DAYS : LEGACY_MINUTE_HOT_DAYS;
+  const minuteCutoff = today - minuteDays * DAY;
+  const hourCutoff = today - ENDPOINT_HOUR_HOT_DAYS * DAY;
+  if (hasMinuteHolds) return nextUnheldEndpoint(db, minuteCutoff, hourCutoff);
   return db
     .prepare(
       `SELECT ${ENDPOINT_COLD_ROW_COLUMNS.join(',')} FROM endpoint_rollups
@@ -47,7 +56,7 @@ async function candidate(db: D1DatabaseLike, now: number, groupMinutes: boolean)
        ORDER BY bucket_start LIMIT 1)
     )`,
     )
-    .bind(today - minuteDays * DAY, today - ENDPOINT_HOUR_HOT_DAYS * DAY)
+    .bind(minuteCutoff, hourCutoff)
     .first<EndpointRollupColdRow>();
 }
 
@@ -251,6 +260,7 @@ interface CompactionArgs {
   retire: boolean;
   groupMinutes?: boolean;
   maxRuntimeMs?: number;
+  hasMinuteHolds?: boolean;
 }
 
 type CompactionResult = {
@@ -265,7 +275,12 @@ function checkDeadline(deadline: number) {
 
 async function runPartition(args: CompactionArgs, deadline: number): Promise<CompactionResult> {
   if (!Number.isSafeInteger(args.now) || args.now <= 0) throw new Error('Invalid compaction time');
-  const first = await candidate(args.db, args.now, args.groupMinutes === true);
+  const first = await candidate(
+    args.db,
+    args.now,
+    args.groupMinutes === true,
+    args.hasMinuteHolds === true,
+  );
   if (!first) return { state: 'idle', rows: 0 };
   const grouped = args.groupMinutes === true && first.resolution_ms === 60_000;
   const partition = await snapshot(args.db, first, grouped);

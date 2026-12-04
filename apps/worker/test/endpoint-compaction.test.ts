@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { D1DatabaseLike, D1PreparedStatement, D1RunResult } from '../src/d1-adapter.js';
 import { readDailyApiActivity } from '../src/daily-engagement-report.js';
 import { compactEndpointRollupPartition } from '../src/endpoint-compaction.js';
+import { hasEndpointMinuteHolds, nextUnheldEndpoint } from '../src/endpoint-retirement-holds.js';
 import { readEndpointBuckets } from '../src/endpoint-read.js';
 import { D1EndpointWriter } from '../src/endpoint-durable.js';
 import { MAX_ENDPOINT_COLD_ARCHIVE_COMPRESSED_BYTES } from '../src/endpoint-cold-archive.js';
@@ -277,6 +278,60 @@ describe('endpoint rollup compaction', () => {
       expect(await countRows(sqlite, 60_000)).toBe(0);
       expect(await countRows(sqlite, 3_600_000)).toBe(count);
       expect(await readEndpointBuckets(db, APP, ENV, DAY, DAY + 60_000, bucket)).toEqual(before);
+    },
+  );
+
+  it.each([false, true])(
+    'skips held minutes and advances other scopes and dates with grouping %s',
+    async (groupMinutes) => {
+      const { sqlite, db } = database();
+      databases.push(sqlite);
+      expect(await hasEndpointMinuteHolds(db)).toBe(false);
+      sqlite.exec(`CREATE TABLE IF NOT EXISTS endpoint_retirement_holds (
+      app_id TEXT, environment_id TEXT, resolution_ms INTEGER, bucket_from INTEGER,
+      bucket_to INTEGER, PRIMARY KEY(app_id,environment_id,resolution_ms,bucket_from))`);
+      expect(await hasEndpointMinuteHolds(db)).toBe(false);
+      const day = 86_400_000;
+      const hold = sqlite.prepare('INSERT INTO endpoint_retirement_holds VALUES (?,?,?,?,?)');
+      hold.run(APP, ENV, 60000, DAY, DAY + day);
+      hold.run(APP, ENV, 60000, DAY + day, DAY + 2 * day);
+      expect(await hasEndpointMinuteHolds(db)).toBe(true);
+      await seed(db);
+      sqlite
+        .prepare('INSERT INTO environments VALUES (?,?,?)')
+        .run('other-env', 'other-app', 'production');
+      const writer = new D1EndpointWriter(db);
+      for (const [app, env, when] of [
+        ['other-app', 'other-env', DAY + 60000],
+        [APP, ENV, DAY + day],
+        [APP, ENV, DAY + 2 * day],
+      ] as const) {
+        await writer.accept(
+          app,
+          env,
+          'node',
+          'release-compaction',
+          [measurement(String(when), when + 1000, 4)],
+          { now: DAY + 40 * day, batchId: String(when) },
+        );
+      }
+      const args = {
+        db,
+        bucket: r2Bucket(new FakeR2()),
+        now: DAY + 40 * day,
+        retire: true,
+        hasMinuteHolds: true,
+        groupMinutes,
+      };
+      expect((await compactEndpointRollupPartition(args)).manifest?.app_id).toBe('other-app');
+      expect((await compactEndpointRollupPartition(args)).manifest?.bucket_from).toBe(
+        DAY + 2 * day,
+      );
+      expect((await compactEndpointRollupPartition(args)).state).toBe('idle');
+      expect((await nextUnheldEndpoint(db, DAY + 3 * day, DAY + day))?.resolution_ms).toBe(
+        3_600_000,
+      );
+      expect(await countRows(sqlite, 60_000)).toBe(5);
     },
   );
 
