@@ -74,9 +74,19 @@ reads) and `slack` (the incoming webhook). Defaults:
 ]
 ```
 
+High Signal's default store and alert routes set `exclude_routine: true`. For
+this project they skip server `traffic.summary` info events, `web.cache.summary`
+debug events and routine `api.stage_timing` debug events. Stage timings with a
+numeric HTTP failure status, warnings, errors, browser events and application
+events such as `signup` retain their usual routes. A batch with quiet routing and no destination
+is acknowledged before creating a retry receipt or updating capability state.
+To avoid the network request entirely, disable routine collection in the producer.
+Custom routes include routine events whenever their criteria match unless they
+set `exclude_routine` themselves.
+
 Override per deployment with the `LOG_ROUTES` var (JSON, `LogRoutesV1` in
-`packages/contracts/src/log.ts`). `match` accepts `source`, `min_level`, and
-`event`; a log matching no `store` route is accepted but not kept. Adding a
+`packages/contracts/src/log.ts`). `match` accepts `source`, `min_level`, `event`, and
+`exclude_routine`; a log matching no `store` route is accepted but not kept. Adding a
 destination is a new `LogSink` value plus a delivery branch in
 `apps/worker/src/log-routing.ts`; per-app routes stored in D1 are the natural
 next step when one deployment serves several owners.

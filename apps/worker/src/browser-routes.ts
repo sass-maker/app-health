@@ -11,14 +11,13 @@ import {
 import { handleTrafficQuality } from './traffic-quality.js';
 import { browserScopeIndexOwnerRoute } from './browser-scope-index.js';
 import { apiScopeAllows } from './api-scope.js';
-import { isBot } from 'isbot';
 import { browserMetadata } from './browser-metadata.js';
 import {
   claimBrowserBatch,
   prepareBrowserBatch,
   compatibleBrowserBatch,
 } from './browser-batch-claim.js';
-import { writeBotCounter } from './browser-bot-counters.js';
+import { requestBotClass, writeBotCounter } from './browser-bot-counters.js';
 import { measureOwnerRouteRead, type OwnerRequestTimings } from './accounts.js';
 import { readPublicJson } from './public-body.js';
 import {
@@ -74,18 +73,6 @@ export function localConversionBatches(): Iterable<CollectedBrowserBatch> {
 const UNSAFE_BROWSER_PATH = /[@?#\\\s]/;
 const json = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
-
-function browserBotClass(request: Request): 'verified' | 'user_agent' | null {
-  const cloudflare = request.cf as
-    { botManagement?: { verifiedBot?: unknown }; verifiedBotCategory?: unknown } | undefined;
-  if (
-    cloudflare?.botManagement?.verifiedBot === true ||
-    (typeof cloudflare?.verifiedBotCategory === 'string' &&
-      cloudflare.verifiedBotCategory.length > 0)
-  )
-    return 'verified';
-  return isBot(request.headers.get('user-agent')) ? 'user_agent' : null;
-}
 
 function cors(request: Request, response: Response): Response {
   const origin = request.headers.get('origin');
@@ -153,7 +140,7 @@ async function collectBrowser(
   const key = await repos.publicKeys?.verifyPublicKey(input.public_key);
   if (!key || !key.allowed_origins.includes(request.headers.get('origin') ?? ''))
     return json(403, { error: 'browser key or origin rejected' });
-  const botClass = browserBotClass(request);
+  const botClass = requestBotClass(request);
   if (botClass) {
     // Known bots stay out of every browser report; retain only a counter.
     writeBotCounter(env.BROWSER_ANALYTICS, key, input, botClass, now);

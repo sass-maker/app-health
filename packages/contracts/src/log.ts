@@ -174,6 +174,7 @@ export const LogRouteV1 = z
         source: LogSourceField.optional(),
         min_level: LogLevelField.optional(),
         event: z.string().regex(LOG_EVENT_PATTERN).optional(),
+        exclude_routine: z.boolean().optional(),
       })
       .strict()
       .default({}),
@@ -185,17 +186,29 @@ export type LogRouteV1 = z.infer<typeof LogRouteV1>;
 export const LogRoutesV1 = z.array(LogRouteV1).min(1);
 export type LogRoutesV1 = z.infer<typeof LogRoutesV1>;
 
-/** Store everything; alert on server logs at `serverAlertLevel` and browser logs at error. */
-export function defaultLogRoutes(serverAlertLevel: LogLevel = 'info'): LogRoutesV1 {
+/** Opt selected projects out of routine diagnostics while preserving their failures. */
+export function defaultLogRoutes(serverAlertLevel: LogLevel = 'info', quiet = false): LogRoutesV1 {
+  const routine = quiet ? { exclude_routine: true } : {};
   return [
-    { match: {}, sinks: ['store'] },
-    { match: { source: 'server', min_level: serverAlertLevel }, sinks: ['slack'] },
+    { match: { ...routine }, sinks: ['store'] },
+    { match: { source: 'server', min_level: serverAlertLevel, ...routine }, sinks: ['slack'] },
     { match: { source: 'browser', min_level: 'error' }, sinks: ['slack'] },
   ];
 }
 
+function routineDiagnostic(log: StoredLogV1): boolean {
+  if (log.source !== 'server') return false;
+  if (log.event === 'traffic.summary') return log.level === 'info';
+  if (log.level !== 'debug') return false;
+  if (log.event === 'web.cache.summary') return true;
+  if (log.event !== 'api.stage_timing') return false;
+  const status = log.props.status;
+  return typeof status !== 'number' || status < 400;
+}
+
 export function logMatchesRoute(log: StoredLogV1, route: LogRouteV1): boolean {
-  const { source, min_level, event } = route.match;
+  const { source, min_level, event, exclude_routine } = route.match;
+  if (exclude_routine && routineDiagnostic(log)) return false;
   if (source !== undefined && log.source !== source) return false;
   if (min_level !== undefined && !logLevelAtLeast(log.level, min_level)) return false;
   return event === undefined || log.event === event;

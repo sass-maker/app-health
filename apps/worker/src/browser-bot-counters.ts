@@ -1,3 +1,4 @@
+import { isBot } from 'isbot';
 import type { BrowserBatchV1 } from '@app-health/contracts';
 import type { AnalyticsEngineDatasetLike } from './analytics-engine.js';
 
@@ -14,6 +15,18 @@ const BOT_COUNTER_KIND = 'bot_batch';
 export const BOT_COUNTER_HEARTBEAT_INDEX = 'bot-counter-heartbeat';
 const AE_INDEX_MAX_BYTES = 96;
 const SOURCE_MAX = 100;
+
+export function requestBotClass(request: Request): BotClass | null {
+  const cloudflare = request.cf as
+    { botManagement?: { verifiedBot?: unknown }; verifiedBotCategory?: unknown } | undefined;
+  if (
+    cloudflare?.botManagement?.verifiedBot === true ||
+    (typeof cloudflare?.verifiedBotCategory === 'string' &&
+      cloudflare.verifiedBotCategory.length > 0)
+  )
+    return 'verified';
+  return isBot(request.headers.get('user-agent')) ? 'user_agent' : null;
+}
 
 function botCounterIndex(appId: string): string {
   return `bot:${appId}`;
