@@ -2105,6 +2105,51 @@ describe('Google account boundary with real D1 SQL', () => {
       ]);
       expect(reportB.products.some((row) => row.app_id === appA.app.id)).toBe(false);
 
+      const dailyViaMcp = async (app_id: string, environment_id: string) => {
+        const response = await worker.fetch(
+          new Request('https://dashboard.example.com/v1/mcp', {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${token.token}`,
+              accept: 'application/json, text/event-stream',
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: {
+                name: 'daily_engagement',
+                arguments: { app_id, environment_id, date: '2026-10-25' },
+              },
+            }),
+          }),
+          scopedEnv,
+        );
+        expect(response.status).toBe(200);
+        return (await response.json()) as {
+          error?: { message: string };
+          result?: { isError: boolean; content: Array<{ text: string }> };
+        };
+      };
+      const mcpReport = await dailyViaMcp(appA.app.id, appA.environment.id);
+      expect(mcpReport).toMatchObject({ result: { isError: false } });
+      const mcpBody = JSON.parse(mcpReport.result!.content[0]!.text);
+      expect(mcpBody.product_count).toBe(1);
+      expect(mcpBody.products).toEqual([
+        expect.objectContaining({
+          app_id: appA.app.id,
+          catalog_id: 'daily-scope-a',
+          api_activity: 17,
+          server_requests_applicability: expect.any(String),
+        }),
+      ]);
+      const deniedReport = await dailyViaMcp(appA.app.id, crypto.randomUUID());
+      expect(deniedReport).toMatchObject({ result: { isError: true } });
+      expect(JSON.parse(deniedReport.result!.content[0]!.text)).toEqual({
+        error: 'Credential or workspace role does not permit this route',
+      });
+
       const speed = await api(route(appA.app.id, appA.environment.id, '&speed=1&speed_class=app'));
       expect(speed.status).toBe(200);
       const speedReport = (await speed.json()) as {

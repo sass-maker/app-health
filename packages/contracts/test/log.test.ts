@@ -241,6 +241,25 @@ describe('log routing', () => {
     expect(defaultLogRoutes()[1].match.min_level).toBe('info');
   });
 
+  it('filters quiet server diagnostics without dropping higher-severity or browser events', () => {
+    const examples: [Partial<StoredLogV1>, boolean][] = [
+      [{ event: 'traffic.summary', level: 'info' }, false],
+      [{ event: 'traffic.summary', level: 'warn' }, true],
+      [{ event: 'web.cache.summary', level: 'debug' }, false],
+      [{ event: 'api.stage_timing', level: 'debug', props: { status: 200 } }, false],
+      [{ event: 'api.stage_timing', level: 'debug', props: {} }, false],
+      [{ event: 'api.stage_timing', level: 'debug', props: { status: 503 } }, true],
+      [{ event: 'api.stage_timing', level: 'debug', source: 'browser' }, true],
+      [{ event: 'owner.event', level: 'debug' }, true],
+    ];
+    const quiet = LogRoutesV1.parse(defaultLogRoutes('info', true));
+    for (const [event, retained] of examples) {
+      const entry = stored(event);
+      expect(!!routeLogs([entry], quiet).store).toBe(retained);
+      expect(routeLogs([entry], defaultLogRoutes()).store).toEqual([entry]);
+    }
+  });
+
   it('matches on event name and unions sinks across rules; empty sinks are absent', () => {
     const routes: LogRouteV1[] = [
       { match: { event: 'payment.failed' }, sinks: ['slack'] },

@@ -1,8 +1,11 @@
 import { createAppHealthClient } from '@saas-maker/app-health';
+import { requestBotClass } from './browser-bot-counters.js';
 
 export interface SelfBackendBindings {
   /** Dedicated environment-scoped private ingest key; never returned to browsers. */
   APP_HEALTH_SELF_BACKEND_KEY?: string;
+  /** Opt in to per-request monitoring of successful dashboard endpoints. */
+  APP_HEALTH_SELF_ENDPOINT_TELEMETRY?: string;
   APP_HEALTH_DASHBOARD_HOST?: string;
   APP_HEALTH_INGEST_HOST?: string;
   APP_HEALTH_INGEST_ORIGIN?: string;
@@ -58,6 +61,28 @@ function routeFor(request: Request, env: SelfBackendBindings): string | undefine
   }
 }
 
+// Keep the installation's existing 15-minute liveness check useful while
+// coalescing successful measurements. Store only a timestamp per Worker env.
+const heartbeatIntervalMs = 5 * 60 * 1000;
+const healthHeartbeats = new WeakMap<SelfBackendBindings, number>();
+
+function shouldReport(
+  request: Request,
+  route: string,
+  status: number,
+  env: SelfBackendBindings,
+): boolean {
+  if (status >= 500 || env.APP_HEALTH_SELF_ENDPOINT_TELEMETRY === '1') return true;
+  if (status >= 400) return requestBotClass(request) === null;
+  // The public health probe can be an hour apart. A genuine dashboard
+  // request also sustains installation freshness during that interval.
+  if (route !== '/v1/health' && requestBotClass(request)) return false;
+  const now = Date.now();
+  if (now < (healthHeartbeats.get(env) ?? 0)) return false;
+  healthHeartbeats.set(env, now + heartbeatIntervalMs);
+  return true;
+}
+
 function clientFor(env: SelfBackendBindings) {
   if (!env.APP_HEALTH_SELF_BACKEND_KEY || !env.APP_HEALTH_INGEST_ORIGIN) return;
   const origin = new URL(env.APP_HEALTH_INGEST_ORIGIN);
@@ -98,7 +123,7 @@ export async function monitorSelfRequest(
     // Never await delivery on the response path, or measure ingestion itself.
     try {
       const route = routeFor(request, env);
-      if (ctx && route && status !== 101) {
+      if (ctx && route && status !== 101 && shouldReport(request, route, status, env)) {
         const client = clientFor(env);
         if (client) {
           client.record({

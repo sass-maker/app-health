@@ -19,10 +19,17 @@ export interface RoutingEnv {
   LOG_ALERT_WEBHOOK_URL?: string;
 }
 
+// First-party project ID from the verified high-signal Fleet catalog mapping.
+// Use the authenticated app ID so matching names in other workspaces are unaffected.
+const HIGH_SIGNAL_APP_ID = 'app-91bf3002-51e6-465a-b2ed-155b8277be59';
+
 /** Parse LOG_ROUTES, falling back to the defaults (and logging) when it is missing or invalid. */
-export function resolveLogRoutes(env: RoutingEnv): LogRoutes {
+export function resolveLogRoutes(env: RoutingEnv, appId?: string): LogRoutes {
   const alertLevel = LogLevelField.safeParse(env.LOG_ALERT_MIN_LEVEL);
-  const fallback = defaultLogRoutes(alertLevel.success ? alertLevel.data : 'info');
+  const fallback = defaultLogRoutes(
+    alertLevel.success ? alertLevel.data : 'info',
+    appId === HIGH_SIGNAL_APP_ID,
+  );
   if (!env.LOG_ROUTES) return fallback;
   try {
     const parsed = LogRoutesV1.safeParse(JSON.parse(env.LOG_ROUTES));
