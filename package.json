@@ -16,7 +16,7 @@
     "typecheck": "pnpm -r --workspace-concurrency=1 run typecheck",
     "test": "pnpm --silent -r run test",
     "operations:collect": "node scripts/collect-operations.mjs",
-    "operations:test": "node --test scripts/operations-normalize.test.mjs",
+    "operations:test": "node --test scripts/operations-normalize.test.mjs scripts/endpoint-minute-retention.test.mjs",
     "verify:local-sdk": "pnpm --filter @saas-maker/app-health build && node scripts/verify-local-sdk.mjs",
     "verify:js-runtimes": "pnpm --filter @saas-maker/app-health build && node scripts/verify-js-runtimes.mjs",
     "build": "pnpm --silent -r run build",
