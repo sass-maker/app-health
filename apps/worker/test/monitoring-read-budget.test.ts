@@ -1,4 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
+import { URL } from 'node:url';
 import { Miniflare } from 'miniflare';
 import { expect, it } from 'vitest';
 import { importCatalogProjects } from '../src/catalog-import.js';
