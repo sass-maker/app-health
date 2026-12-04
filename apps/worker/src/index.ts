@@ -142,6 +142,8 @@ export interface Env
   ENDPOINT_HISTORY?: Pick<R2Bucket, 'put' | 'get'>;
   /** Explicitly activated only after schema, retention and recovery qualification. */
   ENDPOINT_COMPACTION_ENABLED?: string;
+  /** Select the seven-day minute window only after the grouped archive canary. */
+  ENDPOINT_GROUPED_MINUTES_ENABLED?: string;
   TELEMETRY?: AnalyticsEngineDatasetLike;
   ASSETS?: { fetch(request: Request): Promise<Response> };
 }
@@ -1503,6 +1505,7 @@ async function compactEndpointHistoryIfEnabled(env: Env): Promise<void> {
         bucket: env.ENDPOINT_HISTORY,
         now: Date.now(),
         retire: true,
+        groupMinutes: env.ENDPOINT_GROUPED_MINUTES_ENABLED === 'enabled',
         maxRuntimeMs: remaining,
         hasMinuteHolds,
       });

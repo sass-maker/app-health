@@ -9,7 +9,9 @@ import {
 } from '@app-health/contracts';
 import type { D1DatabaseLike } from './d1-adapter.js';
 
-const ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION = 1 as const;
+const ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION = 2 as const;
+const GROUPED_ARCHIVE_VERSION = 3 as const;
+type ArchiveVersion = 1 | 2 | 3;
 export const MAX_ENDPOINT_COLD_ARCHIVE_ROWS = 10_000;
 const MAX_ENDPOINT_COLD_ARCHIVE_UNCOMPRESSED_BYTES = 8 * 1024 * 1024;
 export const MAX_ENDPOINT_COLD_ARCHIVE_COMPRESSED_BYTES = 4 * 1024 * 1024;
@@ -32,12 +34,25 @@ export const ENDPOINT_COLD_ROW_COLUMNS = Object.freeze(
     'duration_sum_ms',
     'response_bytes_sum',
     'response_bytes_measured',
+    'h8_classified_count',
+    'h8_exact_1000ms_count',
     'last_seen',
     'upstream_sampled',
     ...Array.from({ length: LATENCY_HISTOGRAM_BUCKETS }, (_, index) => `h${index}`),
   ].sort(),
 );
 const ROW_KEYS = ENDPOINT_COLD_ROW_COLUMNS;
+const EXACT_COUNTERS = ['h8_classified_count', 'h8_exact_1000ms_count'] as const;
+const LEGACY_ROW_KEYS = ROW_KEYS.filter(
+  (key) => !EXACT_COUNTERS.some((counter) => key === counter),
+);
+const SERIES_COLUMNS = ['method', 'route', 'runtime', 'release', 'histogram_bounds_ms'] as const;
+const POINT_COLUMNS = ROW_KEYS.filter(
+  (key) =>
+    !['app_id', 'environment_id', 'resolution_ms', ...SERIES_COLUMNS].some(
+      (seriesColumn) => key === seriesColumn,
+    ),
+);
 
 export type EndpointRollupColdRow = {
   app_id: string;
@@ -54,6 +69,8 @@ export type EndpointRollupColdRow = {
   duration_sum_ms: number;
   response_bytes_sum: number;
   response_bytes_measured: number;
+  h8_classified_count: number;
+  h8_exact_1000ms_count: number;
   last_seen: number;
   upstream_sampled: 0 | 1;
 } & Record<`h${number}`, number>;
@@ -72,7 +89,7 @@ export type EndpointColdArchiveManifest = EndpointColdArchiveRange & {
   row_count: number;
   uncompressed_bytes: number;
   compressed_bytes: number;
-  schema_version: typeof ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION;
+  schema_version: ArchiveVersion;
   completed_at: number;
   /** NULL until a separate verified compare-and-delete retires the hot snapshot. */
   source_removed_at: number | null;
@@ -83,9 +100,12 @@ type EndpointColdArchiveReader = Pick<R2Bucket, 'get'>;
 
 type ArchiveEnvelope = {
   format: 'app-health-endpoint-rollups';
-  schema_version: typeof ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION;
+  schema_version: ArchiveVersion;
   range: EndpointColdArchiveRange;
-  rows: EndpointRollupColdRow[];
+  rows?: unknown[];
+  series?: unknown[];
+  points?: unknown[];
+  groups?: Array<{ series: unknown[]; points: unknown[] }>;
 };
 
 function validIdentifier(value: string): boolean {
@@ -126,10 +146,6 @@ function rowIdentity(row: EndpointRollupColdRow): string {
     row.release,
     row.histogram_bounds_ms,
   ]);
-}
-
-function rowSeriesIdentity(row: EndpointRollupColdRow): string {
-  return JSON.stringify([row.method, row.route, row.runtime, row.release, row.histogram_bounds_ms]);
 }
 
 function validateRowScopeAndBucket(
@@ -218,6 +234,15 @@ function validateRowHistogram(row: EndpointRollupColdRow): void {
   }
   if (!Number.isSafeInteger(histogramTotal) || histogramTotal !== row.request_count)
     throw new Error('Endpoint cold archive histogram does not conserve requests');
+  const { h8_classified_count: classified, h8_exact_1000ms_count: exact } = row;
+  if (
+    !Number.isSafeInteger(classified) ||
+    !Number.isSafeInteger(exact) ||
+    exact < 0 ||
+    classified < exact ||
+    classified > row.h8
+  )
+    throw new Error('Invalid endpoint cold archive exact latency counters');
 }
 
 function validateRow(row: EndpointRollupColdRow, range: EndpointColdArchiveRange): void {
@@ -230,6 +255,7 @@ function validateRow(row: EndpointRollupColdRow, range: EndpointColdArchiveRange
 function canonicalRows(
   range: EndpointColdArchiveRange,
   rows: readonly EndpointRollupColdRow[],
+  version: ArchiveVersion,
 ): EndpointRollupColdRow[] {
   validRange(range);
   if (!rows.length || rows.length > MAX_ENDPOINT_COLD_ARCHIVE_ROWS)
@@ -240,23 +266,113 @@ function canonicalRows(
       ROW_KEYS.map((key) => [key, row[key as keyof EndpointRollupColdRow]]),
     ) as EndpointRollupColdRow;
   });
-  const seriesIdentity = rowSeriesIdentity(canonical[0]!);
-  if (canonical.some((row) => rowSeriesIdentity(row) !== seriesIdentity))
+  const first = canonical[0]!;
+  if (
+    version !== GROUPED_ARCHIVE_VERSION &&
+    canonical.some((row) => SERIES_COLUMNS.some((key) => row[key] !== first[key]))
+  )
     throw new Error('Endpoint cold archive snapshot spans multiple series');
-  canonical.sort((left, right) => rowIdentity(left).localeCompare(rowIdentity(right)));
+  canonical.sort((left, right) => {
+    const lhs = rowIdentity(left);
+    const rhs = rowIdentity(right);
+    if (version !== GROUPED_ARCHIVE_VERSION) return lhs.localeCompare(rhs);
+    // Packed groups must reconstruct the same total order even for routes that
+    // compare equal under locale collation.
+    if (lhs === rhs) return 0;
+    return lhs < rhs ? -1 : 1;
+  });
   for (let index = 1; index < canonical.length; index++)
     if (rowIdentity(canonical[index - 1]!) === rowIdentity(canonical[index]!))
       throw new Error('Duplicate endpoint cold archive row');
   return canonical;
 }
 
-function serializeArchive(range: EndpointColdArchiveRange, rows: EndpointRollupColdRow[]): string {
-  return JSON.stringify({
+function serializeArchive(
+  range: EndpointColdArchiveRange,
+  rows: EndpointRollupColdRow[],
+  version: ArchiveVersion,
+): string {
+  const header = {
     format: 'app-health-endpoint-rollups',
-    schema_version: ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION,
+    schema_version: version,
     range: canonicalRange(range),
-    rows,
-  } satisfies ArchiveEnvelope);
+  };
+  if (version === 1) {
+    return JSON.stringify({
+      ...header,
+      rows: rows.map((row) =>
+        Object.fromEntries(
+          LEGACY_ROW_KEYS.map((key) => [key, row[key as keyof EndpointRollupColdRow]]),
+        ),
+      ),
+    });
+  }
+  if (version === GROUPED_ARCHIVE_VERSION) {
+    const groups = new Map<string, { series: unknown[]; points: unknown[][] }>();
+    for (const row of rows) {
+      const series = SERIES_COLUMNS.map((key) => row[key]);
+      const key = JSON.stringify(series);
+      const group = groups.get(key) ?? { series, points: [] };
+      group.points.push(POINT_COLUMNS.map((column) => row[column as keyof EndpointRollupColdRow]));
+      groups.set(key, group);
+    }
+    return JSON.stringify({ ...header, groups: Array.from(groups.values()) });
+  }
+  return JSON.stringify({
+    ...header,
+    series: SERIES_COLUMNS.map((key) => rows[0]![key]),
+    points: rows.map((row) => POINT_COLUMNS.map((key) => row[key as keyof EndpointRollupColdRow])),
+  });
+}
+
+function unpackRows(envelope: ArchiveEnvelope, manifest: EndpointColdArchiveManifest) {
+  if (envelope.schema_version === 1) {
+    if (!Array.isArray(envelope.rows) || envelope.rows.length !== manifest.row_count)
+      throw new Error('Endpoint cold archive rows do not match their manifest');
+    return envelope.rows.map((row) => ({
+      ...(row as Omit<EndpointRollupColdRow, (typeof EXACT_COUNTERS)[number]>),
+      h8_classified_count: 0,
+      h8_exact_1000ms_count: 0,
+    }));
+  }
+  const groups = envelope.schema_version === GROUPED_ARCHIVE_VERSION ? envelope.groups : [envelope];
+  if (!Array.isArray(groups) || !groups.length || groups.length > manifest.row_count)
+    throw new Error('Endpoint cold archive groups do not match their manifest');
+  const pointCount = groups.reduce(
+    (count, group) => count + (Array.isArray(group?.points) ? group.points.length : 0),
+    0,
+  );
+  if (pointCount !== manifest.row_count)
+    throw new Error('Endpoint cold archive points do not match their manifest');
+  return groups.flatMap((group) => unpackGroup(group, manifest));
+}
+
+function unpackGroup(
+  group: Pick<ArchiveEnvelope, 'series' | 'points'>,
+  manifest: EndpointColdArchiveManifest,
+) {
+  if (
+    !group ||
+    !Array.isArray(group.series) ||
+    group.series.length !== SERIES_COLUMNS.length ||
+    !Array.isArray(group.points) ||
+    !group.points.length ||
+    group.points.length > manifest.row_count
+  )
+    throw new Error('Invalid endpoint cold archive group');
+  const { series, points } = group;
+  const dimensions = Object.fromEntries(SERIES_COLUMNS.map((key, index) => [key, series[index]]));
+  return points.map((point) => {
+    if (!Array.isArray(point) || point.length !== POINT_COLUMNS.length)
+      throw new Error('Invalid endpoint cold archive point');
+    return {
+      ...dimensions,
+      app_id: manifest.app_id,
+      environment_id: manifest.environment_id,
+      resolution_ms: manifest.resolution_ms,
+      ...Object.fromEntries(POINT_COLUMNS.map((key, index) => [key, point[index]])),
+    } as EndpointRollupColdRow;
+  });
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -325,7 +441,9 @@ function hasInvalidManifestSizes(manifest: EndpointColdArchiveManifest): boolean
 
 function hasInvalidManifestCompletion(manifest: EndpointColdArchiveManifest): boolean {
   return (
-    manifest.schema_version !== ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION ||
+    ![1, ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION, GROUPED_ARCHIVE_VERSION].includes(
+      manifest.schema_version,
+    ) ||
     !Number.isSafeInteger(manifest.completed_at) ||
     manifest.completed_at < 0 ||
     (manifest.source_removed_at !== null &&
@@ -352,9 +470,10 @@ function validManifest(manifest: EndpointColdArchiveManifest): void {
 }
 
 export function endpointColdArchiveObjectKey(
-  value: Pick<EndpointColdArchiveManifest, keyof EndpointColdArchiveRange | 'content_sha256'>,
+  value: Pick<EndpointColdArchiveManifest, keyof EndpointColdArchiveRange | 'content_sha256'> &
+    Partial<Pick<EndpointColdArchiveManifest, 'schema_version'>>,
 ): string {
-  return `endpoint-cold/v1/${encodeURIComponent(value.app_id)}/${encodeURIComponent(value.environment_id)}/${value.resolution_ms}/${value.bucket_from}-${value.bucket_to}/${value.content_sha256}.json.gz`;
+  return `endpoint-cold/v${value.schema_version ?? 1}/${encodeURIComponent(value.app_id)}/${encodeURIComponent(value.environment_id)}/${value.resolution_ms}/${value.bucket_from}-${value.bucket_to}/${value.content_sha256}.json.gz`;
 }
 
 function equalRange(left: EndpointColdArchiveRange, right: EndpointColdArchiveRange): boolean {
@@ -408,15 +527,14 @@ async function readVerifiedObject(
     throw new Error('Endpoint cold archive JSON is invalid');
   }
   if (
-    envelope.format !== 'app-health-endpoint-rollups' ||
-    envelope.schema_version !== ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION ||
-    !equalRange(envelope.range, manifest) ||
-    !Array.isArray(envelope.rows) ||
-    envelope.rows.length !== manifest.row_count
+    envelope?.format !== 'app-health-endpoint-rollups' ||
+    envelope.schema_version !== manifest.schema_version ||
+    !envelope.range ||
+    !equalRange(envelope.range, manifest)
   )
     throw new Error('Endpoint cold archive contents do not match their manifest');
-  const rows = canonicalRows(manifest, envelope.rows);
-  if (serializeArchive(rangeFromManifest(manifest), rows) !== plain)
+  const rows = canonicalRows(manifest, unpackRows(envelope, manifest), manifest.schema_version);
+  if (serializeArchive(rangeFromManifest(manifest), rows, manifest.schema_version) !== plain)
     throw new Error('Endpoint cold archive JSON is not canonical');
   return rows;
 }
@@ -442,7 +560,10 @@ async function putAndVerifyObject(
   }
   try {
     const verifiedRows = await readVerifiedObject(bucket, manifest);
-    if (serializeArchive(rangeFromManifest(manifest), verifiedRows) !== canonicalPlain)
+    if (
+      serializeArchive(rangeFromManifest(manifest), verifiedRows, manifest.schema_version) !==
+      canonicalPlain
+    )
       throw new Error('Endpoint cold archive readback differs from its snapshot');
   } catch {
     if (putError) throw new Error('Endpoint cold archive PUT and readback both failed');
@@ -521,18 +642,24 @@ export async function archiveEndpointRollupSnapshot(
     range: EndpointColdArchiveRange;
     rows: readonly EndpointRollupColdRow[];
     now: number;
+    grouped?: boolean;
   },
 ): Promise<EndpointColdArchiveManifest> {
   if (!Number.isSafeInteger(input.now) || input.now < 0)
     throw new Error('Invalid endpoint cold archive completion time');
-  const rows = canonicalRows(input.range, input.rows);
-  const plain = serializeArchive(input.range, rows);
+  const version = input.grouped ? GROUPED_ARCHIVE_VERSION : ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION;
+  const rows = canonicalRows(input.range, input.rows, version);
+  const plain = serializeArchive(input.range, rows, version);
   const plainBytes = new TextEncoder().encode(plain);
   if (plainBytes.byteLength > MAX_ENDPOINT_COLD_ARCHIVE_UNCOMPRESSED_BYTES)
     throw new Error('Endpoint cold archive exceeds its uncompressed byte limit');
   const compressed = await gzipBounded(plain);
   const checksum = await sha256(compressed);
-  const object_key = endpointColdArchiveObjectKey({ ...input.range, content_sha256: checksum });
+  const object_key = endpointColdArchiveObjectKey({
+    ...input.range,
+    content_sha256: checksum,
+    schema_version: version,
+  });
   const manifest: EndpointColdArchiveManifest = {
     ...canonicalRange(input.range),
     object_key,
@@ -540,7 +667,7 @@ export async function archiveEndpointRollupSnapshot(
     row_count: rows.length,
     uncompressed_bytes: plainBytes.byteLength,
     compressed_bytes: compressed.byteLength,
-    schema_version: ENDPOINT_COLD_ARCHIVE_SCHEMA_VERSION,
+    schema_version: version,
     completed_at: input.now,
     source_removed_at: null,
   };
