@@ -88,6 +88,40 @@ async function fixture() {
   return { home, catalog, host, output, operations, directory, agent };
 }
 
+it('checks local changes each poll, limits idle remote requests, and always verifies a manual run', async () => {
+  const f = await fixture();
+  const time = vi.spyOn(Date, 'now');
+  let now = 1_800_000_000_000;
+  time.mockImplementation(() => now);
+  try {
+    await runCatalogPublisher(['pair', '--catalog', f.catalog], f.host);
+    const requests = vi.mocked(fetch);
+    requests.mockClear();
+    const poll = () => runCatalogPublisher(['run', '--scheduled'], f.host);
+    await poll();
+    expect(requests).toHaveBeenCalledTimes(3);
+    now += 60_000;
+    await poll();
+    expect(requests).toHaveBeenCalledTimes(3);
+    now += 60_000;
+    await poll();
+    expect(requests).toHaveBeenCalledTimes(5);
+    await writeFile(
+      f.catalog,
+      JSON.stringify({ ...source, projects: [{ ...source.projects[0], name: 'Changed' }] }),
+    );
+    await poll();
+    expect(requests).toHaveBeenCalledTimes(8);
+    await runCatalogPublisher(['run'], f.host);
+    expect(requests).toHaveBeenCalledTimes(10);
+    now -= 1;
+    await poll();
+    expect(requests).toHaveBeenCalledTimes(12);
+  } finally {
+    time.mockRestore();
+  }
+});
+
 it('installs an independent background runtime, pairs without persisting its token, runs and reports status safely', async () => {
   const f = await fixture();
   await runCatalogPublisher(['install'], f.host);

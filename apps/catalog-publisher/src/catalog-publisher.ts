@@ -163,7 +163,12 @@ export async function checkCatalogSource(path: string) {
   return { state: 'source_readable', count: projection.projects.length };
 }
 
-export async function publishOnce(config: PublisherConfig, secret: string, stableDelay = 500) {
+export async function publishOnce(
+  config: PublisherConfig,
+  secret: string,
+  stableDelay = 500,
+  confirmation?: { recent?: string; verified: (key: string) => void },
+) {
   let projection: Awaited<ReturnType<typeof projectCanonicalCatalogWithRevisions>>;
   try {
     projection = await sourceProjection(config.catalog, stableDelay);
@@ -176,24 +181,31 @@ export async function publishOnce(config: PublisherConfig, secret: string, stabl
     throw failure;
   }
   for (let retry = 0; retry < 2; retry += 1) {
+    const projectedHash = createHash('sha256')
+      .update(JSON.stringify({ projects: projection.projects, monitoring: projection.monitoring }))
+      .digest('hex');
+    const scopeHash = createHash('sha256')
+      .update(JSON.stringify([config.origin, config.publisherId, projectedHash]))
+      .digest('hex');
+    if (retry === 0 && confirmation?.recent === scopeHash)
+      return { state: 'current' as const, count: projection.projects.length };
     const status = CatalogPublisherStatusV1.parse(
       await publisherRequest(config.origin, '/v1/catalog/publisher', secret),
     );
     if (status.publisher_id !== config.publisherId)
       throw new PublisherFailure('service_unavailable');
     if (status.state === 'pending') return { state: 'pending' as const, count: null };
-    const projectedHash = createHash('sha256')
-      .update(JSON.stringify({ projects: projection.projects, monitoring: projection.monitoring }))
-      .digest('hex');
     if (
       status.projection_hash === projectedHash &&
       status.project_count === projection.projects.length
     ) {
       await publisherRequest(config.origin, '/v1/catalog/publisher/error', secret, { error: null });
+      confirmation?.verified(scopeHash);
       return { state: 'current' as const, count: projection.projects.length };
     }
     try {
       await commitProjection(config, secret, projection, status.projection_hash, projectedHash);
+      confirmation?.verified(scopeHash);
       return { state: 'synchronized' as const, count: projection.projects.length };
     } catch (error) {
       if (!(error instanceof PublisherFailure) || error.code !== 'conflict' || retry) throw error;
