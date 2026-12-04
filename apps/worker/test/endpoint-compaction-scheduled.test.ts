@@ -61,3 +61,43 @@ it('stops when idle and does not start another partition after the shared deadli
   await worker.scheduled(undefined, bindings());
   expect(compact).not.toHaveBeenCalled();
 });
+
+it('loads optional minute holds once before the scheduling loop', async () => {
+  const env = bindings();
+  const original = env.DB.prepare.bind(env.DB);
+  const prepared = vi.spyOn(env.DB, 'prepare').mockImplementation((sql) => {
+    const statement = original(sql);
+    return sql.includes('endpoint_retirement_holds')
+      ? { ...statement, first: async <T>() => 1 as T }
+      : statement;
+  });
+  const compact = vi.mocked(compactEndpointRollupPartition).mockReset();
+  compact
+    .mockResolvedValueOnce({ state: 'retired', rows: 1 })
+    .mockResolvedValue({ state: 'idle', rows: 0 });
+  await worker.scheduled(undefined, env);
+  expect(compact.mock.calls.map(([args]) => args.hasMinuteHolds)).toEqual([true, true]);
+  expect(
+    prepared.mock.calls.filter(([sql]) => sql.includes('endpoint_retirement_holds')),
+  ).toHaveLength(2);
+});
+
+it('reports a deadline as bounded and preserves the warning for other errors', async () => {
+  const env = bindings();
+  const compact = vi.mocked(compactEndpointRollupPartition).mockReset();
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  compact
+    .mockResolvedValueOnce({ state: 'retired', rows: 3 })
+    .mockRejectedValueOnce(new Error('Endpoint compaction time budget exceeded'));
+  await worker.scheduled(undefined, env);
+  expect(info).toHaveBeenCalledWith(
+    JSON.stringify({ event: 'endpoint_compaction', state: 'bounded', partitions: 1, rows: 3 }),
+  );
+  expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('endpoint_compaction_failed'));
+  compact.mockRejectedValueOnce(new Error('Endpoint coarser aggregate mismatch'));
+  await worker.scheduled(undefined, env);
+  expect(warn).toHaveBeenCalledWith(
+    JSON.stringify({ event: 'endpoint_compaction_failed', partitions: 0, rows: 0 }),
+  );
+});

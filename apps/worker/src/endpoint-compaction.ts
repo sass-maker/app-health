@@ -1,3 +1,4 @@
+import { nextUnheldEndpoint } from './endpoint-retirement-holds.js';
 import type { D1DatabaseLike } from './d1-adapter.js';
 import {
   archiveEndpointRollupSnapshot,
@@ -34,7 +35,8 @@ function cutoff(resolution: number, now: number): number {
   return Math.floor((now - days * DAY) / DAY) * DAY;
 }
 
-async function candidate(db: D1DatabaseLike, now: number) {
+async function candidate(db: D1DatabaseLike, now: number, hasMinuteHolds: boolean) {
+  if (hasMinuteHolds) return nextUnheldEndpoint(db, cutoff(60_000, now), cutoff(3_600_000, now));
   return db
     .prepare(
       `SELECT ${ENDPOINT_COLD_ROW_COLUMNS.join(',')} FROM endpoint_rollups
@@ -176,6 +178,7 @@ interface CompactionArgs {
   now: number;
   retire: boolean;
   maxRuntimeMs?: number;
+  hasMinuteHolds?: boolean;
 }
 
 type CompactionResult = {
@@ -190,7 +193,7 @@ function checkDeadline(deadline: number) {
 
 async function runPartition(args: CompactionArgs, deadline: number): Promise<CompactionResult> {
   if (!Number.isSafeInteger(args.now) || args.now <= 0) throw new Error('Invalid compaction time');
-  const first = await candidate(args.db, args.now);
+  const first = await candidate(args.db, args.now, args.hasMinuteHolds === true);
   if (!first) return { state: 'idle', rows: 0 };
   const partition = await snapshot(args.db, first);
   checkDeadline(deadline);
