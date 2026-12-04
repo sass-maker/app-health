@@ -49,7 +49,7 @@ const tools: {
   {
     name: 'request_health',
     description:
-      'Read paginated backend request counts, error rates and latency by normalized route for an authorized environment. Returns aggregate measurements and sampling status. Follow next_offset for more routes.',
+      'Read paginated backend request counts, error rates and latency by normalized route for an authorized environment. For successes_at_edge routes, report captured 5xx counts; Cloudflare HTTP analytics provides the overall rate. Follow next_offset for more routes.',
     path: '/v1/endpoints',
     properties: {
       ...scopeProperties,
