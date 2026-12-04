@@ -253,7 +253,11 @@ class ProductionStatement implements D1PreparedStatement {
     // Routing-only fixture; transactional storage behavior uses real workerd/D1.
     if (this.sql.includes('RETURNING receipt_id AS id')) {
       const receipts = JSON.parse(String(this.values[0])) as string[];
-      return { success: true, meta: { changes: receipts.length }, results: receipts.map((id) => ({ id })) };
+      return {
+        success: true,
+        meta: { changes: receipts.length },
+        results: receipts.map((id) => ({ id })),
+      };
     }
     return { success: true, meta: { changes: 1 } };
   }
