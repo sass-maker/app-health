@@ -37,6 +37,7 @@ import {
   type SelfAnalyticsBindings,
 } from './self-analytics.js';
 import { handleAnalyticsShareOwner, handlePublicAnalytics } from './analytics-share-routes.js';
+import { hasEndpointMinuteHolds } from './endpoint-retirement-holds.js';
 import { compactEndpointRollupPartition } from './endpoint-compaction.js';
 import { handleNativeIngest, handleNativeKeyOwner } from './native-routes.js';
 import { handleProjectRoutes } from './project-routes.js';
@@ -1493,6 +1494,7 @@ async function compactEndpointHistoryIfEnabled(env: Env): Promise<void> {
   let rows = 0;
   let state = 'bounded';
   try {
+    const hasMinuteHolds = await hasEndpointMinuteHolds(env.DB);
     for (let index = 0; index < 32; index += 1) {
       const remaining = Math.floor(deadline - performance.now());
       if (remaining < 1) break;
@@ -1502,6 +1504,7 @@ async function compactEndpointHistoryIfEnabled(env: Env): Promise<void> {
         now: Date.now(),
         retire: true,
         maxRuntimeMs: remaining,
+        hasMinuteHolds,
       });
       if (result.state !== 'retired') {
         state = result.state;
@@ -1511,8 +1514,14 @@ async function compactEndpointHistoryIfEnabled(env: Env): Promise<void> {
       rows += result.rows;
     }
     console.info(JSON.stringify({ event: 'endpoint_compaction', state, partitions, rows }));
-  } catch {
-    console.warn(JSON.stringify({ event: 'endpoint_compaction_failed', partitions, rows }));
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Endpoint compaction time budget exceeded') {
+      console.info(
+        JSON.stringify({ event: 'endpoint_compaction', state: 'bounded', partitions, rows }),
+      );
+    } else {
+      console.warn(JSON.stringify({ event: 'endpoint_compaction_failed', partitions, rows }));
+    }
   }
 }
 
