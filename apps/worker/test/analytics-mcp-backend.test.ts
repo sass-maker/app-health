@@ -79,17 +79,12 @@ it('reads installation and paginated request measurements only for the authorize
       last_seen: at,
     });
 
-    await new D1EndpointWriter(db).accept(
-      'app',
-      'env',
-      'worker',
-      undefined,
-      [
-        { event_id: 'failed', route: '/items/:id', status_code: 503 },
-        { event_id: 'passed', route: '/browse', status_code: 200 },
-      ].map((event) => ({ ...event, method: 'GET', timestamp: at, duration_ms: 25 })),
-      { now },
-    );
+    const events = [
+      { event_id: 'failed', route: '/items/:id', status_code: 503 },
+      { event_id: 'passed', route: '/browse', status_code: 200 },
+    ].map((event) => ({ ...event, method: 'GET', timestamp: at, duration_ms: 25 }));
+    await new D1EndpointWriter(db).accept('app', 'env', 'worker', undefined, events, { now });
+    await control.recordFailures('app', 'env', events);
     const direct = await worker.fetch(
       new Request('https://dashboard.test/v1/endpoints?app_id=app&environment_id=env&window=15m', {
         headers: { authorization: `Bearer ${token.token}` },
@@ -117,7 +112,38 @@ it('reads installation and paginated request measurements only for the authorize
       ]),
     );
     expect((await call('request_health', { limit: 51 })).error?.code).toBe(-32602);
-    for (const name of ['installation_status', 'request_health']) {
+
+    const failures = (await call('request_failures', { window: '15m', limit: 1 })).result;
+    expect(failures.isError).toBe(false);
+    const retained = JSON.parse(failures.content[0].text);
+    expect(retained).toMatchObject({
+      window: '15m',
+      retention_hours: 24,
+      limit: 1,
+      failures: [
+        {
+          method: 'GET',
+          route: '/items/:id',
+          status_code: 503,
+          duration_ms: 25,
+          occurred_at: at,
+          release: null,
+        },
+      ],
+    });
+    expect(Object.keys(retained.failures[0]).sort()).toEqual([
+      'duration_ms',
+      'failure_id',
+      'method',
+      'occurred_at',
+      'release',
+      'route',
+      'status_code',
+    ]);
+    expect((await call('request_failures', { limit: 101 })).error?.code).toBe(-32602);
+    expect((await call('request_failures', { limit: '1' })).error?.code).toBe(-32602);
+    expect((await call('request_failures', { window: '7d' })).error?.code).toBe(-32602);
+    for (const name of ['installation_status', 'request_health', 'request_failures']) {
       const denied = (await call(name, { environment_id: 'staging' })).result;
       expect(denied.isError).toBe(true);
       expect(JSON.parse(denied.content[0].text)).toEqual({
