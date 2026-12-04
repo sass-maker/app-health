@@ -2079,8 +2079,14 @@ describe('Google account boundary with real D1 SQL', () => {
       vi.fn(async () => Response.json({ data: [] })),
     );
     try {
-      const firstA = await api(route(appA.app.id, appA.environment.id));
+      const firstA = await api(route(appA.app.id, appA.environment.id) + '&endpoint_window=1');
       expect(firstA.status, await firstA.clone().text()).toBe(200);
+      expect(await firstA.clone().json()).toMatchObject({
+        endpoint_window: {
+          from: Date.parse('2026-10-24T19:00:00.000Z'),
+          to: Date.parse('2026-10-25T18:00:00.000Z'),
+        },
+      });
       const reportA = (await firstA.json()) as {
         product_count: number;
         products: Array<{ app_id: string; catalog_id: string; api_activity: number | null }>;

@@ -866,8 +866,7 @@ function requestedDailyApiScope(
 }
 
 function clientEndpointWindow(url: URL, endpointWindow: ReturnType<typeof onlineEndpointWindow>) {
-  return;
-  url.searchParams.get('endpoint_window') === '1'
+  return url.searchParams.get('endpoint_window') === '1'
     ? {
         endpoint_window: {
           from: endpointWindow.from,
