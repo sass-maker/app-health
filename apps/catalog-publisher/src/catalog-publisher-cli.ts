@@ -102,6 +102,11 @@ function origin(value: string) {
     throw new Error('Use the HTTPS App Health origin');
   return url.origin;
 }
+function scheduledRun(args: string[]) {
+  if (!args.length) return false;
+  if (args.length === 1 && args[0] === '--scheduled') return true;
+  throw new Error('Unexpected arguments');
+}
 function xml(value: string) {
   return value
     .replaceAll('&', '&amp;')
@@ -158,8 +163,7 @@ class LocalPublisher {
       this.host.output(await checkCatalogSource(source));
       return;
     }
-    if (action === 'run' && (args.length === 0 || (args.length === 1 && args[0] === '--scheduled')))
-      return this.run(args.length === 1);
+    if (action === 'run') return this.run(scheduledRun(args));
     if (args.length) throw new Error('Unexpected arguments');
     if (action === 'install') {
       await this.install();
