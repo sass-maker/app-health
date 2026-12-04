@@ -1086,7 +1086,9 @@ function EndpointCard({ endpoint }: { endpoint: EndpointAggregateV1 }): ReactEle
   const sampled = endpoint.upstream_sampled || endpoint.sampled;
   return (
     <Card className="shadow-none">
-      <CardHeader className="flex flex-row items-start justify-between gap-3 border-b pb-4">
+      <CardHeader
+        className={`flex flex-row items-start justify-between gap-3 border-b pb-4 ${endpoint.successes_at_edge ? 'flex-wrap' : ''}`}
+      >
         <div>
           <Badge variant="outline" className={methodClass(endpoint.method)}>
             {endpoint.method}
