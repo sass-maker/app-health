@@ -1,3 +1,4 @@
+import { hasEdgeCountedSuccesses } from './endpoint-coverage.js';
 import { portfolioInventoryPredicate } from './catalog-inventory.js';
 import {
   LATENCY_HISTOGRAM_BUCKETS,
@@ -73,7 +74,7 @@ function capability(
   };
 }
 
-function metricsFromBucket(bucket: BucketV1) {
+function metricsFromBucket(bucket: BucketV1, successesAtEdge: boolean) {
   if (bucket.request_count === 0) return null;
   const errorRate = bucket.error_count / bucket.request_count;
   const { p95_ms } = approximatePercentilesWithDegradedBoundary(
@@ -86,28 +87,30 @@ function metricsFromBucket(bucket: BucketV1) {
     bucket.legacy_ambiguous_latency_count ?? 0,
     bucket.latency_exact_1000ms_count ?? 0,
   );
+  const state = healthState({
+    request_count: bucket.request_count,
+    error_rate: successesAtEdge ? 0 : errorRate,
+    p95_ms,
+    ...lowerBound,
+  });
   return {
     request_count: bucket.request_count,
     error_count: bucket.error_count,
     error_rate: errorRate,
+    ...(successesAtEdge ? { successes_at_edge: true as const } : {}),
     p95_ms,
     last_seen: bucket.last_seen,
-    health_state: healthState({
-      request_count: bucket.request_count,
-      error_rate: errorRate,
-      p95_ms,
-      ...lowerBound,
-    }),
+    health_state: successesAtEdge && state === 'healthy' ? ('insufficient-data' as const) : state,
     ...(bucket.upstream_sampled ? { upstream_sampled: true } : {}),
   };
 }
 
-export function buildWorkspaceHealthSummary(
+export async function buildWorkspaceHealthSummary(
   metadata: readonly EnvironmentMetadata[],
   buckets: readonly BucketV1[],
   now: number,
   windowEnd: number,
-): WorkspaceHealthSummary {
+): Promise<WorkspaceHealthSummary> {
   const byEnvironment = new Map<string, BucketV1>();
   for (const bucket of buckets) {
     const key = `${bucket.app_id}\u0000${bucket.environment_id}`;
@@ -131,42 +134,45 @@ export function buildWorkspaceHealthSummary(
     refreshed_at: now,
     window_end: windowEnd,
     window: '24h',
-    environments: metadata.map((row): WorkspaceHealthEnvironmentV1 => ({
-      app_id: row.app_id,
-      app_name: row.app_name,
-      environment_id: row.environment_id,
-      environment_name: row.environment_name,
-      analytics: capability(
-        row.analytics_enabled,
-        row.analytics_first_received_at,
-        row.analytics_last_received_at,
-      ),
-      endpoints: {
-        state: workspaceEndpointState(
-          row.endpoints_first_received_at,
-          row.endpoints_last_received_at,
-          Boolean(row.has_active_key),
-          now,
+    environments: await Promise.all(
+      metadata.map(async (row): Promise<WorkspaceHealthEnvironmentV1> => ({
+        app_id: row.app_id,
+        app_name: row.app_name,
+        environment_id: row.environment_id,
+        environment_name: row.environment_name,
+        analytics: capability(
+          row.analytics_enabled,
+          row.analytics_first_received_at,
+          row.analytics_last_received_at,
         ),
-        runtime: row.runtime,
-        first_received_at: row.endpoints_first_received_at,
-        last_received_at: row.endpoints_last_received_at,
-        metrics: metricsFromBucket(
-          byEnvironment.get(`${row.app_id}\u0000${row.environment_id}`) ?? {
-            app_id: row.app_id,
-            environment_id: row.environment_id,
-            bucket_start: windowEnd - WINDOW_MS['24h'],
-            method: 'ALL',
-            route: '*',
-            request_count: 0,
-            error_count: 0,
-            duration_sum_ms: 0,
-            last_seen: null,
-            histogram: new Array<number>(HISTOGRAM.length).fill(0),
-          },
-        ),
-      },
-    })),
+        endpoints: {
+          state: workspaceEndpointState(
+            row.endpoints_first_received_at,
+            row.endpoints_last_received_at,
+            Boolean(row.has_active_key),
+            now,
+          ),
+          runtime: row.runtime,
+          first_received_at: row.endpoints_first_received_at,
+          last_received_at: row.endpoints_last_received_at,
+          metrics: metricsFromBucket(
+            byEnvironment.get(`${row.app_id}\u0000${row.environment_id}`) ?? {
+              app_id: row.app_id,
+              environment_id: row.environment_id,
+              bucket_start: windowEnd - WINDOW_MS['24h'],
+              method: 'ALL',
+              route: '*',
+              request_count: 0,
+              error_count: 0,
+              duration_sum_ms: 0,
+              last_seen: null,
+              histogram: new Array<number>(HISTOGRAM.length).fill(0),
+            },
+            await hasEdgeCountedSuccesses(row.app_id, row.environment_id, windowEnd),
+          ),
+        },
+      })),
+    ),
   });
 }
 

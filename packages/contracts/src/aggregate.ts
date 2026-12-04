@@ -61,6 +61,8 @@ export const EndpointAggregateV1 = z.object({
   response_bytes_delta_pct: z.number().nullable().optional(),
   last_seen: z.number().int().min(0).nullable(),
   health_state: z.enum(HEALTH_STATES),
+  /** If true, error_rate describes captured events only. Count all public successes in Cloudflare HTTP analytics. */
+  successes_at_edge: z.literal(true).optional(),
   /** False when the endpoint inventory survived but WAE sampled out its metrics. */
   metrics_available: z.boolean().optional(),
   /** True when counts and percentiles include trace-derived sampled estimates. */
@@ -114,6 +116,7 @@ const WorkspaceCapabilityFreshnessV1 = z.object({
 });
 
 export const WorkspaceRequestMetricsV1 = z.object({
+  successes_at_edge: z.literal(true).optional(),
   request_count: z.number().int().min(0),
   error_count: z.number().int().min(0),
   error_rate: z.number().min(0).max(1),

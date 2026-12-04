@@ -354,7 +354,8 @@ function sortValue(endpoint: EndpointAggregateV1, key: SortKey): number {
   if (key === 'requests') return endpoint.request_count;
   if (key === 'p95') return endpoint.p95_ms;
   if (key === 'size') return endpoint.avg_response_bytes ?? -1;
-  if (key === 'error_rate') return endpoint.error_rate;
+  if (key === 'error_rate')
+    return endpoint.successes_at_edge ? endpoint.error_count : endpoint.error_rate;
   return endpoint.last_seen ?? 0;
 }
 
@@ -367,6 +368,11 @@ export function sortEndpoints(
   return endpoints
     .map((endpoint, index) => ({ endpoint, index }))
     .sort((a, b) => {
+      if (
+        key === 'error_rate' &&
+        Boolean(a.endpoint.successes_at_edge) !== Boolean(b.endpoint.successes_at_edge)
+      )
+        return a.endpoint.successes_at_edge ? 1 : -1;
       if (key !== 'last_seen' && a.endpoint.metrics_available !== b.endpoint.metrics_available) {
         return a.endpoint.metrics_available === false ? 1 : -1;
       }
@@ -916,6 +922,13 @@ function StatusBanner({
   );
 }
 
+function endpointErrorSummary(endpoint: EndpointAggregateV1): string {
+  if (endpoint.metrics_available === false) return '—';
+  return endpoint.successes_at_edge
+    ? `${endpoint.error_count.toLocaleString()} captured 5xx`
+    : `${(endpoint.error_rate * 100).toFixed(1)}%`;
+}
+
 function EndpointCell({
   endpoint,
   column,
@@ -942,13 +955,15 @@ function EndpointCell({
       </div>
     </span>,
     <span key="2" className="tabular-nums">
-      {hasMetrics ? endpoint.request_count.toLocaleString() : '—'}
+      {hasMetrics
+        ? endpoint.request_count.toLocaleString() + (endpoint.successes_at_edge ? ' captured' : '')
+        : '—'}
     </span>,
     <span
       key="3"
-      className={`tabular-nums ${hasMetrics && endpoint.error_rate >= 0.01 ? 'text-destructive' : ''}`}
+      className={`tabular-nums ${hasMetrics && !endpoint.successes_at_edge && endpoint.error_rate >= 0.01 ? 'text-destructive' : ''}`}
     >
-      {hasMetrics ? `${(endpoint.error_rate * 100).toFixed(1)}%` : '—'}
+      {endpointErrorSummary(endpoint)}
     </span>,
     <span key="4" className="tabular-nums" title="histogram upper-bound estimate">
       {hasMetrics ? formatPercentileUpperBound(endpoint.p50_ms) : '—'}
@@ -980,7 +995,11 @@ function EndpointCell({
     </span>,
     <span key="8">
       <Badge variant="outline" className={healthClass(endpoint.health_state)}>
-        {hasMetrics ? endpoint.health_state.replace('-', ' ') : 'metrics unavailable'}
+        {endpoint.successes_at_edge
+          ? 'successes counted at edge'
+          : hasMetrics
+            ? endpoint.health_state.replace('-', ' ')
+            : 'metrics unavailable'}
       </Badge>
     </span>,
   ];
@@ -1067,7 +1086,9 @@ function EndpointCard({ endpoint }: { endpoint: EndpointAggregateV1 }): ReactEle
   const sampled = endpoint.upstream_sampled || endpoint.sampled;
   return (
     <Card className="shadow-none">
-      <CardHeader className="flex flex-row items-start justify-between gap-3 border-b pb-4">
+      <CardHeader
+        className={`flex flex-row items-start justify-between gap-3 border-b pb-4 ${endpoint.successes_at_edge ? 'flex-wrap' : ''}`}
+      >
         <div>
           <Badge variant="outline" className={methodClass(endpoint.method)}>
             {endpoint.method}
@@ -1082,14 +1103,24 @@ function EndpointCard({ endpoint }: { endpoint: EndpointAggregateV1 }): ReactEle
           </div>
         </div>
         <Badge variant="outline" className={healthClass(endpoint.health_state)}>
-          {hasMetrics ? endpoint.health_state.replace('-', ' ') : 'metrics unavailable'}
+          {endpoint.successes_at_edge
+            ? 'successes counted at edge'
+            : hasMetrics
+              ? endpoint.health_state.replace('-', ' ')
+              : 'metrics unavailable'}
         </Badge>
       </CardHeader>
       <CardContent className="pt-4">
         <dl className="grid grid-cols-2 gap-4">
           {[
-            ['requests', hasMetrics ? endpoint.request_count.toLocaleString() : '—'],
-            ['error rate', hasMetrics ? `${(endpoint.error_rate * 100).toFixed(1)}%` : '—'],
+            [
+              endpoint.successes_at_edge ? 'captured requests' : 'requests',
+              hasMetrics ? endpoint.request_count.toLocaleString() : '—',
+            ],
+            [
+              endpoint.successes_at_edge ? 'server errors' : 'error rate',
+              endpointErrorSummary(endpoint),
+            ],
             ['p50 upper bound', hasMetrics ? formatPercentileUpperBound(endpoint.p50_ms) : '—'],
             ['p95 upper bound', hasMetrics ? formatPercentileUpperBound(endpoint.p95_ms) : '—'],
             ['avg size', hasMetrics ? formatBytes(endpoint.avg_response_bytes) : '—'],

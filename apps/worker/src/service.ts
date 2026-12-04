@@ -3,6 +3,7 @@
 // status, and endpoint queries. The same service works against the in-memory
 // adapter today and a future D1 implementation after deploy approval.
 
+import { hasEdgeCountedSuccesses, isEdgeCountedRoute } from './endpoint-coverage.js';
 import {
   BUCKET_MS,
   FAILURE_RETENTION_HOURS,
@@ -488,9 +489,10 @@ export class AppHealthService {
         );
         return { endpoints, byteDeltas };
       });
-    const [{ endpoints, byteDeltas }, observedEndpoints] = await Promise.all([
+    const [{ endpoints, byteDeltas }, observedEndpoints, successesAtEdge] = await Promise.all([
       metrics,
       this.repos.inventory?.listObserved(appId, envId) ?? Promise.resolve([]),
+      hasEdgeCountedSuccesses(appId, envId, queryNow),
     ]);
     for (const endpoint of endpoints) {
       const delta = byteDeltas.get(`${endpoint.method}\u0000${endpoint.route}`);
@@ -513,6 +515,12 @@ export class AppHealthService {
         health_state: 'insufficient-data',
         metrics_available: false,
       });
+    }
+    for (const endpoint of endpoints) {
+      if (successesAtEdge && isEdgeCountedRoute(endpoint.method, endpoint.route)) {
+        endpoint.successes_at_edge = true;
+        endpoint.health_state = 'insufficient-data';
+      }
     }
     return {
       refreshed_at: now,
