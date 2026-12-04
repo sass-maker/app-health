@@ -78,7 +78,7 @@ High Signal's default store and alert routes set `exclude_routine: true`. For
 this project they skip server `traffic.summary` info events, `web.cache.summary`
 debug events and routine `api.stage_timing` debug events. Stage timings with a
 numeric HTTP failure status, warnings, errors, browser events and application
-events such as `signup` retain their usual routes. A batch without a destination
+events such as `signup` retain their usual routes. A batch with quiet routing and no destination
 is acknowledged before creating a retry receipt or updating capability state.
 To avoid the network request entirely, disable routine collection in the producer.
 Custom routes include routine events whenever their criteria match unless they

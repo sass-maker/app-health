@@ -658,7 +658,7 @@ export class AppHealthService {
   ): Promise<LogIngestResult> {
     const stored = logs.map((log) => ({ ...log, source }));
     const sinks = routeLogs(stored, routes);
-    if (!sinks.store && !sinks.slack)
+    if (!sinks.store && !sinks.slack && routes.some((route) => route.match.exclude_routine))
       return { ok: true, accepted: logs.length, duplicates: 0, ...scope, source, sinks };
     const claimId = `logs:${source}:${batchId}`;
     const claimed = await this.repos.dedupe.markSeen(

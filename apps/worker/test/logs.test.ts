@@ -360,6 +360,13 @@ describe('log service and in-memory repository', () => {
     ]);
     expect(explicit.ok && explicit.sinks.store?.length).toBe(3);
     expect(explicit.ok && explicit.sinks.slack?.length).toBe(1);
+    const unmatched = batch([log(58, { event: 'untargeted' })]);
+    const otherRoutes = [{ match: { event: 'signup' }, sinks: ['store' as const] }];
+    await service.ingestLogs(SEED_KEY, unmatched, NOW, otherRoutes);
+    expect(await service.ingestLogs(SEED_KEY, unmatched, NOW, otherRoutes)).toMatchObject({
+      duplicates: 1,
+      sinks: {},
+    });
   });
 
   it('does not expose expired logs while physical cleanup is pending', async () => {
