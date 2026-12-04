@@ -315,6 +315,53 @@ describe('log alerts', () => {
 });
 
 describe('log service and in-memory repository', () => {
+  it('acknowledges routine logs before receipt writes and preserves explicit sinks and errors', async () => {
+    const adapter = await InMemoryAdapter.create();
+    const repos = adapter.asRepositories();
+    const claim = vi.spyOn(repos.dedupe, 'markSeen');
+    const save = vi.spyOn(repos.logs!, 'recordLogs');
+    const capability = vi.spyOn(repos.capabilities!, 'recordCapability');
+    const service = new AppHealthService(repos);
+    const routine = [
+      log(51, { event: 'traffic.summary' }),
+      log(52, { event: 'web.cache.summary', level: 'debug' }),
+      log(53, { event: 'api.stage_timing', level: 'debug', props: { status: 200 } }),
+    ];
+    const quiet = (appId: string) => defaultLogRoutes('info', appId === SEED_APP_ID);
+    expect(await service.ingestLogs(SEED_KEY, batch(routine), NOW, quiet)).toMatchObject({
+      ok: true,
+      accepted: 3,
+      sinks: {},
+    });
+    expect(claim).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(capability).not.toHaveBeenCalled();
+    const important = [
+      log(54, { event: 'api.stage_timing', level: 'debug', props: { status: 503 } }),
+      log(55, { event: 'web.cache.summary', level: 'warn' }),
+      log(56, { event: 'checkout.failed', level: 'error' }),
+      log(57, { event: 'signup' }),
+    ];
+    const mixed = batch([...routine, ...important]);
+    const accepted = await service.ingestLogs(SEED_KEY, mixed, NOW, quiet);
+    expect(accepted.ok && accepted.sinks.store?.map((x) => x.log_id)).toEqual(
+      important.map((x) => x.log_id),
+    );
+    expect(accepted.ok && accepted.sinks.slack?.map((x) => x.log_id)).toEqual(
+      important.slice(1).map((x) => x.log_id),
+    );
+    expect(await service.ingestLogs(SEED_KEY, mixed, NOW, quiet)).toMatchObject({
+      duplicates: 7,
+      sinks: {},
+    });
+    const explicit = await service.ingestLogs(SEED_KEY, batch(routine), NOW, [
+      { match: { source: 'server' }, sinks: ['store'] },
+      { match: { event: 'traffic.summary' }, sinks: ['slack'] },
+    ]);
+    expect(explicit.ok && explicit.sinks.store?.length).toBe(3);
+    expect(explicit.ok && explicit.sinks.slack?.length).toBe(1);
+  });
+
   it('does not expose expired logs while physical cleanup is pending', async () => {
     const adapter = await InMemoryAdapter.create();
     await adapter.recordLogs(
@@ -771,6 +818,16 @@ describe('log routing configuration', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('uses quiet defaults only for the targeted project and honors explicit operator routes', () => {
+    const highSignal = 'app-91bf3002-51e6-465a-b2ed-155b8277be59';
+    expect(resolveLogRoutes({}, highSignal)).toEqual(defaultLogRoutes('info', true));
+    expect(resolveLogRoutes({}, 'another-workspace')).toEqual(defaultLogRoutes());
+    const explicit = [{ match: { source: 'server' }, sinks: ['store'] }];
+    expect(resolveLogRoutes({ LOG_ROUTES: JSON.stringify(explicit) }, highSignal)).toEqual(
+      explicit,
+    );
   });
 
   it('falls back to defaults for missing or invalid LOG_ROUTES', () => {

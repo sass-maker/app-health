@@ -3,8 +3,9 @@
 Tracking: [#63](https://github.com/sass-maker/app-health/issues/63).
 
 App Health uses its own `@saas-maker/app-health` SDK and `/v1/ingest` contract
-for endpoint summaries. Known dashboard API routes expose request volume,
-errors, and latency in the existing Backend view. Timing includes authentication
+for endpoint summaries. The Backend view receives dashboard API failures and a
+bounded health heartbeat by default. Set `APP_HEALTH_SELF_ENDPOINT_TELEMETRY=1`
+when the full request volume and latency distribution are needed. Timing includes authentication
 and handler work until a Response is returned; it excludes response-body
 streaming, browser/network latency and background tasks.
 
@@ -36,16 +37,20 @@ monitoring of complete collector outages, since delivery uses App Health itself.
 
 ## Delivery and cost
 
-Each measured request has one timer-free SDK client and one summary. Delivery
-uses `waitUntil` and never delays the response for collector I/O. There is one
-outbound ingestion batch per measured request, at most one retry, and a 1.5s
-per-attempt timeout. Stable batch/event IDs make SDK retries deduplicable.
-Failures produce only a fixed diagnostic event, without exception details.
+The default producer sends failures on monitored dashboard routes (HTTP 4xx
+and 5xx, including thrown exceptions). Known crawler 4xx responses are omitted.
+Server errors retain their normal monitoring regardless of user agent. Successful dashboard calls incur no
+ingest request. Successful `/v1/health` polls provide at most one heartbeat
+every five minutes per active Worker isolate. Multiple isolates can each emit
+a heartbeat. This supports the 15-minute installation freshness check while
+the route is being polled. In this mode the Backend view shows selected
+samples. Total request volume, overall error rates and all-request latency
+distributions require full endpoint telemetry.
 
-This deliberately avoids unsafe cross-request queues inside Worker isolates.
-It adds one collector request per dashboard API request (plus a bounded retry
-on transient failure); ingestion requests never generate further summaries.
-Retention and aggregate storage use the existing endpoint pipeline unchanged.
+Every selected request uses a request-scoped SDK client with one bounded retry
+and a 1.5-second timeout. Delivery uses `waitUntil`. With full telemetry enabled
+each eligible dashboard API request sends a summary. Collector routes remain
+excluded in both modes.
 
 ## Verification
 

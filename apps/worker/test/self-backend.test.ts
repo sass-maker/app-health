@@ -5,6 +5,7 @@ import { monitorSelfRequest } from '../src/self-backend.js';
 
 const env = {
   APP_HEALTH_SELF_BACKEND_KEY: SEED_KEY,
+  APP_HEALTH_SELF_ENDPOINT_TELEMETRY: '1',
   APP_HEALTH_DASHBOARD_HOST: 'dashboard.example.com',
   APP_HEALTH_INGEST_HOST: 'ingest.example.com',
   APP_HEALTH_INGEST_ORIGIN: 'https://ingest.example.com',
@@ -58,6 +59,52 @@ it.each([
   });
   expect(payloads[0]).not.toContain('private');
   expect(batch.events[0].duration_ms).toBeGreaterThanOrEqual(0);
+});
+
+it('skips successful dashboard requests before transport and keeps failures and liveness', async () => {
+  const quietEnv = { ...env, APP_HEALTH_SELF_ENDPOINT_TELEMETRY: '0' };
+  const batches: { route: string; status_code: number }[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url, init) => {
+      batches.push(...JSON.parse(init.body).events);
+      return new Response(null, { status: 202 });
+    }),
+  );
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
+  const crawler = new Request(request('/v1/endpoints'), {
+    headers: { 'user-agent': 'Googlebot/2.1' },
+  });
+  const crawlerContext = context();
+  await monitorSelfRequest(
+    crawler,
+    quietEnv,
+    crawlerContext,
+    async () => new Response(null, { status: 403 }),
+  );
+  expect(crawlerContext.pending).toHaveLength(0);
+  async function visit(path: string, status: number) {
+    const ctx = context();
+    const response = new Response(null, { status });
+    expect(await monitorSelfRequest(request(path), quietEnv, ctx, async () => response)).toBe(
+      response,
+    );
+    await Promise.all(ctx.pending);
+    return ctx.pending.length;
+  }
+  for (let i = 0; i < 100; i++) expect(await visit('/v1/endpoints', 200)).toBe(0);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await Promise.all([visit('/v1/health', 200), visit('/v1/health', 200)])).toEqual([1, 0]);
+  expect(await visit('/v1/endpoints', 503)).toBe(1);
+  expect(await visit('/v1/account', 403)).toBe(1);
+  clock.mockReturnValue(2_300_000);
+  expect(await visit('/v1/health', 200)).toBe(1);
+  expect(batches.map(({ route, status_code }) => [route, status_code])).toEqual([
+    ['/v1/health', 200],
+    ['/v1/endpoints', 503],
+    ['/v1/account', 403],
+    ['/v1/health', 200],
+  ]);
 });
 
 it('returns immediately while delivery is pending and preserves response identity', async () => {

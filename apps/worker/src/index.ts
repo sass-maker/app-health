@@ -375,9 +375,8 @@ async function deliverRoutedSinks(
   bundle: AdapterBundle,
   env: Env,
 ): Promise<void> {
-  if (!env.LOG_ALERT_WEBHOOK_URL || !(await legacyLogAlertsAllowed(env.DB, result.app_id))) return;
-  const external = Object.keys(result.sinks).filter((sink) => sink !== 'store');
-  if (external.length === 0) return;
+  if (!result.sinks.slack?.length || !env.LOG_ALERT_WEBHOOK_URL) return;
+  if (!(await legacyLogAlertsAllowed(env.DB, result.app_id))) return;
   const [app, environment] = await Promise.all([
     bundle.repos.apps.getApp(result.app_id),
     bundle.repos.environments.getEnvironment(result.environment_id),
@@ -422,15 +421,16 @@ async function handleLogsIngestRoute(
   if (request.method === 'OPTIONS') return corsFor(request, preflightResponse());
   try {
     const body = await readJsonBounded(request);
-    const routes = resolveLogRoutes(env);
     const result = isBrowserBatch(body)
       ? await bundle.service.ingestBrowserLogs(
           body,
           request.headers.get('origin'),
           Date.now(),
-          routes,
+          resolveLogRoutes(env),
         )
-      : await bundle.service.ingestLogs(extractBearerKey(request), body, Date.now(), routes);
+      : await bundle.service.ingestLogs(extractBearerKey(request), body, Date.now(), (appId) =>
+          resolveLogRoutes(env, appId),
+        );
     if (!result.ok) {
       return corsFor(
         request,

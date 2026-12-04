@@ -575,7 +575,7 @@ export class AppHealthService {
     rawKey: string,
     body: unknown,
     now: number,
-    routes: LogRoutesV1 = defaultLogRoutes(),
+    routes: LogRoutesV1 | ((appId: string) => LogRoutesV1) = defaultLogRoutes(),
   ): Promise<LogIngestResult> {
     const keyRecord = await this.verifyIngestKey(rawKey);
     if (!keyRecord) return { ok: false, status: 401, error: 'invalid or revoked ingest key' };
@@ -591,7 +591,7 @@ export class AppHealthService {
       resolution.scope,
       validation.batch.logs,
       'server',
-      routes,
+      typeof routes === 'function' ? routes(resolution.scope.app_id) : routes,
       now,
       await logBatchId('server', validation.batch.batch_id, validation.batch.logs),
     );
@@ -657,6 +657,9 @@ export class AppHealthService {
     batchId: string,
   ): Promise<LogIngestResult> {
     const stored = logs.map((log) => ({ ...log, source }));
+    const sinks = routeLogs(stored, routes);
+    if (!sinks.store && !sinks.slack)
+      return { ok: true, accepted: logs.length, duplicates: 0, ...scope, source, sinks };
     const claimId = `logs:${source}:${batchId}`;
     const claimed = await this.repos.dedupe.markSeen(
       scope.app_id,
@@ -666,7 +669,6 @@ export class AppHealthService {
     );
     if (!claimed)
       return { ok: true, accepted: 0, duplicates: logs.length, ...scope, source, sinks: {} };
-    const sinks = routeLogs(stored, routes);
     try {
       if (sinks.store)
         await this.repos.logs?.recordLogs(scope.app_id, scope.environment_id, sinks.store, source);
