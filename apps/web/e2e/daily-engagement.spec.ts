@@ -53,6 +53,7 @@ function fixtureReport() {
     product_count: 55,
     sampled: false,
     notes: [
+      'Historical endpoint activity covers 2026-09-27T19:00:00.000Z through 2026-09-28T18:00:00.000Z (exclusive). Partial UTC hours older than seven days are archived.',
       'QA preview fixture: counts are synthetic for responsive layout review, not live App Health telemetry.',
     ],
     products: catalogFixture.products.map((item, index) => {
@@ -219,6 +220,7 @@ for (const width of [390, 768, 1440]) {
       );
       await page.goto('/app#overview');
       // Explicit QA label stays in the screenshot; fixtures are never presented as production evidence.
+      await expect(page.getByText(daily.notes[0]!, { exact: true })).toBeVisible();
       await expect(
         page.getByRole('heading', { name: 'daily briefing', exact: true }),
       ).toBeVisible();

@@ -14,7 +14,6 @@ import {
 } from '../src/accounts.js';
 import worker, { type Env } from '../src/index.js';
 import { composeDailyEngagementReport } from '../src/daily-engagement-report.js';
-import { endpointReadRanges } from '../src/endpoint-read-ranges.js';
 import { readSpeedReportParts } from '../src/speed-report.js';
 import {
   D1ControlPlane,
@@ -147,8 +146,8 @@ describe('Google account boundary with real D1 SQL', () => {
   }
 
   it.each([
-    ['portfolio-briefing', 'portfolio-briefing-v2'],
-    ['daily-engagement', 'daily-briefing-v2'],
+    ['portfolio-briefing', 'portfolio-briefing-v3'],
+    ['daily-engagement', 'daily-briefing-v3'],
   ])(
     'serves cached %s after owner authentication with private timing stages',
     async (route, cacheKey) => {
@@ -1965,7 +1964,7 @@ describe('Google account boundary with real D1 SQL', () => {
         .run();
     }
     const dailyFrom = Date.parse('2026-10-24T18:30:00.000Z');
-    const endpointRange = endpointReadRanges(dailyFrom, dailyFrom + 86_400_000)[0]!;
+    const endpointRange = { resolution: 3_600_000, from: dailyFrom + 30 * 60_000 };
     const histogramColumns = Array.from({ length: 16 }, (_, index) => `h${index}`).join(',');
     const histogramValues = Array.from({ length: 16 }, () => '?').join(',');
     for (const [app, requestCount] of [
@@ -2009,6 +2008,9 @@ describe('Google account boundary with real D1 SQL', () => {
     });
     expect(directReport.products.map((row) => row.catalog_id)).toEqual(['daily-scope-a']);
     expect(directReport.products[0]?.api_activity).toBe(17);
+    expect(directReport.notes).toContain(
+      'Historical endpoint activity covers 2026-10-24T19:00:00.000Z through 2026-10-25T18:00:00.000Z (exclusive). Partial UTC hours older than seven days are archived.',
+    );
     const directSpeed = await readSpeedReportParts({
       db: env.DB!,
       workspaceId: workspace!.workspace_id,
