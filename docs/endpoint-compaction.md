@@ -82,6 +82,6 @@ object or delete a manifest to make a report appear healthy.
 
 ### Private seven-day maintenance
 
-Run `node scripts/endpoint-minute-retention.mjs --config <remote-binding-config> --directory <private-recovery-directory> --day YYYY-MM-DD` to archive one completed UTC day. The Wrangler configuration must bind the App Health database as `DB` and its private history bucket as `HISTORY`. Store the independent recovery copy outside shared folders.
+Run `node apps/worker/scripts/endpoint-minute-retention.mjs --config <remote-binding-config> --directory <private-recovery-directory> --day YYYY-MM-DD` to archive one completed UTC day. The Wrangler configuration must bind the App Health database as `DB` and its private history bucket as `HISTORY`. Store the independent recovery copy outside shared folders.
 
 The default mode creates verified backups. `--mode apply` also retires matching rows after checking all hourly metrics. It leaves the 18:00 UTC hour in D1 for exact India-calendar report boundaries and rollback. `--mode restore` rehydrates archived minutes without overwriting existing data. An active day lease prevents concurrent restoration and retirement. Each invocation covers a single date and rejects days still in the recent seven-day window or already subject to legacy retirement. Archive and apply do no data writes on an empty day.

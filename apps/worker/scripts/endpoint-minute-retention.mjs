@@ -7,7 +7,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath, URL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gzipSync, gunzipSync } from 'node:zlib';
 
@@ -51,7 +51,7 @@ export function validateDay(day, now, mode) {
   assert.ok(day >= today - 35 * DAY, 'This operator only accepts days ahead of legacy retirement');
 }
 
-export function checkHourlyTotals(minutes, hourly) {
+function checkHourlyTotals(minutes, hourly) {
   const groups = new Map();
   const series = (row) => JSON.stringify(SCOPE.map((c) => cell(row, c)));
   for (const row of minutes) {
@@ -362,7 +362,7 @@ async function main() {
   );
   const day = Date.parse(values.day + 'T00:00:00Z');
   assert.equal(label(day), values.day);
-  const require = createRequire(new URL('../apps/worker/package.json', import.meta.url));
+  const require = createRequire(import.meta.url);
   const { getPlatformProxy } = require('wrangler');
   const proxy = await getPlatformProxy({ configPath: resolve(values.config), persist: false });
   try {

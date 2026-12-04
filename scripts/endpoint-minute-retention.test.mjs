@@ -6,7 +6,10 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { maintainEndpointDay, validateDay } from './endpoint-minute-retention.mjs';
+import {
+  maintainEndpointDay,
+  validateDay,
+} from '../apps/worker/scripts/endpoint-minute-retention.mjs';
 
 const H = 3_600_000,
   D = 24 * H,
