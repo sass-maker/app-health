@@ -109,6 +109,14 @@ const tools: {
     required: ['app_id', 'environment_id'],
   },
   {
+    name: 'traffic_quality',
+    description:
+      'Read recognized bot pageview attempts for one authorized project environment over a past interval of up to 30 days within the last 90 days. Pass from and to as Unix timestamps in milliseconds. Sampling, partial coverage and unknown data remain explicit.',
+    path: '/v1/analytics/traffic-quality',
+    properties: { ...scopeProperties, from: { type: 'integer' }, to: { type: 'integer' } },
+    required: ['app_id', 'environment_id', 'from', 'to'],
+  },
+  {
     name: 'conversion_report',
     description:
       'Observed archived goals, ordered funnels, event properties and values. Source completeness is disclosed.',
@@ -169,7 +177,7 @@ const rpcError = (id: unknown, code: number, message: string) =>
   json(200, { jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
 export function integrationSkill(owner: OwnerIdentity, origin: string) {
-  return `---\nname: app-health-instance\ndescription: Query this App Health instance and manage authorized conversion definitions.\n---\n\n# App Health\n\nUse the stateless Streamable HTTP MCP endpoint at ${origin}/v1/mcp.\nAuthenticate with Authorization: Bearer and an App Health workspace API token.\nKeep the token in your client's secret configuration. Never place it in browser storage, source control, prompts, URLs, or report output.\n\nThe token is restricted to these project/environment pairs:\n${(owner.apiScopes ?? []).map((scope) => `- ${scope.app_id} / ${scope.environment_id}`).join('\n')}\n\nAvailable reports include traffic and named events, archived goals/funnels/properties, and recorded revenue. Read sampling and source-coverage fields before interpreting counts. Revenue currencies remain separate. No provider completeness is inferred. For revenue_report, the default is custom recorded cashflows; pass basis=provider (or provider=stripe|polar|dodo) for connected-provider revenue and read coverage_note.\n\n${owner.apiPermission === 'manage' ? 'This token can also create, update and delete goals, funnels and saved segments.' : 'This token is read-only.'}\nIt cannot create API tokens, manage members or invitations, rotate ingest keys, or publish analytics shares.\n\nCall sites first, then a report with explicit app_id and environment_id. Use installation_status to confirm the first and latest accepted backend request. Use request_health to inspect aggregated route measurements and follow next_offset to page. Use request_failures to inspect retained 4xx and 5xx samples for that environment. Use daily_engagement for the last completed Asia/Kolkata day or specify a date in YYYY-MM-DD format. Use short periods when archive limits are reached. For conversion definitions, list_definitions precedes any mutation; reuse an existing definition id when updating.\n`;
+  return `---\nname: app-health-instance\ndescription: Query this App Health instance and manage authorized conversion definitions.\n---\n\n# App Health\n\nUse the stateless Streamable HTTP MCP endpoint at ${origin}/v1/mcp.\nAuthenticate with Authorization: Bearer and an App Health workspace API token.\nKeep the token in your client's secret configuration. Never place it in browser storage, source control, prompts, URLs, or report output.\n\nThe token is restricted to these project/environment pairs:\n${(owner.apiScopes ?? []).map((scope) => `- ${scope.app_id} / ${scope.environment_id}`).join('\n')}\n\nAvailable reports include traffic and named events, archived goals/funnels/properties, and recorded revenue. Read sampling and source-coverage fields before interpreting counts. Revenue currencies remain separate. No provider completeness is inferred. For revenue_report, the default is custom recorded cashflows; pass basis=provider (or provider=stripe|polar|dodo) for connected-provider revenue and read coverage_note.\n\n${owner.apiPermission === 'manage' ? 'This token can also create, update and delete goals, funnels and saved segments.' : 'This token is read-only.'}\nIt cannot create API tokens, manage members or invitations, rotate ingest keys, or publish analytics shares.\n\nCall sites first, then a report with explicit app_id and environment_id. Use installation_status to confirm the first and latest accepted backend request. Use request_health to inspect aggregated route measurements and follow next_offset to page. Use request_failures to inspect retained 4xx and 5xx samples for that environment. Use traffic_quality for recognized bot attempts and their sampling or coverage status. Use daily_engagement for the last completed Asia/Kolkata day or specify a date in YYYY-MM-DD format. Use short periods when archive limits are reached. For conversion definitions, list_definitions precedes any mutation; reuse an existing definition id when updating.\n`;
 }
 
 function revenuePath(input: Record<string, unknown>) {
@@ -229,6 +237,8 @@ async function callTool(params: unknown, owner: OwnerIdentity, origin: string, d
   )
     throw new Error('Invalid tool arguments');
   if (name === 'request_failures') FailureQueryRequestV1.parse(input);
+  if (name === 'traffic_quality' && ![input.from, input.to].every(Number.isSafeInteger))
+    throw new Error('Traffic quality bounds must be integer timestamps');
   const page = name === 'request_health' ? endpointPage(input.limit, input.offset) : null;
   const target = new URL(name === 'revenue_report' ? revenuePath(input) : tool.path, origin);
   if (tool.write && input.id !== undefined) {
