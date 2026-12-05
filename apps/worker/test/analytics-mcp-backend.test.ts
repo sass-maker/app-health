@@ -34,6 +34,7 @@ it('reads installation and paginated request measurements only for the authorize
       CLOUDFLARE_ACCOUNT_ID: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       ANALYTICS_ENGINE_QUERY_TOKEN: 'synthetic',
       TELEMETRY: { writeDataPoint() {} },
+      BROWSER_ANALYTICS: { writeDataPoint() {} },
     };
     const call = async (name: string, args: Record<string, unknown> = {}) => {
       const http = await worker.fetch(
@@ -69,6 +70,40 @@ it('reads installation and paginated request measurements only for the authorize
     });
     const now = Date.now();
     const at = now - 120_000;
+    analytics.mockResolvedValueOnce(
+      Response.json({ data: [{ bot_class: 'verified', pageviews: 4, sample_interval: 2 }] }),
+    );
+    const quality = await call('traffic_quality', { from: at, to: now });
+    expect(quality.result.isError).toBe(false);
+    expect(JSON.parse(quality.result.content[0].text)).toMatchObject({
+      ...scope,
+      from: at,
+      to: now,
+      time_basis: 'receipt_time',
+      qa_internal: 'not_separately_identified',
+      bots: {
+        status: 'observed',
+        pageview_attempts: 4,
+        cloudflare_verified: 4,
+        recognized_user_agent: 0,
+        estimated: true,
+        coverage: 'partial',
+      },
+    });
+    const unknownQuality = await call('traffic_quality', { from: at, to: now });
+    expect(unknownQuality.result.isError).toBe(false);
+    expect(JSON.parse(unknownQuality.result.content[0].text)).toMatchObject({
+      bots: { status: 'unknown', reason: 'no_records' },
+    });
+    expect((await call('traffic_quality', { from: String(at), to: now })).error?.code).toBe(-32602);
+    const queryCount = analytics.mock.calls.length;
+    const deniedQuality = await call('traffic_quality', {
+      from: at,
+      to: now,
+      environment_id: 'staging',
+    });
+    expect(deniedQuality.result.isError).toBe(true);
+    expect(analytics).toHaveBeenCalledTimes(queryCount);
     const control = new D1ControlPlane(db, 'ws');
     await control.recordIngest('app', 'env', 'worker', at);
     const connected = await call('installation_status');
