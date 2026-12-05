@@ -1965,6 +1965,27 @@ describe('Google account boundary with real D1 SQL', () => {
         .run();
     }
     const dailyFrom = Date.parse('2026-10-24T18:30:00.000Z');
+    for (const [appId, environmentId, lcp] of [
+      [appA.app.id, appA.environment.id, 1000],
+      [appA.app.id, alternateEnvironment, 3000],
+      [appB.app.id, appB.environment.id, 4000],
+    ] as const) {
+      await env
+        .DB!.prepare(
+          'INSERT INTO log_events(log_id, app_id, environment_id, timestamp, event, level, props, source) VALUES (?,?,?,?,?,?,?,?)',
+        )
+        .bind(
+          crypto.randomUUID(),
+          appId,
+          environmentId,
+          dailyFrom + 60_000,
+          'web.vitals',
+          'debug',
+          JSON.stringify({ route_group: '/articles', nav_type: 'navigate', lcp_ms: lcp }),
+          'browser',
+        )
+        .run();
+    }
     const endpointRange = endpointReadRanges(dailyFrom, dailyFrom + 86_400_000)[0]!;
     const histogramColumns = Array.from({ length: 16 }, (_, index) => `h${index}`).join(',');
     const histogramValues = Array.from({ length: 16 }, () => '?').join(',');
@@ -2105,7 +2126,7 @@ describe('Google account boundary with real D1 SQL', () => {
       ]);
       expect(reportB.products.some((row) => row.app_id === appA.app.id)).toBe(false);
 
-      const dailyViaMcp = async (app_id: string, environment_id: string) => {
+      const dailyViaMcp = async (app_id: string, environment_id: string, speed_class?: string) => {
         const response = await worker.fetch(
           new Request('https://dashboard.example.com/v1/mcp', {
             method: 'POST',
@@ -2120,7 +2141,7 @@ describe('Google account boundary with real D1 SQL', () => {
               method: 'tools/call',
               params: {
                 name: 'daily_engagement',
-                arguments: { app_id, environment_id, date: '2026-10-25' },
+                arguments: { app_id, environment_id, date: '2026-10-25', speed_class },
               },
             }),
           }),
@@ -2136,6 +2157,7 @@ describe('Google account boundary with real D1 SQL', () => {
       expect(mcpReport).toMatchObject({ result: { isError: false } });
       const mcpBody = JSON.parse(mcpReport.result!.content[0]!.text);
       expect(mcpBody.product_count).toBe(1);
+      expect(mcpBody).not.toHaveProperty('speed');
       expect(mcpBody.products).toEqual([
         expect.objectContaining({
           app_id: appA.app.id,
@@ -2155,7 +2177,16 @@ describe('Google account boundary with real D1 SQL', () => {
       const speedReport = (await speed.json()) as {
         speed: { products: Array<{ app_id: string }> };
       };
-      expect(speedReport.speed.products.map((row) => row.app_id)).toEqual([appA.app.id]);
+      expect(speedReport.speed.products).toEqual([
+        expect.objectContaining({ app_id: appA.app.id, vitals_samples: 1, lcp_p75_ms: 1000 }),
+      ]);
+      const speedViaMcp = await dailyViaMcp(appA.app.id, appA.environment.id, 'app');
+      expect(speedViaMcp).toMatchObject({ result: { isError: false } });
+      expect(JSON.parse(speedViaMcp.result!.content[0]!.text).speed).toEqual(speedReport.speed);
+      const withoutScope = await dailyViaMcp(appA.app.id, crypto.randomUUID(), 'app');
+      expect(withoutScope).toMatchObject({ result: { isError: true } });
+      const invalidClass = await dailyViaMcp(appA.app.id, appA.environment.id, 'invalid');
+      expect(invalidClass).toMatchObject({ error: { code: -32602 } });
 
       const staging = await api(
         route(appA.app.id, alternateEnvironment, '&speed=1&speed_class=app'),
