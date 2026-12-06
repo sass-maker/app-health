@@ -23,7 +23,7 @@ const mf = new Miniflare({
   modules: true,
   script: 'export default { fetch() { return new Response("ok"); } }',
   compatibilityDate: '2026-07-22',
-  d1Databases: ['DB'],
+  d1Databases: ['DB', 'MIGRATION'],
   cf: false,
 });
 let db: Awaited<ReturnType<typeof mf.getD1Database>>;
@@ -34,6 +34,7 @@ beforeAll(async () => {
     '0014_endpoint_rollups.sql',
     '0015_response_payload_bytes.sql',
     '0045_endpoint_exact_degraded_threshold.sql',
+    '0047_endpoint_receipt_write_cost.sql',
   ]) {
     const schema = await readFile(new URL(`../migrations/${migration}`, import.meta.url), 'utf8');
     for (const sql of schema
@@ -201,6 +202,78 @@ it('expires only stale receipts and retains all aggregate history', async () => 
   await writer.cleanupReceipts(now);
   expect(await db.prepare('SELECT COUNT(*) AS n FROM endpoint_receipts').first('n')).toBe(1);
   expect((await totals()).map((row) => row.requests)).toEqual([2, 2, 2]);
+});
+
+it('migrates populated receipt keys intact and rolls back the original layout on failure', async () => {
+  const isolated = await mf.getD1Database('MIGRATION');
+  const migration = async (filename: string) =>
+    (await readFile(new URL('../migrations/' + filename, import.meta.url), 'utf8'))
+      .replace(/--[^\n]*/g, '')
+      .split(';')
+      .filter((statement) => statement.trim())
+      .map((statement) => isolated.prepare(statement));
+  await isolated.batch(await migration('0014_endpoint_rollups.sql'));
+  const insert =
+    "INSERT INTO endpoint_receipts(app_id,environment_id,receipt_id,seen_at) VALUES ('a','prod','sdk:keep',123)";
+  const baseline = await isolated.prepare(insert).run();
+  const rebuild = await migration('0047_endpoint_receipt_write_cost.sql');
+  await expect(isolated.batch([...rebuild, isolated.prepare(insert)])).rejects.toThrow();
+  const read = () =>
+    isolated
+      .prepare('SELECT app_id, environment_id, receipt_id, seen_at FROM endpoint_receipts')
+      .all();
+  const original = [{ app_id: 'a', environment_id: 'prod', receipt_id: 'sdk:keep', seen_at: 123 }];
+  expect((await read()).results).toEqual(original);
+  await isolated.batch(rebuild);
+  expect((await read()).results).toEqual(original);
+  const next = await isolated.prepare(insert.replace('sdk:keep', 'sdk:next')).run();
+  expect([baseline.meta.rows_written, next.meta.rows_written]).toEqual([3, 2]);
+});
+
+it('uses indexed oldest-first expiry despite newer receipts sorting first', async () => {
+  const cutoff = now - 86_400_000;
+  await db
+    .prepare(
+      `WITH RECURSIVE ids(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM ids WHERE i < 10002)
+       INSERT INTO endpoint_receipts (app_id, environment_id, receipt_id, seen_at)
+       SELECT 'a', 'prod', printf('sdk:%05d', i), CASE WHEN i = 1 THEN ? ELSE ? - i END FROM ids`,
+    )
+    .bind(cutoff, cutoff)
+    .run();
+  await writer.cleanupReceipts(now);
+  const remaining = () =>
+    db.prepare('SELECT receipt_id FROM endpoint_receipts ORDER BY receipt_id').all();
+  expect((await remaining()).results).toEqual([
+    { receipt_id: 'sdk:00001' },
+    { receipt_id: 'sdk:00002' },
+  ]);
+  await writer.cleanupReceipts(now);
+  expect((await remaining()).results).toEqual([{ receipt_id: 'sdk:00001' }]);
+});
+
+it('supports the legacy expiry query without touching the same receipt ID in a fresh scope', async () => {
+  const cutoff = now - 86_400_000;
+  for (const [app, env, seen] of [
+    ['a/b', 'c', cutoff - 1],
+    ['a', 'b/c', cutoff],
+  ] as const)
+    await db
+      .prepare(
+        'INSERT INTO endpoint_receipts (app_id,environment_id,receipt_id,seen_at) VALUES (?,?,?,?)',
+      )
+      .bind(app, env, 'sdk:same', seen)
+      .run();
+  await db
+    .prepare(
+      `DELETE FROM endpoint_receipts WHERE rowid IN (
+    SELECT rowid FROM endpoint_receipts WHERE seen_at < ? ORDER BY seen_at LIMIT 10000
+  )`,
+    )
+    .bind(cutoff)
+    .run();
+  expect(
+    (await db.prepare('SELECT app_id, environment_id FROM endpoint_receipts').all()).results,
+  ).toEqual([{ app_id: 'a', environment_id: 'b/c' }]);
 });
 
 it('accepts durably when projection fails and bypasses the separate pre-commit dedupe claim', async () => {
