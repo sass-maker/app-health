@@ -105,6 +105,25 @@ function installFetch(options?: { healthResponse?: Response; reportResponse?: Re
   return fetch;
 }
 
+it('keeps edge-counted successes out of fleet error rates and retains captured failures', async () => {
+  const partial = structuredClone(health);
+  Object.assign(partial.environments[0].endpoints.metrics!, {
+    error_count: 100,
+    error_rate: 1,
+    p95_ms: 10,
+    health_state: 'insufficient-data',
+    successes_at_edge: true,
+  });
+  installFetch({ healthResponse: Response.json(partial) });
+  render(<ProjectsView projects={projects} ownerToken="owner" onOpen={vi.fn()} />);
+  fireEvent.click(screen.getByText('request health and collection details'));
+  expect(await screen.findByText('100 captured 5xx')).toBeTruthy();
+  expect(screen.getByText('complete request coverage only · last 24 hours')).toBeTruthy();
+  expect(screen.queryByText(/high 5xx error rate/)).toBeNull();
+  expect(screen.getByLabelText('Reliability field values')).not.toHaveTextContent('Atlas');
+  expect(screen.getByLabelText('Reliability field values')).toHaveTextContent('Beacon');
+});
+
 it('uses catalog server applicability without hiding measured or out-of-report endpoints', async () => {
   const endpointHealth = structuredClone(health);
   endpointHealth.environments[2].endpoints = structuredClone(

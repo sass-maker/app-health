@@ -123,6 +123,8 @@ type EventBatchV1 struct {
 
 // EndpointAggregateV1 is a windowed endpoint aggregate returned by the query API.
 type EndpointAggregateV1 struct {
+	// When true, ErrorRate describes only captured events. Public successes are counted separately.
+	SuccessesAtEdge       bool        `json:"successes_at_edge,omitempty"`
 	Method                string      `json:"method"`
 	Route                 string      `json:"route"`
 	RequestCount          int         `json:"request_count"`

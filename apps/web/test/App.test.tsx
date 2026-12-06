@@ -1508,6 +1508,30 @@ describe('App Health V0 UI', () => {
     expect(screen.getByText(/2xx and 3xx requests are folded into counts/i)).toBeTruthy();
   });
 
+  it('shows absolute captured 5xx on both endpoint views when successes are counted at the edge', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(savedProject));
+    installFetch({
+      endpointRows: [
+        {
+          method: 'GET',
+          route: '/products/:id',
+          request_count: 20,
+          error_count: 20,
+          error_rate: 1,
+          p50_ms: 10,
+          p95_ms: 25,
+          last_seen: Date.now(),
+          health_state: 'insufficient-data',
+          successes_at_edge: true,
+        },
+      ],
+    });
+    render(<App />);
+    expect(await screen.findAllByText('20 captured 5xx')).toHaveLength(2);
+    expect(screen.getAllByText('successes counted at edge')).toHaveLength(2);
+    expect(screen.queryByText('100.0%')).toBeNull();
+  });
+
   it('shows sampled-out endpoint identities without false zero metrics', async () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(savedProject));
     installFetch({

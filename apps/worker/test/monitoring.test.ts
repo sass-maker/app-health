@@ -391,6 +391,39 @@ it('keeps the ten most recent locations without failing the workspace for retire
       Array.from({ length: 10 }, (_, i) => `location-${i}`),
     );
     expect(check.health).toBe('healthy');
+    // A newer observation from a retired revision must not displace this
+    // location's newest authorized revision. Equal timestamps use log_id.
+    sqlite
+      .prepare(
+        'UPDATE workspace_monitoring_projects SET journey_revisions_json = ? WHERE workspace_id = ? AND catalog_id = ?',
+      )
+      .run(JSON.stringify({ home: 'v1' }), 'ws', 'product');
+    for (const [id, offset, revision, status] of [
+      ['tie-a', 1, 'v1', 'healthy'],
+      ['tie-z', 1, 'v1', 'failing'],
+      ['retired', 0, 'v0', 'healthy'],
+    ] as const) {
+      insert.run(
+        id,
+        now - offset,
+        JSON.stringify({
+          project: 'product',
+          journey: 'home',
+          location: 'location-0',
+          interval_seconds: 300,
+          revision,
+          status,
+        }),
+      );
+    }
+    const revised = await readMonitoringReport(db, 'ws', now);
+    const scoped = await readMonitoringReport(db, 'ws', now, {
+      appId: 'app',
+      environmentId: 'env',
+    });
+    const current = revised.projects.find((p) => p.catalog_id === 'product')!.checks[0];
+    expect(current.observations[0]).toMatchObject({ location: 'location-0', health: 'failing' });
+    expect(scoped.projects[0].checks[0]).toEqual(current);
     expect(
       (await readReport(db, 'ws', now)).projects.find((p) => p.catalog_id === 'product')!.checks[0]
         .freshness,
