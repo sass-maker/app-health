@@ -1,3 +1,4 @@
+import { WINDOW_MS } from '@app-health/contracts';
 import { describe, expect, it } from 'vitest';
 import { endpointReadRanges, onlineEndpointWindow } from '../src/endpoint-read-ranges.js';
 
@@ -7,6 +8,12 @@ const cutoff = Date.UTC(2026, 10, 15, 15);
 const now = cutoff + 7 * 24 * hour + 29 * minute;
 
 describe('online endpoint windows', () => {
+  it('keeps both current endpoint dashboard windows inside exact minute retention', () => {
+    for (const duration of Object.values(WINDOW_MS)) {
+      const from = now - 2 * duration;
+      expect(onlineEndpointWindow(from, now, now)).toEqual({ from, to: now, minuteFrom: cutoff });
+    }
+  });
   it('keeps completed historical hours and every recent minute', () => {
     const from = cutoff - 75 * minute;
     const to = cutoff + 25 * minute;
