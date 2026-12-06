@@ -1528,6 +1528,9 @@ export function PortfolioBriefing(props: PortfolioBriefingProps): ReactElement {
     projectHealth,
     onCatalogLinked,
   } = props;
+  const endpointCoverageNote = report.notes.find((note) =>
+    note.startsWith('Historical endpoint activity covers'),
+  );
   const [traffic, setTraffic] = useState<BriefingTraffic>('non_bot');
   const { data, loading, error, retry } = usePortfolioBriefing(ownerToken, date, traffic);
   const [query, setQuery] = useState('');
@@ -1764,6 +1767,7 @@ export function PortfolioBriefing(props: PortfolioBriefingProps): ReactElement {
         <span>
           {data?.date ?? report.date} · {report.timezone}
         </span>
+        {endpointCoverageNote ? <span>{endpointCoverageNote}</span> : null}
         <span>unknown is not zero.</span>
         {data?.filter_note ? <span>{data.filter_note}</span> : null}
       </div>
@@ -1772,9 +1776,11 @@ export function PortfolioBriefing(props: PortfolioBriefingProps): ReactElement {
           how to read this report
         </summary>
         <ul className="list-disc space-y-1 pl-5 pb-3">
-          {report.notes.map((note) => (
-            <li key={note}>{note}</li>
-          ))}
+          {report.notes
+            .filter((note) => note !== endpointCoverageNote)
+            .map((note) => (
+              <li key={note}>{note}</li>
+            ))}
         </ul>
       </details>
     </div>
