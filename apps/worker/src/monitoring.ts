@@ -24,6 +24,7 @@ type Observation = Check['observations'][number];
 type MonitoringScope = { appId: string; environmentId: string };
 const RETENTION_MS = 30 * 86400000;
 const MAX_OBSERVATIONS = 6000;
+const MAX_LOCATIONS = 10;
 const failures = new Set([
   'dns',
   'connect',
@@ -162,6 +163,32 @@ function projectState(project: Omit<Project, 'state'>): Project['state'] {
   return 'healthy';
 }
 
+// Each policy accepts either every revision of a journey or a specific revision.
+// Older observations with identical project, journey, location and revision can
+// never win the existing newest-observation ordering in either case. A location
+// outside a revision's top ten also has ten distinct locations ahead of it in
+// any union containing that revision.
+const latestProbeRevisions = `probe_history AS (
+  SELECT l.log_id, l.app_id, l.environment_id, l.timestamp, l.event, l.source, l.props,
+    json_extract(l.props, '$.project') AS project, json_extract(l.props, '$.journey') AS journey,
+    json_extract(l.props, '$.revision') AS revision, json_extract(l.props, '$.location') AS location,
+    ROW_NUMBER() OVER (
+      PARTITION BY json_extract(l.props, '$.project'), json_extract(l.props, '$.journey'),
+        json_extract(l.props, '$.location'), json_extract(l.props, '$.revision')
+      ORDER BY l.timestamp DESC, l.log_id DESC
+    ) AS revision_rank
+  FROM log_events l
+  WHERE l.app_id = ? AND l.environment_id = ? AND l.timestamp >= ? AND l.timestamp <= ?
+    AND l.event = 'probe.result' AND l.source = 'server'
+    AND EXISTS (SELECT 1 FROM workspace_apps w WHERE w.workspace_id = ? AND w.app_id = l.app_id)
+), revision_locations AS (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY project, journey, revision
+    ORDER BY timestamp DESC, location) AS location_rank
+  FROM probe_history WHERE revision_rank = 1
+), probe_rows AS MATERIALIZED (
+  SELECT * FROM revision_locations WHERE location_rank <= ${MAX_LOCATIONS}
+),`;
+
 function monitoringStatements(
   db: D1DatabaseLike,
   workspaceId: string,
@@ -171,6 +198,10 @@ function monitoringStatements(
 ) {
   const selected = scope ? 'AND c.app_id = ? AND e.id = ?' : '';
   const selectedBinds = scope ? [scope.appId, scope.environmentId] : [];
+  const from = Math.max(0, now - RETENTION_MS);
+  const sourceIds = [source?.appId ?? null, source?.environmentId ?? null];
+  // A single selected environment already uses one indexed log-window scan.
+  const historyBinds = scope ? [] : [...sourceIds, from, now, workspaceId];
   return [
     db
       .prepare(
@@ -188,7 +219,7 @@ function monitoringStatements(
       .bind(workspaceId, ...selectedBinds),
     db
       .prepare(
-        `WITH latest AS (
+        `WITH ${scope ? '' : latestProbeRevisions} latest AS (
       SELECT p.catalog_id, json_extract(l.props, '$.journey') AS journey,
         json_extract(l.props, '$.location') AS location, l.timestamp,
         json_extract(l.props, '$.status') AS health,
@@ -205,7 +236,7 @@ function monitoringStatements(
       JOIN workspace_apps target ON target.app_id = c.app_id AND target.workspace_id = p.workspace_id
       JOIN apps a ON a.id = target.app_id AND a.archived_at IS NULL
       JOIN environments e ON e.app_id = c.app_id AND lower(e.name) = 'production'
-      JOIN log_events l ON json_extract(l.props, '$.project') = p.catalog_id
+      JOIN ${scope ? 'log_events' : 'probe_rows'} l ON json_extract(l.props, '$.project') = p.catalog_id
       JOIN environments source_env ON source_env.id = l.environment_id
         AND source_env.app_id = l.app_id AND lower(source_env.name) = 'production'
       WHERE p.workspace_id = ? ${selected}
@@ -223,16 +254,9 @@ function monitoringStatements(
     ) , locations AS (
       SELECT *, ROW_NUMBER() OVER (PARTITION BY catalog_id, journey
         ORDER BY timestamp DESC, location) AS location_rank FROM latest WHERE rank = 1
-    ) SELECT * FROM locations WHERE location_rank <= 10 LIMIT ${MAX_OBSERVATIONS + 1}`,
+    ) SELECT * FROM locations WHERE location_rank <= ${MAX_LOCATIONS} LIMIT ${MAX_OBSERVATIONS + 1}`,
       )
-      .bind(
-        workspaceId,
-        ...selectedBinds,
-        source?.appId ?? null,
-        source?.environmentId ?? null,
-        Math.max(0, now - RETENTION_MS),
-        now,
-      ),
+      .bind(...historyBinds, workspaceId, ...selectedBinds, ...sourceIds, from, now),
   ];
 }
 

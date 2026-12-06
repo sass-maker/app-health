@@ -1,4 +1,12 @@
-import { EndpointQueryResponseV1, WINDOWS } from '@app-health/contracts';
+import {
+  DEFAULT_FAILURE_QUERY_LIMIT,
+  EndpointQueryResponseV1,
+  FAILURE_RETENTION_HOURS,
+  FailureQueryRequestV1,
+  MAX_FAILURE_QUERY_LIMIT,
+  SpeedReportQuery,
+  WINDOWS,
+} from '@app-health/contracts';
 import type { OwnerIdentity } from './identity.js';
 import { readPublicJson } from './public-body.js';
 
@@ -49,7 +57,7 @@ const tools: {
   {
     name: 'request_health',
     description:
-      'Read paginated backend request counts, error rates and latency by normalized route for an authorized environment. Returns aggregate measurements and sampling status. Follow next_offset for more routes.',
+      'Read paginated backend request counts, error rates and latency by normalized route for an authorized environment. For successes_at_edge routes, report captured 5xx counts; Cloudflare HTTP analytics provides the overall rate. Follow next_offset for more routes.',
     path: '/v1/endpoints',
     properties: {
       ...scopeProperties,
@@ -65,11 +73,31 @@ const tools: {
     required: ['app_id', 'environment_id'],
   },
   {
+    name: 'request_failures',
+    description: `Read retained 4xx and 5xx request samples for one authorized environment. Includes normalized routes, status, latency, timestamps and releases, with up to ${FAILURE_RETENTION_HOURS} hours of retention. Use request_health for aggregate rates.`,
+    path: '/v1/failures',
+    properties: {
+      ...scopeProperties,
+      window: { enum: WINDOWS, default: '24h' },
+      limit: {
+        type: 'integer',
+        minimum: 1,
+        maximum: MAX_FAILURE_QUERY_LIMIT,
+        default: DEFAULT_FAILURE_QUERY_LIMIT,
+      },
+    },
+    required: ['app_id', 'environment_id'],
+  },
+  {
     name: 'daily_engagement',
     description:
-      'Read daily browser, API, native and named engagement measurements for one authorized project environment. Missing and non-applicable sources are explicit. Dates use Asia/Kolkata; defaults to the last completed day.',
+      'Read daily browser, API, native and named engagement measurements for one authorized project environment. Missing and non-applicable sources are explicit. Dates use Asia/Kolkata; defaults to the last completed day. Set speed_class to include daily Web Vitals and server timings for the same environment.',
     path: '/v1/reports/daily-engagement?capture_applicability=1&browser_visitor_unknown_reason=1&feedback_applicability=1',
-    properties: { ...scopeProperties, date: { type: 'string', format: 'date' } },
+    properties: {
+      ...scopeProperties,
+      date: { type: 'string', format: 'date' },
+      speed_class: { enum: SpeedReportQuery.shape.class.removeDefault().options },
+    },
     required: ['app_id', 'environment_id'],
   },
   {
@@ -84,6 +112,14 @@ const tools: {
       breakdown: { enum: ['audience', 'acquisition', 'technology'] },
     },
     required: ['app_id', 'environment_id'],
+  },
+  {
+    name: 'traffic_quality',
+    description:
+      'Read recognized bot pageview attempts for one authorized project environment over a past interval of up to 30 days within the last 90 days. Pass from and to as Unix timestamps in milliseconds. Sampling, partial coverage and unknown data remain explicit.',
+    path: '/v1/analytics/traffic-quality',
+    properties: { ...scopeProperties, from: { type: 'integer' }, to: { type: 'integer' } },
+    required: ['app_id', 'environment_id', 'from', 'to'],
   },
   {
     name: 'conversion_report',
@@ -146,7 +182,7 @@ const rpcError = (id: unknown, code: number, message: string) =>
   json(200, { jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
 export function integrationSkill(owner: OwnerIdentity, origin: string) {
-  return `---\nname: app-health-instance\ndescription: Query this App Health instance and manage authorized conversion definitions.\n---\n\n# App Health\n\nUse the stateless Streamable HTTP MCP endpoint at ${origin}/v1/mcp.\nAuthenticate with Authorization: Bearer and an App Health workspace API token.\nKeep the token in your client's secret configuration. Never place it in browser storage, source control, prompts, URLs, or report output.\n\nThe token is restricted to these project/environment pairs:\n${(owner.apiScopes ?? []).map((scope) => `- ${scope.app_id} / ${scope.environment_id}`).join('\n')}\n\nAvailable reports include traffic and named events, archived goals/funnels/properties, and recorded revenue. Read sampling and source-coverage fields before interpreting counts. Revenue currencies remain separate. No provider completeness is inferred. For revenue_report, the default is custom recorded cashflows; pass basis=provider (or provider=stripe|polar|dodo) for connected-provider revenue and read coverage_note.\n\n${owner.apiPermission === 'manage' ? 'This token can also create, update and delete goals, funnels and saved segments.' : 'This token is read-only.'}\nIt cannot create API tokens, manage members or invitations, rotate ingest keys, or publish analytics shares.\n\nCall sites first, then a report with explicit app_id and environment_id. Use installation_status to confirm the first and latest accepted backend request. Use request_health to inspect aggregated route measurements and follow next_offset to page. Use daily_engagement for the last completed Asia/Kolkata day or specify a date in YYYY-MM-DD format. Use short periods when archive limits are reached. For conversion definitions, list_definitions precedes any mutation; reuse an existing definition id when updating.\n`;
+  return `---\nname: app-health-instance\ndescription: Query this App Health instance and manage authorized conversion definitions.\n---\n\n# App Health\n\nUse the stateless Streamable HTTP MCP endpoint at ${origin}/v1/mcp.\nAuthenticate with Authorization: Bearer and an App Health workspace API token.\nKeep the token in your client's secret configuration. Never place it in browser storage, source control, prompts, URLs, or report output.\n\nThe token is restricted to these project/environment pairs:\n${(owner.apiScopes ?? []).map((scope) => `- ${scope.app_id} / ${scope.environment_id}`).join('\n')}\n\nAvailable reports include traffic and named events, archived goals/funnels/properties, and recorded revenue. Read sampling and source-coverage fields before interpreting counts. Revenue currencies remain separate. No provider completeness is inferred. For revenue_report, the default is custom recorded cashflows; pass basis=provider (or provider=stripe|polar|dodo) for connected-provider revenue and read coverage_note.\n\n${owner.apiPermission === 'manage' ? 'This token can also create, update and delete goals, funnels and saved segments.' : 'This token is read-only.'}\nIt cannot create API tokens, manage members or invitations, rotate ingest keys, or publish analytics shares.\n\nCall sites first, then a report with explicit app_id and environment_id. Use installation_status to confirm the first and latest accepted backend request. Use request_health to inspect aggregated route measurements and follow next_offset to page. Use request_failures to inspect retained 4xx and 5xx samples for that environment. Use traffic_quality for recognized bot attempts and their sampling or coverage status. Use daily_engagement for the last completed Asia/Kolkata day or specify a date in YYYY-MM-DD format; pass speed_class to include the scoped daily speed report. Use short periods when archive limits are reached. For conversion definitions, list_definitions precedes any mutation; reuse an existing definition id when updating.\n`;
 }
 
 function revenuePath(input: Record<string, unknown>) {
@@ -205,16 +241,23 @@ async function callTool(params: unknown, owner: OwnerIdentity, origin: string, d
     tool.required.some((key) => input[key] === undefined)
   )
     throw new Error('Invalid tool arguments');
-  const { limit, offset, ...query } = input;
-  const page = name === 'request_health' ? endpointPage(limit, offset) : null;
+  if (name === 'request_failures') FailureQueryRequestV1.parse(input);
+  if (name === 'traffic_quality' && ![input.from, input.to].every(Number.isSafeInteger))
+    throw new Error('Traffic quality bounds must be integer timestamps');
+  const page = name === 'request_health' ? endpointPage(input.limit, input.offset) : null;
   const target = new URL(name === 'revenue_report' ? revenuePath(input) : tool.path, origin);
+  if (name === 'daily_engagement' && input.speed_class !== undefined) {
+    SpeedReportQuery.shape.class.parse(input.speed_class);
+    target.searchParams.set('speed', '1');
+  }
   if (tool.write && input.id !== undefined) {
     if (typeof input.id !== 'string' || !/^[a-f0-9-]{36}$/.test(input.id))
       throw new Error('Invalid definition id');
     target.pathname += `/${input.id}`;
   }
-  for (const [key, value] of Object.entries(query)) {
+  for (const [key, value] of Object.entries(input)) {
     if (['definition', 'id', 'basis'].includes(key)) continue;
+    if (page && (key === 'limit' || key === 'offset')) continue;
     if (key === 'filters') target.searchParams.set(key, JSON.stringify(value));
     else if (typeof value === 'string' || typeof value === 'number')
       target.searchParams.set(key, String(value));
