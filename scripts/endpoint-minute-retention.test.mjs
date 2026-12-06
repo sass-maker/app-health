@@ -66,7 +66,7 @@ async function fixture() {
     '0015_response_payload_bytes',
     '0027_endpoint_cold_archives',
     '0045_endpoint_exact_degraded_threshold',
-    '0047_endpoint_retirement_holds',
+    '0048_endpoint_retirement_holds',
   ]) {
     sql.exec(
       await readFile(
