@@ -106,31 +106,31 @@ export class D1EndpointWriter implements DurableEndpointWriter {
         sampled: Number(event.upstream_sampled === true),
       })),
     );
-    const bind = (sql: string) => this.db.prepare(sql).bind(payload, appId, envId);
+    const receiptIds = batchId === undefined ? unique.map(receipt) : [`sdk:${batchId}`];
     const results = await this.db.batch([
-      bind(`${UNSEEN} SELECT DISTINCT json_extract(event, '$.id') AS id FROM unseen`),
-      ...ROLLUP_SQL.map(bind),
+      ...ROLLUP_SQL.map((sql) => this.db.prepare(sql).bind(payload, appId, envId)),
       this.db
         .prepare(
-          `${UNSEEN} INSERT INTO endpoint_receipts (app_id, environment_id, receipt_id, seen_at)
-        SELECT DISTINCT ?2, ?3, json_extract(event, '$.id'), ?4 FROM unseen WHERE 1
-        ON CONFLICT DO NOTHING`,
+          `INSERT INTO endpoint_receipts (app_id, environment_id, receipt_id, seen_at)
+           SELECT ?2, ?3, value, ?4 FROM json_each(?1) WHERE 1
+           ON CONFLICT DO NOTHING RETURNING receipt_id AS id`,
         )
-        .bind(payload, appId, envId, now),
+        .bind(JSON.stringify(receiptIds), appId, envId, now),
     ]);
-    if (results.some((result) => !result.success) || !results[0]?.results)
+    const inserted = results[ROLLUP_SQL.length];
+    if (results.some((result) => !result.success) || !inserted?.results)
       throw new Error('Endpoint aggregate transaction did not return durable receipts');
-    const accepted = new Set(results[0].results.map((row) => row.id));
+    const accepted = new Set(inserted.results.map((row) => row.id));
     return unique.filter((event) => accepted.has(receipt(event)));
   }
 
   async cleanupReceipts(now: number): Promise<void> {
-    // Ingest rejects events outside five minutes, so a 24-hour receipt is safely
-    // older than any valid retry. Verified compaction preserves aggregate history.
+    // Both receipt layouts have this composite key and an index on seen_at.
     await this.db
       .prepare(
-        `DELETE FROM endpoint_receipts WHERE rowid IN (
-      SELECT rowid FROM endpoint_receipts WHERE seen_at < ? ORDER BY seen_at LIMIT 10000
+        `DELETE FROM endpoint_receipts WHERE (app_id, environment_id, receipt_id) IN (
+      SELECT app_id, environment_id, receipt_id FROM endpoint_receipts
+      WHERE seen_at < ? ORDER BY seen_at LIMIT 10000
     )`,
       )
       .bind(now - 86_400_000)

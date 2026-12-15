@@ -251,9 +251,13 @@ class ProductionStatement implements D1PreparedStatement {
   }
   async run(): Promise<D1RunResult> {
     // Routing-only fixture; transactional storage behavior uses real workerd/D1.
-    if (this.sql.includes("SELECT DISTINCT json_extract(event, '$.id') AS id FROM unseen")) {
-      const events = JSON.parse(String(this.values[0])) as { id: string }[];
-      return { success: true, meta: { changes: 0 }, results: events.map(({ id }) => ({ id })) };
+    if (this.sql.includes('RETURNING receipt_id AS id')) {
+      const receipts = JSON.parse(String(this.values[0])) as string[];
+      return {
+        success: true,
+        meta: { changes: receipts.length },
+        results: receipts.map((id) => ({ id })),
+      };
     }
     return { success: true, meta: { changes: 1 } };
   }

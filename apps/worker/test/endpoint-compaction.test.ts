@@ -50,13 +50,14 @@ class SQLiteStatement implements D1PreparedStatement {
   }
 
   execute(): D1RunResult {
-    if (/^\s*(?:SELECT|WITH)\b/i.test(this.query))
+    const statement = this.db.prepare(this.query);
+    if (statement.columns().length > 0)
       return {
         success: true,
-        results: this.db.prepare(this.query).all(...this.values) as Record<string, unknown>[],
+        results: statement.all(...this.values) as Record<string, unknown>[],
         meta: { changes: 0 },
       };
-    const result = this.db.prepare(this.query).run(...this.values);
+    const result = statement.run(...this.values);
     return { success: true, meta: { changes: Number(result.changes) } };
   }
 }
