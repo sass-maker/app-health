@@ -275,7 +275,8 @@ it('bounds legacy cleanup reads after preparing a Worker rollback', async () => 
       .bind(501)
       .run();
     expect(sweep.meta.changes).toBe(500);
-    expect(sweep.meta.rows_read).toBeLessThan(2500);
+    // D1 reads five entries per expired receipt plus the first fresh boundary.
+    expect(sweep.meta.rows_read).toBeLessThanOrEqual(5 * sweep.meta.changes + 1);
     expect(
       (await db.prepare('SELECT min(seen_at) AS oldest FROM endpoint_receipts').first())?.oldest,
     ).toBe(501);
