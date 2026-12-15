@@ -7,6 +7,7 @@ import {
 import { handleCatalogPublisher, handleCatalogPublisherOwner } from './catalog-publishers.js';
 import { providerRuntime } from './payment-provider-model.js';
 import { pumpProviderJobs } from './payment-provider-wake.js';
+import { onlineEndpointWindow } from './endpoint-read-ranges.js';
 import { readEndpointBuckets } from './endpoint-read.js';
 import { ownerRouteAllowed } from './access-policy.js';
 import { apiTokenIdentity } from './workspace-access.js';
@@ -864,6 +865,18 @@ function requestedDailyApiScope(
   };
 }
 
+function clientEndpointWindow(url: URL, endpointWindow: ReturnType<typeof onlineEndpointWindow>) {
+  return url.searchParams.get('endpoint_window') === '1'
+    ? {
+        endpoint_window: {
+          from: endpointWindow.from,
+          to: endpointWindow.to,
+          minute_detail_from: endpointWindow.minuteFrom,
+        },
+      }
+    : {};
+}
+
 async function handleDailyEngagementRoute(
   request: Request,
   _bundle: AdapterBundle,
@@ -888,13 +901,15 @@ async function handleDailyEngagementRoute(
     const now = Date.now();
     const day = dailyEngagementWindow(url.searchParams.get('date'), now);
     if ('error' in day) throw Object.assign(new Error(day.error), { status: 400 });
+    const endpointWindow = onlineEndpointWindow(day.from, day.to, now);
+    const coverageKey = `${endpointWindow.from}-${endpointWindow.to}`;
     const scopeKey = scope ? `:${JSON.stringify([scope.appId, scope.environmentId])}` : '';
     const loadReport = () =>
       snapshotCachedAnalytics(
         env.DB,
         env.CLOUDFLARE_ACCOUNT_ID ?? 'local',
         workspaceId,
-        `daily-briefing-v2:${day.date}${scopeKey}`,
+        `daily-briefing-v3:${day.date}:${coverageKey}${scopeKey}`,
         () =>
           composeDailyEngagementReport({
             db,
@@ -917,7 +932,7 @@ async function handleDailyEngagementRoute(
           env.DB,
           env.CLOUDFLARE_ACCOUNT_ID ?? 'local',
           workspaceId,
-          `portfolio-briefing-v2:${day.date}:${traffic}`,
+          `portfolio-briefing-v3:${day.date}:${coverageKey}:${traffic}${scopeKey}`,
           () =>
             readPortfolioBriefing({
               db,
@@ -939,11 +954,13 @@ async function handleDailyEngagementRoute(
       url.searchParams.get('browser_visitor_unknown_reason') === '1',
       url.searchParams.get('feedback_applicability') === '1',
     );
-    if (speedClass === null) return json(200, payload, true);
+    const coverage = clientEndpointWindow(url, endpointWindow);
+    if (speedClass === null) return json(200, { ...payload, ...coverage }, true);
     return json(
       200,
       {
         ...payload,
+        ...coverage,
         ...(await dailySpeedPayload(env, workspaceId, day, speedClass, now, scope)),
       },
       true,

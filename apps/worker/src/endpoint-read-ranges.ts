@@ -1,3 +1,15 @@
+const HOUR = 3_600_000;
+const SEVEN_DAYS = 7 * 24 * HOUR;
+
+/** Only complete UTC hours are reportable outside the seven-day minute window. */
+export function onlineEndpointWindow(from: number, to: number, now: number) {
+  const minuteFrom = Math.floor((now - SEVEN_DAYS) / HOUR) * HOUR;
+  const start = from < minuteFrom ? Math.ceil(from / HOUR) * HOUR : from;
+  const end = to <= minuteFrom ? Math.floor(to / HOUR) * HOUR : to;
+  if (end < start) return { from: to, to, minuteFrom };
+  return { from: start, to: end, minuteFrom };
+}
+
 // Cover the interval with disjoint ranges. Daily/hourly interiors avoid reading
 // every minute; minute edges keep the requested boundaries exact.
 export function endpointReadRanges(from: number, to: number) {

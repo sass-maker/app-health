@@ -26,7 +26,7 @@ import {
   readExactBrowserVisitorDays,
   type ExactBrowserVisitorResult,
 } from './browser-visitor-daily.js';
-import { endpointReadRanges } from './endpoint-read.js';
+import { endpointReadRanges, onlineEndpointWindow } from './endpoint-read-ranges.js';
 import { readEndpointHistory } from './endpoint-cold-read.js';
 
 /** SaaS Maker centralized log events that map to engagement metrics. */
@@ -148,6 +148,7 @@ export interface DailyEngagementInputs {
   nativeSessionsMeasured?: boolean;
   /** False when durable endpoint rollups could not be queried. */
   apiActivityMeasured?: boolean;
+  endpointWindow?: ReturnType<typeof onlineEndpointWindow>;
   logsMeasured: boolean;
   /** SaaS Maker source counts are exact only on or after coverageStart. */
   captureCounts?: DailyCaptureCounts;
@@ -568,6 +569,15 @@ function reportNotes(input: DailyEngagementInputs, unmappedLogs: number): string
   ) {
     notes.push(
       'SaaS Maker source counts are unavailable for one or more product metrics; positive App Health log counts are lower bounds.',
+    );
+  }
+  if (
+    input.endpointWindow &&
+    (input.endpointWindow.from !== input.from || input.endpointWindow.to !== input.to)
+  ) {
+    const { from, to } = input.endpointWindow;
+    notes.push(
+      `Historical endpoint activity covers ${new Date(from).toISOString()} through ${new Date(to).toISOString()} (exclusive). Partial UTC hours older than seven days are archived.`,
     );
   }
   notes.push(...samplingNotes(input));
@@ -1320,6 +1330,8 @@ export async function composeDailyEngagementReport(args: {
     window.date,
     args.now,
   );
+  const endpointWindow = onlineEndpointWindow(window.from, window.to, args.now);
+  const apiOptions = { coldBucket: args.endpointColdBucket, scope: args.scope };
   const [browser, nativeSessions, apiActivity, logResult, captureResult] = await Promise.all([
     args.query
       ? readDailyEngagementBrowser(
@@ -1337,10 +1349,14 @@ export async function composeDailyEngagementReport(args: {
           ctaMeasured: false,
         }),
     nativeSessionsForReport(args.query, args.workspaceId, catalog, window.from, window.to),
-    readDailyApiActivity(args.db, args.workspaceId, window.from, window.to, catalog, {
-      coldBucket: args.endpointColdBucket,
-      scope: args.scope,
-    })
+    readDailyApiActivity(
+      args.db,
+      args.workspaceId,
+      endpointWindow.from,
+      endpointWindow.to,
+      catalog,
+      apiOptions,
+    )
       .then((rows) => ({ rows, measured: true }))
       .catch(() => ({ rows: [] as ApiActivityRow[], measured: false })),
     readDailyEngagementLogs(args.db, appIds, window.from, window.to)
@@ -1369,6 +1385,7 @@ export async function composeDailyEngagementReport(args: {
     ctaMeasured: browser.ctaMeasured,
     nativeSessionsMeasured: nativeSessions.measured,
     apiActivityMeasured: apiActivity.measured,
+    endpointWindow,
     logsMeasured: logResult.measured,
     captureCounts: captureResult.result,
     captureCountsAvailable: captureResult.available,

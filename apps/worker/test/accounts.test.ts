@@ -1,4 +1,9 @@
-import { projectCanonicalCatalog, type ListAppsResponseV1 } from '@app-health/contracts';
+import {
+  DailyEngagementReportV1,
+  DailyEngagementWithEndpointWindowV1,
+  projectCanonicalCatalog,
+  type ListAppsResponseV1,
+} from '@app-health/contracts';
 import reviewedJourneys from '../../probe/journeys.json';
 import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
@@ -14,7 +19,6 @@ import {
 } from '../src/accounts.js';
 import worker, { type Env } from '../src/index.js';
 import { composeDailyEngagementReport } from '../src/daily-engagement-report.js';
-import { endpointReadRanges } from '../src/endpoint-read-ranges.js';
 import { readSpeedReportParts } from '../src/speed-report.js';
 import {
   D1ControlPlane,
@@ -147,8 +151,8 @@ describe('Google account boundary with real D1 SQL', () => {
   }
 
   it.each([
-    ['portfolio-briefing', 'portfolio-briefing-v2'],
-    ['daily-engagement', 'daily-briefing-v2'],
+    ['portfolio-briefing', 'portfolio-briefing-v3'],
+    ['daily-engagement', 'daily-briefing-v3'],
   ])(
     'serves cached %s after owner authentication with private timing stages',
     async (route, cacheKey) => {
@@ -1986,7 +1990,7 @@ describe('Google account boundary with real D1 SQL', () => {
         )
         .run();
     }
-    const endpointRange = endpointReadRanges(dailyFrom, dailyFrom + 86_400_000)[0]!;
+    const endpointRange = { resolution: 3_600_000, from: dailyFrom + 30 * 60_000 };
     const histogramColumns = Array.from({ length: 16 }, (_, index) => `h${index}`).join(',');
     const histogramValues = Array.from({ length: 16 }, () => '?').join(',');
     for (const [app, requestCount] of [
@@ -2030,6 +2034,9 @@ describe('Google account boundary with real D1 SQL', () => {
     });
     expect(directReport.products.map((row) => row.catalog_id)).toEqual(['daily-scope-a']);
     expect(directReport.products[0]?.api_activity).toBe(17);
+    expect(directReport.notes).toContain(
+      'Historical endpoint activity covers 2026-10-24T19:00:00.000Z through 2026-10-25T18:00:00.000Z (exclusive). Partial UTC hours older than seven days are archived.',
+    );
     const directSpeed = await readSpeedReportParts({
       db: env.DB!,
       workspaceId: workspace!.workspace_id,
@@ -2098,12 +2105,13 @@ describe('Google account boundary with real D1 SQL', () => {
       vi.fn(async () => Response.json({ data: [] })),
     );
     try {
-      const firstA = await api(route(appA.app.id, appA.environment.id));
+      const firstA = await api(route(appA.app.id, appA.environment.id) + '&endpoint_window=1');
       expect(firstA.status, await firstA.clone().text()).toBe(200);
-      const reportA = (await firstA.json()) as {
-        product_count: number;
-        products: Array<{ app_id: string; catalog_id: string; api_activity: number | null }>;
-      };
+      const reportA = DailyEngagementWithEndpointWindowV1.parse(await firstA.json());
+      expect(reportA.endpoint_window).toMatchObject({
+        from: Date.parse('2026-10-24T19:00:00.000Z'),
+        to: Date.parse('2026-10-25T18:00:00.000Z'),
+      });
       expect(reportA.product_count).toBe(1);
       expect(reportA.products).toEqual([
         expect.objectContaining({
@@ -2115,7 +2123,7 @@ describe('Google account boundary with real D1 SQL', () => {
 
       const responseB = await api(route(appB.app.id, appB.environment.id));
       expect(responseB.status).toBe(200);
-      const reportB = (await responseB.json()) as typeof reportA;
+      const reportB = DailyEngagementReportV1.parse(await responseB.json());
       expect(reportB.product_count).toBe(1);
       expect(reportB.products).toEqual([
         expect.objectContaining({
