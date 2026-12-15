@@ -7,7 +7,9 @@ CREATE TABLE endpoint_receipts_compact (
   receipt_id TEXT NOT NULL,
   seen_at INTEGER NOT NULL,
   -- Legacy Workers delete by rowid. This virtual, collision-free key keeps
-  -- their scheduled cleanup correct during rollout or a Worker rollback.
+  -- their identity matching correct. Deploy composite-key cleanup before
+  -- migrating. Before reverting that Worker, apply the matching rollback
+  -- script in ../rollback/ to avoid a full-table scan per expiry sweep.
   rowid TEXT GENERATED ALWAYS AS (json_array(app_id, environment_id, receipt_id)) VIRTUAL,
   PRIMARY KEY (app_id, environment_id, receipt_id)
 ) WITHOUT ROWID;

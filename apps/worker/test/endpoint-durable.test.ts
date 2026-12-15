@@ -251,6 +251,39 @@ it('uses indexed oldest-first expiry despite newer receipts sorting first', asyn
   expect((await remaining()).results).toEqual([{ receipt_id: 'sdk:00001' }]);
 });
 
+it('bounds legacy cleanup reads after preparing a Worker rollback', async () => {
+  const rollback = await readFile(
+    new URL('../rollback/0047_endpoint_receipt_write_cost.sql', import.meta.url),
+    'utf8',
+  );
+  await db
+    .prepare(
+      `WITH RECURSIVE ids(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM ids WHERE i < 15000)
+     INSERT INTO endpoint_receipts (app_id, environment_id, receipt_id, seen_at)
+     SELECT 'a', 'prod', printf('sdk:%05d', i), i FROM ids`,
+    )
+    .run();
+  await db.prepare(rollback).run();
+  try {
+    await db.prepare(rollback).run();
+    const sweep = await db
+      .prepare(
+        `DELETE FROM endpoint_receipts WHERE rowid IN (
+        SELECT rowid FROM endpoint_receipts WHERE seen_at < ? ORDER BY seen_at LIMIT 10000
+      )`,
+      )
+      .bind(501)
+      .run();
+    expect(sweep.meta.changes).toBe(500);
+    expect(sweep.meta.rows_read).toBeLessThan(2500);
+    expect(
+      (await db.prepare('SELECT min(seen_at) AS oldest FROM endpoint_receipts').first())?.oldest,
+    ).toBe(501);
+  } finally {
+    await db.prepare('DROP INDEX idx_endpoint_receipts_legacy_rowid').run();
+  }
+});
+
 it('supports the legacy expiry query without touching the same receipt ID in a fresh scope', async () => {
   const cutoff = now - 86_400_000;
   for (const [app, env, seen] of [
