@@ -8,7 +8,7 @@ import { handleCatalogPublisher, handleCatalogPublisherOwner } from './catalog-p
 import { providerRuntime } from './payment-provider-model.js';
 import { pumpProviderJobs } from './payment-provider-wake.js';
 import { onlineEndpointWindow } from './endpoint-read-ranges.js';
-import { readOnlineEndpointBuckets } from './endpoint-read.js';
+import { readEndpointBuckets } from './endpoint-read.js';
 import { ownerRouteAllowed } from './access-policy.js';
 import { apiTokenIdentity } from './workspace-access.js';
 import { handleWorkspaceAccess } from './workspace-routes.js';
@@ -201,7 +201,7 @@ async function resolveAdapter(env: Env): Promise<AdapterBundle | null> {
       token: env.ANALYTICS_ENGINE_QUERY_TOKEN,
     }),
     (appId, envId, from, to) =>
-      readOnlineEndpointBuckets(db, appId, envId, from, to, env.ENDPOINT_HISTORY),
+      readEndpointBuckets(db, appId, envId, from, to, env.ENDPOINT_HISTORY),
   );
   const control = new D1ControlPlane(env.DB);
   const repos = control.asRepositories(buckets);

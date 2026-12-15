@@ -142,3 +142,17 @@ export const DailyEngagementReportV1 = z
   })
   .strict();
 export type DailyEngagementReportV1 = z.infer<typeof DailyEngagementReportV1>;
+
+/** Opt-in daily report for endpoint_window=1. The default report stays strict. */
+export const DailyEngagementWithEndpointWindowV1 = DailyEngagementReportV1.extend({
+  endpoint_window: z
+    .object({
+      from: z.number().int().min(0),
+      to: z.number().int().min(0),
+      minute_detail_from: z.number().int().min(0),
+    })
+    .strict(),
+});
+export type DailyEngagementWithEndpointWindowV1 = z.infer<
+  typeof DailyEngagementWithEndpointWindowV1
+>;

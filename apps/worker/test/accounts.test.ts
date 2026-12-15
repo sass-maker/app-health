@@ -1,4 +1,9 @@
-import { projectCanonicalCatalog, type ListAppsResponseV1 } from '@app-health/contracts';
+import {
+  DailyEngagementReportV1,
+  DailyEngagementWithEndpointWindowV1,
+  projectCanonicalCatalog,
+  type ListAppsResponseV1,
+} from '@app-health/contracts';
 import reviewedJourneys from '../../probe/journeys.json';
 import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
@@ -2102,16 +2107,11 @@ describe('Google account boundary with real D1 SQL', () => {
     try {
       const firstA = await api(route(appA.app.id, appA.environment.id) + '&endpoint_window=1');
       expect(firstA.status, await firstA.clone().text()).toBe(200);
-      expect(await firstA.clone().json()).toMatchObject({
-        endpoint_window: {
-          from: Date.parse('2026-10-24T19:00:00.000Z'),
-          to: Date.parse('2026-10-25T18:00:00.000Z'),
-        },
+      const reportA = DailyEngagementWithEndpointWindowV1.parse(await firstA.json());
+      expect(reportA.endpoint_window).toMatchObject({
+        from: Date.parse('2026-10-24T19:00:00.000Z'),
+        to: Date.parse('2026-10-25T18:00:00.000Z'),
       });
-      const reportA = (await firstA.json()) as {
-        product_count: number;
-        products: Array<{ app_id: string; catalog_id: string; api_activity: number | null }>;
-      };
       expect(reportA.product_count).toBe(1);
       expect(reportA.products).toEqual([
         expect.objectContaining({
@@ -2123,7 +2123,7 @@ describe('Google account boundary with real D1 SQL', () => {
 
       const responseB = await api(route(appB.app.id, appB.environment.id));
       expect(responseB.status).toBe(200);
-      const reportB = (await responseB.json()) as typeof reportA;
+      const reportB = DailyEngagementReportV1.parse(await responseB.json());
       expect(reportB.product_count).toBe(1);
       expect(reportB.products).toEqual([
         expect.objectContaining({
