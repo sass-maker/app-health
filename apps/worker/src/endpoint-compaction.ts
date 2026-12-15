@@ -8,9 +8,12 @@ import {
 } from './endpoint-cold-archive.js';
 
 const DAY = 86_400_000;
-export const ENDPOINT_MINUTE_HOT_DAYS = 35;
+const HOUR = 3_600_000;
+const LEGACY_MINUTE_HOT_DAYS = 35;
+export const ENDPOINT_MINUTE_HOT_DAYS = 7;
 const ENDPOINT_HOUR_HOT_DAYS = 400;
 const MAX_PARTITION_ROWS = 1440;
+const MAX_GROUPED_HOUR_ROWS = 2000;
 const MAX_RETIRE_JSON_BYTES = 1_900_000;
 const DIMENSIONS = [
   'app_id',
@@ -26,17 +29,23 @@ const COUNTERS = [
   'request_count',
   'error_count',
   'response_bytes_measured',
+  'h8_classified_count',
+  'h8_exact_1000ms_count',
   ...Array.from({ length: 16 }, (_, index) => `h${index}`),
 ];
 const SUMS = [...COUNTERS, 'duration_sum_ms', 'response_bytes_sum'];
 
-function cutoff(resolution: number, now: number): number {
-  const days = resolution === 60_000 ? ENDPOINT_MINUTE_HOT_DAYS : ENDPOINT_HOUR_HOT_DAYS;
-  return Math.floor((now - days * DAY) / DAY) * DAY;
-}
-
-async function candidate(db: D1DatabaseLike, now: number, hasMinuteHolds: boolean) {
-  if (hasMinuteHolds) return nextUnheldEndpoint(db, cutoff(60_000, now), cutoff(3_600_000, now));
+async function candidate(
+  db: D1DatabaseLike,
+  now: number,
+  groupMinutes: boolean,
+  hasMinuteHolds: boolean,
+) {
+  const today = Math.floor(now / DAY) * DAY;
+  const minuteDays = groupMinutes ? ENDPOINT_MINUTE_HOT_DAYS : LEGACY_MINUTE_HOT_DAYS;
+  const minuteCutoff = today - minuteDays * DAY;
+  const hourCutoff = today - ENDPOINT_HOUR_HOT_DAYS * DAY;
+  if (hasMinuteHolds) return nextUnheldEndpoint(db, minuteCutoff, hourCutoff);
   return db
     .prepare(
       `SELECT ${ENDPOINT_COLD_ROW_COLUMNS.join(',')} FROM endpoint_rollups
@@ -47,24 +56,55 @@ async function candidate(db: D1DatabaseLike, now: number, hasMinuteHolds: boolea
        ORDER BY bucket_start LIMIT 1)
     )`,
     )
-    .bind(cutoff(60_000, now), cutoff(3_600_000, now))
+    .bind(minuteCutoff, hourCutoff)
     .first<EndpointRollupColdRow>();
 }
 
-async function snapshot(db: D1DatabaseLike, row: EndpointRollupColdRow) {
-  const from = Math.floor(row.bucket_start / DAY) * DAY;
+function partitionDimensions(row: EndpointRollupColdRow, grouped: boolean) {
+  return grouped ? [row.app_id, row.environment_id] : DIMENSIONS.map((column) => row[column]);
+}
+
+function partitionFilter(grouped: boolean) {
+  return grouped ? 'app_id = ? AND environment_id = ?' : DIMENSION_FILTER;
+}
+
+async function readPartition(
+  db: D1DatabaseLike,
+  row: EndpointRollupColdRow,
+  from: number,
+  to: number,
+  scopeGrouped: boolean,
+) {
+  const max = scopeGrouped ? MAX_GROUPED_HOUR_ROWS : MAX_PARTITION_ROWS;
   const result = await db
     .prepare(
       `SELECT ${ENDPOINT_COLD_ROW_COLUMNS.join(',')} FROM endpoint_rollups
-    WHERE ${DIMENSION_FILTER}
+    WHERE ${partitionFilter(scopeGrouped)}
       AND resolution_ms = ? AND bucket_start >= ? AND bucket_start < ?
-    ORDER BY bucket_start LIMIT ${MAX_PARTITION_ROWS + 1}`,
+    ORDER BY bucket_start LIMIT ${max + 1}`,
     )
-    .bind(...DIMENSIONS.map((column) => row[column]), row.resolution_ms, from, from + DAY)
+    .bind(...partitionDimensions(row, scopeGrouped), row.resolution_ms, from, to)
     .all<EndpointRollupColdRow>();
-  if (!result.results.length || result.results.length > MAX_PARTITION_ROWS)
+  return result.results;
+}
+
+function fitsRetirementPayload(rows: EndpointRollupColdRow[]) {
+  return new TextEncoder().encode(JSON.stringify(rows)).byteLength <= MAX_RETIRE_JSON_BYTES;
+}
+
+async function snapshot(db: D1DatabaseLike, row: EndpointRollupColdRow, grouped: boolean) {
+  const width = grouped ? HOUR : DAY;
+  const from = Math.floor(row.bucket_start / width) * width;
+  const to = from + width;
+  if (grouped) {
+    const rows = await readPartition(db, row, from, to, true);
+    if (rows.length && rows.length <= MAX_GROUPED_HOUR_ROWS && fitsRetirementPayload(rows))
+      return { rows, from, to, scopeGrouped: true };
+  }
+  const rows = await readPartition(db, row, from, to, false);
+  if (!rows.length || rows.length > MAX_PARTITION_ROWS || !fitsRetirementPayload(rows))
     throw new Error('Endpoint compaction partition exceeds bounds');
-  return { rows: result.results, from, to: from + DAY };
+  return { rows, from, to, scopeGrouped: false };
 }
 
 function aggregate(rows: readonly EndpointRollupColdRow[], resolution: number) {
@@ -121,21 +161,62 @@ async function verifyCoarser(
   }
 }
 
+function seriesKey(row: EndpointRollupColdRow) {
+  return JSON.stringify(DIMENSIONS.map((name) => row[name]));
+}
+
+const HOURLY_SERIES_COLUMNS = DIMENSIONS.slice(2);
+const HOURLY_SERIES_FILTER = HOURLY_SERIES_COLUMNS.map(
+  (column, index) => `r.${column} = json_extract(s.value, '$[${index}]')`,
+).join(' AND ');
+
+async function verifyGroupedMinuteHour(
+  db: D1DatabaseLike,
+  rows: EndpointRollupColdRow[],
+  from: number,
+) {
+  const first = rows[0]!;
+  const bySeries = new Map<string, EndpointRollupColdRow[]>();
+  for (const row of rows) {
+    const key = seriesKey(row);
+    const series = bySeries.get(key) ?? [];
+    series.push(row);
+    bySeries.set(key, series);
+  }
+  const dimensions = Array.from(bySeries.values(), ([row]) =>
+    HOURLY_SERIES_COLUMNS.map((column) => row![column]),
+  );
+  const result = await db
+    .prepare(
+      `SELECT ${ENDPOINT_COLD_ROW_COLUMNS.map((column) => `r.${column}`).join(',')}
+       FROM json_each(?) s CROSS JOIN endpoint_rollups r ON ${HOURLY_SERIES_FILTER}
+       WHERE r.app_id = ? AND r.environment_id = ? AND r.resolution_ms = ? AND r.bucket_start = ?`,
+    )
+    .bind(JSON.stringify(dimensions), first.app_id, first.environment_id, HOUR, from)
+    .all<EndpointRollupColdRow>();
+  const hourly = new Map(result.results.map((row) => [seriesKey(row), row]));
+  for (const [key, series] of bySeries) {
+    const expected = aggregate(series, HOUR).get(from);
+    const actual = hourly.get(key);
+    if (!expected || !actual || !equalAggregate(expected, actual))
+      throw new Error('Endpoint grouped hour aggregate mismatch');
+  }
+}
+
 async function retireSnapshot(
   db: D1DatabaseLike,
   manifest: EndpointColdArchiveManifest,
   rows: EndpointRollupColdRow[],
   now: number,
+  grouped: boolean,
 ): Promise<boolean> {
   if (manifest.source_removed_at !== null) return false;
   const payload = JSON.stringify(rows);
-  if (new TextEncoder().encode(payload).byteLength > MAX_RETIRE_JSON_BYTES)
-    throw new Error('Endpoint retirement snapshot exceeds D1 parameter bound');
   const match = ENDPOINT_COLD_ROW_COLUMNS.map(
     (column) => `r.${column} IS json_extract(j.value, '$.${column}')`,
   ).join(' AND ');
   const guard = `SELECT COUNT(*) FROM json_each(?) j JOIN endpoint_rollups r ON ${match}`;
-  const partitionCount = `SELECT COUNT(*) FROM endpoint_rollups WHERE ${DIMENSION_FILTER}
+  const partitionCount = `SELECT COUNT(*) FROM endpoint_rollups WHERE ${partitionFilter(grouped)}
     AND resolution_ms = ? AND bucket_start >= ? AND bucket_start < ?`;
   const results = await db.batch([
     db
@@ -150,7 +231,7 @@ async function retireSnapshot(
         manifest.content_sha256,
         rows.length,
         payload,
-        ...DIMENSIONS.map((column) => rows[0][column]),
+        ...partitionDimensions(rows[0], grouped),
         manifest.resolution_ms,
         manifest.bucket_from,
         manifest.bucket_to,
@@ -177,6 +258,7 @@ interface CompactionArgs {
   bucket: Pick<R2Bucket, 'put' | 'get'>;
   now: number;
   retire: boolean;
+  groupMinutes?: boolean;
   maxRuntimeMs?: number;
   hasMinuteHolds?: boolean;
 }
@@ -193,11 +275,18 @@ function checkDeadline(deadline: number) {
 
 async function runPartition(args: CompactionArgs, deadline: number): Promise<CompactionResult> {
   if (!Number.isSafeInteger(args.now) || args.now <= 0) throw new Error('Invalid compaction time');
-  const first = await candidate(args.db, args.now, args.hasMinuteHolds === true);
+  const first = await candidate(
+    args.db,
+    args.now,
+    args.groupMinutes === true,
+    args.hasMinuteHolds === true,
+  );
   if (!first) return { state: 'idle', rows: 0 };
-  const partition = await snapshot(args.db, first);
+  const grouped = args.groupMinutes === true && first.resolution_ms === 60_000;
+  const partition = await snapshot(args.db, first, grouped);
   checkDeadline(deadline);
-  await verifyCoarser(args.db, partition.rows, partition.from, partition.to);
+  if (grouped) await verifyGroupedMinuteHour(args.db, partition.rows, partition.from);
+  else await verifyCoarser(args.db, partition.rows, partition.from, partition.to);
   checkDeadline(deadline);
   const manifest = await archiveEndpointRollupSnapshot(args.bucket, args.db, {
     range: {
@@ -209,12 +298,19 @@ async function runPartition(args: CompactionArgs, deadline: number): Promise<Com
     },
     rows: partition.rows,
     now: args.now,
+    grouped,
   });
   // Late completion may leave a verified shadow archive, never retire hot rows.
   checkDeadline(deadline);
   if (!args.retire) return { state: 'archived', rows: partition.rows.length, manifest };
   const retiredAt = Math.max(args.now, manifest.completed_at, Date.now());
-  const retired = await retireSnapshot(args.db, manifest, partition.rows, retiredAt);
+  const retired = await retireSnapshot(
+    args.db,
+    manifest,
+    partition.rows,
+    retiredAt,
+    partition.scopeGrouped,
+  );
   return {
     state: retired ? 'retired' : 'changed',
     rows: partition.rows.length,
