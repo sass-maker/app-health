@@ -157,24 +157,24 @@ async function requireDayHolds(db) {
   assert.equal(presence.n, 2, 'Released scope/day hold protection is unavailable');
 }
 
-function holdHour(db, day, from) {
+function holdRange(db, day, from, to) {
   return db
     .prepare(
       'INSERT INTO endpoint_retirement_holds(app_id,environment_id,resolution_ms,bucket_from,bucket_to) SELECT DISTINCT app_id,environment_id,60000,?1,?2 FROM endpoint_rollups INDEXED BY idx_endpoint_rollups_retirement_window WHERE resolution_ms=60000 AND bucket_start>=?3 AND bucket_start<?4 ON CONFLICT DO NOTHING',
     )
-    .bind(day, day + DAY, from, from + HOUR);
+    .bind(day, day + DAY, from, to);
 }
 
 async function installDayHolds(db, day, mutate) {
-  const statement = holdHour(db, day, day + 18 * HOUR);
-  await mutate(statement);
-  const missing = await db
+  // A sparse scope may have no India-boundary rows. Protect it against
+  // grouped compaction before retiring any of its archived minutes.
+  const statement = holdRange(db, day, day, day + DAY);
+  const verify = db
     .prepare(
-      'SELECT count(*) n FROM (SELECT DISTINCT app_id, environment_id FROM endpoint_rollups INDEXED BY idx_endpoint_rollups_retirement_window WHERE resolution_ms=60000 AND bucket_start>=?1 AND bucket_start<?2) e WHERE NOT EXISTS (SELECT 1 FROM endpoint_retirement_holds h WHERE h.app_id=e.app_id AND h.environment_id=e.environment_id AND h.resolution_ms=60000 AND h.bucket_from=?3 AND h.bucket_to=?4)',
+      'SELECT CASE WHEN EXISTS (SELECT 1 FROM (SELECT DISTINCT app_id, environment_id FROM endpoint_rollups INDEXED BY idx_endpoint_rollups_retirement_window WHERE resolution_ms=60000 AND bucket_start>=?1 AND bucket_start<?2) e WHERE NOT EXISTS (SELECT 1 FROM endpoint_retirement_holds h WHERE h.app_id=e.app_id AND h.environment_id=e.environment_id AND h.resolution_ms=60000 AND h.bucket_from=?1 AND h.bucket_to=?2)) THEN abs(-9223372036854775808) ELSE 1 END AS held',
     )
-    .bind(day + 18 * HOUR, day + 19 * HOUR, day, day + DAY)
-    .first();
-  assert.equal(missing.n, 0, 'Calendar-boundary holds were not installed');
+    .bind(day, day + DAY);
+  await mutate(statement, [verify]);
 }
 
 function restoreInSQLite(rows, ddl) {
@@ -215,7 +215,7 @@ async function restoreRows(db, from, rows, mutate) {
   // Commit the inserts and per-scope holds only after verifying the entire
   // hour in the same D1 transaction. A failed assertion rolls back the batch.
   const day = Math.floor(from / DAY) * DAY;
-  const hold = holdHour(db, day, from);
+  const hold = holdRange(db, day, from, from + HOUR);
   const exact = COLUMNS.map((c, i) => 'r.' + c + ' IS ' + vals[i]).join(' AND ');
   const verify = db
     .prepare(

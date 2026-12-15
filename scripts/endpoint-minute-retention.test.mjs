@@ -202,12 +202,14 @@ test('empty applications produce no archive objects or operational writes', asyn
   }
 });
 
-test('restore holds sparse scopes and refuses mismatched minutes before any insert', async () => {
+test('apply and restore hold sparse scopes and refuse mismatched minutes before any insert', async () => {
   const env = await fixture();
   try {
     const { sql } = env;
     sql.prepare('DELETE FROM endpoint_rollups WHERE bucket_start=?').run(day + 18 * H);
     await maintainEndpointDay({ ...env, mode: 'apply' });
+    assert.equal(sql.prepare('SELECT count(*) n FROM endpoint_retirement_holds').get().n, 2);
+    sql.exec('DELETE FROM endpoint_retirement_holds');
     const count = () =>
       sql.prepare('SELECT count(*) n FROM endpoint_rollups WHERE resolution_ms=60000').get().n;
     sql
@@ -243,6 +245,24 @@ test('a conflicting write during restore rolls back the entire affected hour and
       2,
     );
     assert.equal(sql.prepare('SELECT count(*) n FROM endpoint_retirement_holds').get().n, 0);
+  } finally {
+    env.sql.close();
+  }
+});
+
+test('apply rolls back incomplete scope protection before removing any minutes', async () => {
+  const env = await fixture();
+  try {
+    const { sql } = env;
+    sql.exec(
+      "CREATE TRIGGER skip_hold BEFORE INSERT ON endpoint_retirement_holds WHEN NEW.app_id='b' BEGIN SELECT RAISE(IGNORE); END",
+    );
+    await assert.rejects(maintainEndpointDay({ ...env, mode: 'apply' }), /integer overflow/);
+    assert.equal(sql.prepare('SELECT count(*) n FROM endpoint_retirement_holds').get().n, 0);
+    assert.equal(
+      sql.prepare('SELECT count(*) n FROM endpoint_rollups WHERE resolution_ms=60000').get().n,
+      6,
+    );
   } finally {
     env.sql.close();
   }
