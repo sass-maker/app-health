@@ -118,6 +118,8 @@ async function fixture() {
 test('validates age on the whole day before any operation', () => {
   assert.throws(() => validateDay(day, day + 7 * D, 'apply'));
   assert.throws(() => validateDay(day, day + 36 * D, 'archive'));
+  assert.throws(() => validateDay(day, day + 36 * D, 'restore'));
+  assert.throws(() => validateDay(day, day + 7 * D, 'restore'));
   validateDay(day, day + 8 * D, 'apply');
 });
 test('archives every field and preserves historical hour totals and India edges across apply/retry/restore', async () => {
@@ -195,6 +197,52 @@ test('empty applications produce no archive objects or operational writes', asyn
       0,
     );
     assert.equal(env.sql.prepare('SELECT count(*) n FROM endpoint_retirement_holds').get().n, 0);
+  } finally {
+    env.sql.close();
+  }
+});
+
+test('restore holds sparse scopes and refuses mismatched minutes before any insert', async () => {
+  const env = await fixture();
+  try {
+    const { sql } = env;
+    sql.prepare('DELETE FROM endpoint_rollups WHERE bucket_start=?').run(day + 18 * H);
+    await maintainEndpointDay({ ...env, mode: 'apply' });
+    const count = () =>
+      sql.prepare('SELECT count(*) n FROM endpoint_rollups WHERE resolution_ms=60000').get().n;
+    sql
+      .prepare(
+        'UPDATE endpoint_rollups SET resolution_ms=60000, request_count=99 WHERE bucket_start=?',
+      )
+      .run(day + 23 * H);
+    await assert.rejects(maintainEndpointDay({ ...env, mode: 'restore' }), /Live minutes differ/);
+    assert.equal(count(), 2);
+    sql
+      .prepare('UPDATE endpoint_rollups SET resolution_ms=?, request_count=2 WHERE bucket_start=?')
+      .run(H, day + 23 * H);
+    await maintainEndpointDay({ ...env, mode: 'restore' });
+    assert.equal(count(), 4);
+    assert.equal(sql.prepare('SELECT count(*) n FROM endpoint_retirement_holds').get().n, 2);
+  } finally {
+    env.sql.close();
+  }
+});
+
+test('a conflicting write during restore rolls back the entire affected hour and its holds', async () => {
+  const env = await fixture();
+  try {
+    const { sql } = env;
+    await maintainEndpointDay({ ...env, mode: 'apply' });
+    sql.exec('DELETE FROM endpoint_retirement_holds');
+    sql.exec(
+      'CREATE TRIGGER alter_restore AFTER INSERT ON endpoint_rollups WHEN NEW.resolution_ms=60000 BEGIN UPDATE endpoint_rollups SET request_count=99 WHERE rowid=NEW.rowid; END',
+    );
+    await assert.rejects(maintainEndpointDay({ ...env, mode: 'restore' }), /integer overflow/);
+    assert.equal(
+      sql.prepare('SELECT count(*) n FROM endpoint_rollups WHERE resolution_ms=60000').get().n,
+      2,
+    );
+    assert.equal(sql.prepare('SELECT count(*) n FROM endpoint_retirement_holds').get().n, 0);
   } finally {
     env.sql.close();
   }

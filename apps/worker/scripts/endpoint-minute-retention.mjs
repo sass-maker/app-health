@@ -43,9 +43,8 @@ const cell = (row, name) => row[indexes.get(name)];
 const sortedRows = (rows) => rows.map((row) => JSON.stringify(row)).sort();
 const label = (day) => new Date(day).toISOString().slice(0, 10);
 
-export function validateDay(day, now, mode) {
+export function validateDay(day, now) {
   assert.ok(Number.isSafeInteger(day) && day >= 0 && day % DAY === 0, 'Select a UTC date');
-  if (mode === 'restore') return;
   const today = Math.floor(now / DAY) * DAY;
   assert.ok(day + DAY <= today - 7 * DAY, 'The entire day must be older than seven days');
   assert.ok(day >= today - 35 * DAY, 'This operator only accepts days ahead of legacy retirement');
@@ -149,18 +148,25 @@ async function copyHour({ db, bucket, directory }, from, mode) {
   return { from, key, sha256: recovered.sha256, count: recovered.rows.length };
 }
 
-async function installDayHolds(db, day, mutate) {
+async function requireDayHolds(db) {
   const presence = await db
     .prepare(
       "SELECT count(*) AS n FROM sqlite_schema WHERE (type='table' AND name='endpoint_retirement_holds') OR (type='trigger' AND name='endpoint_retirement_hold_guard')",
     )
     .first();
   assert.equal(presence.n, 2, 'Released scope/day hold protection is unavailable');
-  const statement = db
+}
+
+function holdHour(db, day, from) {
+  return db
     .prepare(
       'INSERT INTO endpoint_retirement_holds(app_id,environment_id,resolution_ms,bucket_from,bucket_to) SELECT DISTINCT app_id,environment_id,60000,?1,?2 FROM endpoint_rollups INDEXED BY idx_endpoint_rollups_retirement_window WHERE resolution_ms=60000 AND bucket_start>=?3 AND bucket_start<?4 ON CONFLICT DO NOTHING',
     )
-    .bind(day, day + DAY, day + 18 * HOUR, day + 19 * HOUR);
+    .bind(day, day + DAY, from, from + HOUR);
+}
+
+async function installDayHolds(db, day, mutate) {
+  const statement = holdHour(db, day, day + 18 * HOUR);
   await mutate(statement);
   const missing = await db
     .prepare(
@@ -206,7 +212,22 @@ async function restoreRows(db, from, rows, mutate) {
     ' FROM json_each(?) j WHERE NOT EXISTS (SELECT 1 FROM endpoint_rollups r WHERE ' +
     eq +
     ')';
-  const res = await mutate(db.prepare(q).bind(JSON.stringify(rows)));
+  // Commit the inserts and per-scope holds only after verifying the entire
+  // hour in the same D1 transaction. A failed assertion rolls back the batch.
+  const day = Math.floor(from / DAY) * DAY;
+  const hold = holdHour(db, day, from);
+  const exact = COLUMNS.map((c, i) => 'r.' + c + ' IS ' + vals[i]).join(' AND ');
+  const verify = db
+    .prepare(
+      'SELECT CASE WHEN (SELECT count(*) FROM endpoint_rollups INDEXED BY idx_endpoint_rollups_retirement_window WHERE resolution_ms=60000 AND bucket_start>=?1 AND bucket_start<?2)=?3 ' +
+        'AND (SELECT count(*) FROM json_each(?4) j JOIN endpoint_rollups r ON ' +
+        exact +
+        ')=?3 ' +
+        "AND NOT EXISTS (SELECT 1 FROM (SELECT DISTINCT json_extract(value,'$[0]') app, json_extract(value,'$[1]') env FROM json_each(?4)) scopes CROSS JOIN endpoint_cold_archives a ON a.app_id=scopes.app AND a.environment_id=scopes.env AND a.resolution_ms=60000 WHERE a.bucket_from<?2 AND a.bucket_to>?1 AND a.source_removed_at IS NOT NULL) " +
+        'THEN 1 ELSE abs(-9223372036854775808) END AS restored',
+    )
+    .bind(from, from + HOUR, rows.length, JSON.stringify(rows));
+  const res = await mutate(db.prepare(q).bind(JSON.stringify(rows)), [hold, verify]);
   assert.deepEqual(
     sortedRows(await tableRows(db, from, 60_000)),
     sortedRows(rows),
@@ -270,14 +291,23 @@ async function executeDay({ db, bucket, directory, day, mode, mutate }) {
     const item = await copyHour({ db, bucket, directory }, from, mode);
     const a = await decodeObject(await bucket.get(item.key), from);
     if (a.rows.length && !receipts.some((r) => r.count > 0)) restoreInSQLite(a.rows, schema.sql);
-    if (mode !== 'restore') hourlyHashes.push(await verifySource(db, from, a.rows, mode));
+    if (mode === 'restore') {
+      const expected = new Set(sortedRows(a.rows));
+      const current = await tableRows(db, from, 60_000);
+      assert.ok(
+        sortedRows(current).every((row) => expected.has(row)),
+        'Live minutes differ from the archive',
+      );
+    } else hourlyHashes.push(await verifySource(db, from, a.rows, mode));
     receipts.push(item);
   }
+  if (mode !== 'archive') await requireDayHolds(db);
   if (mode === 'apply') await installDayHolds(db, day, mutate);
   let changed = 0;
   for (const [i, m] of receipts.entries()) {
     if (mode === 'archive') break;
     const a = await decodeObject(await bucket.get(m.key), m.from);
+    assert.equal(a.sha256, m.sha256, 'Archive changed during maintenance');
     if (mode === 'restore') changed += await restoreRows(db, m.from, a.rows, mutate);
     else if (i !== 18) changed += await removeVerifiedRows(db, m.from, a.rows, mutate);
     if (mode === 'apply') {
@@ -305,7 +335,7 @@ async function executeDay({ db, bucket, directory, day, mode, mutate }) {
 export async function maintainEndpointDay(args) {
   const { db, day, now = Date.now(), mode = 'archive' } = args;
   assert.ok(['archive', 'apply', 'restore'].includes(mode));
-  validateDay(day, now, mode);
+  validateDay(day, now);
   if (mode !== 'restore') {
     const present = await db
       .prepare(
@@ -325,14 +355,14 @@ export async function maintainEndpointDay(args) {
     .bind(day, token)
     .run();
   assert.equal(lease.meta.changes, 1, 'Another operator holds this UTC day');
-  async function mutate(stmt) {
+  async function mutate(stmt, checks = []) {
     const fence = db
       .prepare(
         'SELECT CASE WHEN EXISTS (SELECT 1 FROM endpoint_minute_maintenance_leases WHERE day=? AND owner=? AND expires_at>unixepoch()) THEN 1 ELSE abs(-9223372036854775808) END AS valid',
       )
       .bind(day, token);
-    const result = await db.batch([fence, stmt]);
-    assert.equal(result.length, 2);
+    const result = await db.batch([fence, stmt, ...checks]);
+    assert.equal(result.length, 2 + checks.length);
     assert.ok(result.every((r) => r.success));
     return result[1];
   }
