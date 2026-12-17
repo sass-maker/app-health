@@ -179,16 +179,17 @@ class LocalPublisher {
       });
       return;
     }
-    if (action === 'status') {
-      const status = JSON.parse(await readFile(join(this.directory, 'status.json'), 'utf8'));
-      const fleetMetrics = await readFile(join(this.directory, 'fleet-metrics-status.json'), 'utf8')
-        .then((raw) => JSON.parse(raw))
-        .catch(() => undefined);
-      this.host.output({ ...status, fleet_metrics: fleetMetrics });
-      return;
-    }
+    if (action === 'status') return this.status();
     throw new Error('Use install, pair --catalog /absolute/projects.json, run, status, or stop');
   }
+  private async status() {
+    const status = JSON.parse(await readFile(join(this.directory, 'status.json'), 'utf8'));
+    const fleetMetrics = await readFile(join(this.directory, 'fleet-metrics-status.json'), 'utf8')
+      .then((raw) => JSON.parse(raw))
+      .catch(() => undefined);
+    this.host.output({ ...status, fleet_metrics: fleetMetrics });
+  }
+
   private async requireInstalled() {
     try {
       await access(this.helper);
