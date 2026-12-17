@@ -36,6 +36,7 @@ jobs:
       FLEET_STAGE_ID: ${{ vars.FLEET_STAGE_ID }}
       EXCHANGE_ACCOUNT: ${{ vars.FLEET_STAGING_R2_ACCOUNT }}
       EXCHANGE_BUCKET: app-health-fleet-staging-exchange
+      TARGETS_BUCKET: app-health-fleet-staging-targets
       AWS_DEFAULT_REGION: auto
       AWS_EC2_METADATA_DISABLED: 'true'
       AWS_PAGER: ''
@@ -48,17 +49,17 @@ jobs:
           node-version: '24.20.0'
       - name: Fetch the staging target manifest
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.FLEET_STAGING_R2_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.FLEET_STAGING_R2_KEY_SECRET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.FLEET_STAGING_TARGETS_R2_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.FLEET_STAGING_TARGETS_R2_KEY_SECRET }}
         run: |
           set -euo pipefail
           [[ "$FLEET_STAGE_ID" =~ ^staging-[a-z0-9-]{1,100}$ && "$EXCHANGE_ACCOUNT" =~ ^[a-f0-9]{32}$ ]]
           endpoint="https://${EXCHANGE_ACCOUNT}.r2.cloudflarestorage.com"
           key="collectors/${FLEET_STAGE_ID}/targets.json"
-          size=$(aws s3api head-object --endpoint-url "$endpoint" --bucket "$EXCHANGE_BUCKET" --key "$key" --query ContentLength --output text 2>/dev/null)
+          size=$(aws s3api head-object --endpoint-url "$endpoint" --bucket "$TARGETS_BUCKET" --key "$key" --query ContentLength --output text 2>/dev/null)
           [[ "$size" =~ ^[0-9]+$ && "$size" -le 131072 ]]
           umask 077
-          aws s3api get-object --endpoint-url "$endpoint" --bucket "$EXCHANGE_BUCKET" --key "$key" "$RUNNER_TEMP/fleet-staging-targets.json" >/dev/null 2>&1
+          aws s3api get-object --endpoint-url "$endpoint" --bucket "$TARGETS_BUCKET" --key "$key" "$RUNNER_TEMP/fleet-staging-targets.json" >/dev/null 2>&1
       - uses: actions/checkout@v4
         if: matrix.family == 'performance'
         with:

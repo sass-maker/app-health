@@ -2,6 +2,7 @@ import { readEvidence } from './evidence.mjs';
 import { EVIDENCE_POLICIES } from '../lib/dashboard-backend/evidence-freshness.mjs';
 import { canonicalTimestamp, observationFreshness } from '../lib/dashboard-backend/measurement-contract.mjs';
 import { PERFORMANCE_TARGET } from '../lib/dashboard-backend/performance-policy.mjs';
+import { searchConsoleProviderUrl, selectSearchConsoleProperty } from '../lib/search-console.mjs';
 
 export const collectorFamilies = ['domains', 'search', 'performance'];
 export const collectorFeedLimit = 512 * 1024;
@@ -94,7 +95,7 @@ export function buildCollectorManifest(stageId, runtime, projection) {
     search: (outcomes.search ?? []).filter(row => publicUrl(row.surfaceUrl)).map(row => ({
       projectId: row.projectId, surfaceUrl: publicUrl(row.surfaceUrl), explicit: row.explicitSurface ?? row.pathScoped === true,
     })),
-    performance: (outcomes.performance ?? []).filter(row => publicUrl(row.url)).map(row => ({
+    performance: (outcomes.performance ?? []).filter(row => row.audience === 'public' && publicUrl(row.url)).map(row => ({
       projectId: row.projectId, url: publicUrl(row.url),
     })),
   };
@@ -146,14 +147,19 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
         || !(readingTime(period?.start) <= readingTime(period?.end) && readingTime(period.end) <= observed)) {
         throw new Error('Invalid Search Console observation');
       }
-      let providerUrl = null;
-      try {
-        const url = new URL(record.providerUrl);
-        if (url.origin === 'https://search.google.com' && url.pathname.startsWith('/search-console')
-          && !url.username && !url.password && url.href.length <= 1200) providerUrl = url.href;
-      } catch { /* Keep provider navigation empty for a missing link. */ }
-      const scope = typeof record.scope === 'string' && record.scope.length <= 1200 ? record.scope : null;
-      Object.assign(copy, { clicks, impressions, ctr, position, scope, providerUrl, period: { start: period.start, end: period.end } },
+      const surface = target.explicit ? target.surfaceUrl : new URL(target.surfaceUrl).hostname;
+      const property = record.property;
+      if (typeof property !== 'string' || property.length > 512
+        || !(property.startsWith('sc-domain:') ? validHost(property.slice(10)) : publicUrl(property))) {
+        throw new Error('Invalid Search Console property');
+      }
+      const selected = selectSearchConsoleProperty(surface, [{ siteUrl: property, permissionLevel: 'siteFullUser' }]);
+      if (!selected || (record.indexInspection && record.indexInspection.inspectedUrl !== target.surfaceUrl)) {
+        throw new Error('Invalid Search Console observation attribution');
+      }
+      const scope = selected.pageFilter ? `${property} · page:${selected.pageFilter}` : property;
+      const providerUrl = searchConsoleProviderUrl(property);
+      Object.assign(copy, { clicks, impressions, ctr, position, property, scope, providerUrl, period: { start: period.start, end: period.end } },
         searchDetails(record, period));
     } else {
       if (record.url !== target.url) throw new Error('Invalid Lighthouse URL attribution');
@@ -178,6 +184,8 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
 
 function ratingSeries(points, observedAt, value) {
   const day = observedAt.slice(0, 10);
+  const time = readingTime(observedAt);
+  if (points.some(point => point.observedAt.slice(0, 10) === day && readingTime(point.observedAt) >= time)) return points;
   return [...points.filter(point => point.observedAt.slice(0, 10) !== day), { observedAt, value }]
     .sort((left, right) => readingTime(left.observedAt) - readingTime(right.observedAt)).slice(-60);
 }
@@ -193,23 +201,34 @@ export function newerCollectorRecords(current, incoming, family) {
 
 export function overlayStagingObservations(store, payload, now) {
   const outcomes = { ...payload.outcomes };
+  let generatedAt = payload.generatedAt;
   for (const family of collectorFamilies) {
-    const records = store.getMetadata(`cloud:staging-observations:${family}`)?.value;
-    if (!records) continue;
+    const records = store.getMetadata(`cloud:staging-observations:${family}`)?.value ?? {};
+    if (family !== 'domains' && !Object.keys(records).length) continue;
     outcomes[family] = (outcomes[family] ?? []).map(row => {
       const key = targetKey(family, row);
       const latest = Object.hasOwn(records, key) ? records[key] : null;
-      if (!latest || readingTime(latest.observedAt) <= (readingTime(row.observedAt) || 0)) return row;
+      const freshDomain = observedAt => observationFreshness(observedAt, now, EVIDENCE_POLICIES.drank.maximumAgeMs) === 'current' ? 'fresh' : 'stale';
+      const base = family === 'domains' && ['fresh', 'stale'].includes(row.status)
+        ? { ...row, status: freshDomain(row.observedAt) } : row;
+      if (!latest) return base;
       const { observedAt } = latest;
+      const time = readingTime(observedAt);
+      const newer = time > (readingTime(row.observedAt) || 0);
+      const newerMobile = family === 'performance' && time > (readingTime(row.mobile?.observedAt) || 0);
+      if (!newer && !newerMobile) return base;
+      if (time > (readingTime(generatedAt) || 0)) generatedAt = observedAt;
       const signal = (label, value) => value === null ? null : { label, value, observedAt };
-      if (family === 'domains') return {
-        ...row, observedAt, status: observationFreshness(observedAt, now, EVIDENCE_POLICIES.drank.maximumAgeMs) === 'current' ? 'fresh' : 'stale',
-        provider: 'Ahrefs', provenance: 'provider',
-        signal: { ...signal('Domain rating', latest.rating), series: (latest.series ?? [{ observedAt, value: latest.rating }]).reduce(
+      if (family === 'domains') {
+        const series = (latest.series ?? [{ observedAt, value: latest.rating }]).reduce(
           (series, point) => ratingSeries(series, point.observedAt, point.value),
           row.provider === 'Ahrefs' ? (row.signal?.series ?? []).filter(point => Number.isFinite(readingTime(point.observedAt))) : [],
-        ) },
-      };
+        );
+        return {
+          ...row, observedAt, status: freshDomain(observedAt), provider: 'Ahrefs', provenance: 'provider',
+          signal: { ...signal('Domain rating', latest.rating), series, history: series.length > 1 ? 'comparable' : 'baseline-only' },
+        };
+      }
       if (family === 'search') {
         const series = key => latest.dailySeries.map(point => ({ observedAt: `${point.date}T12:00:00.000Z`, value: point[key] }));
         const searchSignal = (key, label) => latest[key] === null ? null : { ...signal(label, latest[key]), series: series(key) };
@@ -231,10 +250,10 @@ export function overlayStagingObservations(store, payload, now) {
           ? 'fast-enough' : 'needs-work',
         psi: signal(`${label}PSI performance`, preset.score), lcp: signal(`${label}PSI LCP`, preset.lcp),
       });
-      return { ...row, ...lab(latest.desktop, ''), mobile: lab(latest.mobile, 'Mobile ') };
+      return { ...row, ...(newer ? lab(latest.desktop, '') : {}), mobile: newerMobile ? lab(latest.mobile, 'Mobile ') : row.mobile };
     });
   }
-  return { ...payload, outcomes };
+  return { ...payload, generatedAt, outcomes };
 }
 
 export async function syncStagingCollectorFeed(env) {
@@ -245,14 +264,14 @@ export async function syncStagingCollectorFeed(env) {
   const runtime = await dashboard.runtime();
   if (!runtime?.stagingSeedDigest || runtime.stagingSeedDigest !== env.SITE_HEALTH_STAGING_SEED_DIGEST) return;
   await dashboard.scheduleJobs();
-  if (!env.COLLECTOR_EXCHANGE) throw new Error('Staging collector exchange unavailable');
+  if (!env.COLLECTOR_TARGETS || !env.COLLECTOR_EXCHANGE) throw new Error('Staging collector buckets unavailable');
   const projection = (await readEvidence(env.EVIDENCE, runtime.dashboard, 'dashboard')).payload;
   const manifest = buildCollectorManifest(stageId, runtime, projection);
   const prefix = `collectors/${stageId}/${runtime.stagingSeedDigest}`;
   const exchange = env.COLLECTOR_EXCHANGE;
   const manifestKey = `collectors/${stageId}/targets.json`;
-  if ((await exchange.head(manifestKey))?.customMetadata?.seed !== runtime.stagingSeedDigest) {
-    await exchange.put(manifestKey, JSON.stringify(manifest), { customMetadata: { seed: runtime.stagingSeedDigest } });
+  if ((await env.COLLECTOR_TARGETS.head(manifestKey))?.customMetadata?.seed !== runtime.stagingSeedDigest) {
+    await env.COLLECTOR_TARGETS.put(manifestKey, JSON.stringify(manifest), { customMetadata: { seed: runtime.stagingSeedDigest } });
   }
   for (const family of collectorFamilies) {
     const object = await exchange.get(`${prefix}/${family}.json`);

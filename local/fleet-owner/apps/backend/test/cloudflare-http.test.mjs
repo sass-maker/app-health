@@ -17,9 +17,32 @@ import { DashboardStore } from '../lib/dashboard-backend/store.mjs';
 import { BrandEvidenceStore } from '../lib/brand-evidence/store.mjs';
 import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
 import { AppStoreStore } from '../lib/app-store/store.mjs';
+import { overlayStagingObservations } from '../cloudflare/staging-collector-feed.mjs';
 const origin='https://dashboard.fixture.example',issuer='https://fixture.cloudflareaccess.com',owner='owner@fixture.example';
 const project={id:'fixture',name:'Fixture',lifecycle:{status:'active'},status:'active',audience:'internal',purposeCategories:['personal-use'],domains:[],family:'fixture'};
 const packageRoot=fileURLToPath(new URL('../../../',import.meta.url));
+
+test('staging overlay preserves newer seeded history and compares performance presets independently',()=>{
+ const now='2026-12-17T12:00:00.000Z', measured='2026-12-16T12:00:00.000Z', seeded='2026-12-15T18:00:00.000Z';
+ const hosted={observedAt:measured,runnerImage:'fixture',chromeVersion:'148.0.0.0',
+   desktop:{score:81,lcp:1200,samples:5,lighthouseVersion:'13.0.0'},mobile:{score:82,lcp:1200,samples:5,lighthouseVersion:'13.0.0'}};
+ const readings={
+   domains:{'fixture.example':{observedAt:measured,rating:64,series:[{observedAt:'2026-12-15T01:00:00.000Z',value:25},{observedAt:measured,value:64}]}},
+   performance:{desktopOlder:hosted,mobileOlder:hosted},
+ };
+ const expired='2026-11-20T18:00:00.000Z';
+ const payload={generatedAt:seeded,outcomes:{
+   domains:[{domain:'fixture.example',provider:'Ahrefs',status:'fresh',observedAt:seeded,signal:{series:[{observedAt:seeded,value:55}]}},
+     {domain:'retained.example',status:'fresh',observedAt:expired,signal:{value:38,observedAt:expired}}],
+   performance:[{projectId:'desktopOlder',observedAt:seeded,psi:{value:33},mobile:{observedAt:now,psi:{value:95}}},
+     {projectId:'mobileOlder',observedAt:now,psi:{value:96},mobile:{observedAt:seeded,psi:{value:37}}}],
+ }};
+ const result=overlayStagingObservations({getMetadata:key=>({value:readings[key.split(':').at(-1)]})},payload,now);
+ assert.equal(result.generatedAt,measured);
+ assert.deepEqual(result.outcomes.domains[0].signal.series.map(point=>point.value),[55,64]);
+ assert.equal(result.outcomes.domains[1].status,'stale');
+ assert.deepEqual(result.outcomes.performance.map(row=>[row.psi.value,row.mobile.psi.value]),[[81,95],[96,82]]);
+});
 
 test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and exact Origin fail closed',async()=>{
  const root=await mkdtemp(join(tmpdir(),'site-health-http-test-')),bundle=join(root,'worker.mjs');
@@ -131,7 +154,8 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    dashboard:document('dashboard',{generatedAt:observedAt,outcomes:{
      domains:[{domain:'fixture.example',observedAt,projects:[{projectId:'fixture'}],signal:{value:30,observedAt}}],
      search:[{projectId:'fixture',surfaceUrl:'https://fixture.example/',observedAt}],
-     performance:[{projectId:'fixture',name:'Fixture',audience:'public',url:'https://fixture.example/',observedAt}],
+     performance:[{projectId:'fixture',name:'Fixture',audience:'public',url:'https://fixture.example/',observedAt},
+       {projectId:'internal-fixture',name:'Internal fixture',audience:'internal',url:'https://internal.fixture.example/',observedAt}],
    }}),
    uiLibrary:document('ui-library',{siteHealth:null,projects:[],coverage:null}),
    capabilities:document('capabilities',{sources:{}}),
@@ -151,7 +175,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    {cwd:packageRoot,encoding:'utf8',stdio:'pipe'}),/Legacy mission data requires an explicit migration/);
  const stageOptions={...options,bindings:{...options.bindings,SITE_HEALTH_WRITER_ROLE:'staging',OWNER_STORE_ID:'staging-fixture',
    SITE_HEALTH_STAGING_SEED_DIGEST:digest,SITE_HEALTH_STAGING_COLLECTIONS:'1',CLARITY_API_TOKEN_FIXTURE:'synthetic-clarity-token'},
-   r2Buckets:['EVIDENCE','COLLECTOR_EXCHANGE'],durableObjectsPersist:join(root,'staged-objects'),r2Persist:join(root,'staged-evidence')};
+   r2Buckets:['EVIDENCE','COLLECTOR_TARGETS','COLLECTOR_EXCHANGE'],durableObjectsPersist:join(root,'staged-objects'),r2Persist:join(root,'staged-evidence')};
  let stage=new Miniflare(stageOptions);
  const stageRequest=(path,headers={})=>stage.dispatchFetch(origin+path,{headers:{'cf-access-jwt-assertion':auth,...headers}});
  const schedule=()=>stage.dispatchFetch('http://localhost/__test-scheduled');
@@ -176,9 +200,12 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal(response.status,200);
    assert.equal((await response.json()).profile.brandName,'Staged name');
    const exchange=await stage.getR2Bucket('COLLECTOR_EXCHANGE');
-   const targets=await (await exchange.get('collectors/staging-fixture/targets.json')).json();
+   const targetBucket=await stage.getR2Bucket('COLLECTOR_TARGETS');
+   const targets=await (await targetBucket.get('collectors/staging-fixture/targets.json')).json();
    assert.equal(targets.seedDigest,digest);
    assert.deepEqual(targets.targets.domains,[{domain:'fixture.example'}]);
+   assert.deepEqual(targets.targets.performance,[{projectId:'fixture',url:'https://fixture.example/'}]);
+   assert.equal(await exchange.head('collectors/staging-fixture/targets.json'),null);
    const current=new Date(Date.now()-60_000).toISOString();
    const yesterday=new Date(Date.now()-24*60*60_000).toISOString();
    let nextFinish=Date.now();
@@ -189,21 +216,25 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
      desktop:{score:95,lcp:1200,samples:5,lighthouseVersion:'13.0.0'},mobile:{score:90,lcp:2400,samples:5,lighthouseVersion:'13.0.0'}};
    await putFeed('domains',[{domain:'fixture.example',rating:50,observedAt:current}],'0'.repeat(64));
    await putFeed('performance',[{...performanceRow,mobile:{...performanceRow.mobile,samples:4}}]);
+   const searchReading={...targets.targets.search[0],observedAt:current,impressions:15,clicks:0,ctr:0,position:3,
+     period:{start:'2026-10-01T00:00:00.000Z',end:'2026-10-28T23:59:59.999Z'},
+     previousPeriod:{start:'2026-09-03T00:00:00.000Z',end:'2026-09-30T23:59:59.999Z',metrics:[{label:'Search clicks',value:4}]},
+     searchTermSample:{requestedRowLimit:5000,returnedRows:3,retainedRows:0,rowLimitReached:false}};
+   await putFeed('search',[{...searchReading,property:'sc-domain:other.example'}]);
    assert.equal((await schedule()).status,204);
    const stagedRows=async family=>(await (await stageRequest('/v1/outcomes/'+family)).json()).rows;
    assert.equal((await stagedRows('domains'))[0].signal.value,30);
    assert.equal((await stagedRows('performance'))[0].psi,null);
+   assert.equal((await stagedRows('search'))[0].clicks,null);
    await putFeed('domains',[{domain:'fixture.example',rating:45,observedAt:yesterday}]);
    await putFeed('performance',[performanceRow]);
-   await putFeed('search',[{...targets.targets.search[0],observedAt:current,impressions:15,clicks:0,ctr:0,position:3,
-     period:{start:'2026-10-01T00:00:00.000Z',end:'2026-10-28T23:59:59.999Z'},
-     previousPeriod:{start:'2026-09-03T00:00:00.000Z',end:'2026-09-30T23:59:59.999Z',metrics:[{label:'Search clicks',value:4}]},
-     searchTermSample:{requestedRowLimit:5000,returnedRows:3,retainedRows:0,rowLimitReached:false}}]);
+   await putFeed('search',[{...searchReading,property:'sc-domain:fixture.example'}]);
    assert.equal((await schedule()).status,204);
    await putFeed('domains',[{domain:'fixture.example',rating:0,observedAt:current}]);
    assert.equal((await schedule()).status,204);
    assert.equal((await stagedRows('domains'))[0].signal.value,0);
    assert.deepEqual((await stagedRows('domains'))[0].signal.series.map(row=>row.value),[45,0]);
+   assert.equal((await stagedRows('domains'))[0].signal.history,'comparable');
    const searchRow=(await stagedRows('search'))[0];
    assert.equal(searchRow.clicks.value,0);
    assert.equal(searchRow.previousPeriod.metrics[0].value,4);

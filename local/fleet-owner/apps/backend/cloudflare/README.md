@@ -133,9 +133,11 @@ resource limits and a deployment with actual owner data require hosted verificat
 ## Hosted staging collection
 
 The staging Worker prepares a bounded target manifest after a seed has verified.
-Use the private `COLLECTOR_EXCHANGE` bucket for the manifest and fresh
-observations. Its runner credential is scoped to that bucket. SQLite snapshots
-and the original evidence stay in the separate owner-only evidence bucket.
+Use the private `COLLECTOR_TARGETS` bucket for the manifest and
+`COLLECTOR_EXCHANGE` for fresh observations. The runner downloads targets with
+a read-only credential and uploads observations with a separate credential
+scoped to the exchange. SQLite snapshots and the original evidence stay in
+the owner-only evidence bucket.
 
 Set `SITE_HEALTH_STAGING_COLLECTIONS=1` in staging and configure a staging cron.
 Each tick gets at most one dashboard evidence object and one feed per family,
@@ -151,6 +153,8 @@ variable `FLEET_STAGING_COLLECTIONS=enabled` when the stage is ready. Configure
 `FLEET_STAGE_ID` and `FLEET_STAGING_R2_ACCOUNT` as environment variables and
 `FLEET_STAGING_R2_KEY_ID`, `FLEET_STAGING_R2_KEY_SECRET`, and
 `FLEET_STAGING_AHREFS_PUBLIC_API_KEY` as scoped environment secrets.
+Use `FLEET_STAGING_TARGETS_R2_KEY_ID` and `FLEET_STAGING_TARGETS_R2_KEY_SECRET`
+for the read-only targets credential.
 The Google lane uses `FLEET_STAGING_GOOGLE_WIF_PROVIDER`,
 `FLEET_STAGING_GOOGLE_SERVICE_ACCOUNT`, and `FLEET_STAGING_GOOGLE_QUOTA_PROJECT`.
 Restrict that identity federation to this repository's default branch and

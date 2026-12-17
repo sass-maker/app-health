@@ -32,6 +32,7 @@
   ],
   "r2_buckets": [
     { "binding": "EVIDENCE", "bucket_name": "app-health-fleet-staging-private" },
+    { "binding": "COLLECTOR_TARGETS", "bucket_name": "app-health-fleet-staging-targets" },
     { "binding": "COLLECTOR_EXCHANGE", "bucket_name": "app-health-fleet-staging-exchange" }
   ],
   "triggers": { "crons": [] }

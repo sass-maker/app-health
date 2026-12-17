@@ -46,7 +46,7 @@ async function search(targets, env) {
     : { id: target.projectId, domains: [new URL(target.surfaceUrl).hostname] });
   const { bundle } = await collectSearchConsoleOutcomes({
     projects, accessToken: env.SEARCH_CONSOLE_ACCESS_TOKEN, quotaProject: env.SEARCH_CONSOLE_QUOTA_PROJECT,
-    fetchImpl: fetchWithoutRedirect,
+    fetchImpl: fetchWithoutRedirect, retainPartial: true,
   });
   return bundle.observations.map(row => {
     const metrics = new Map(row.metrics.map(metric => [metric.label, metric.value]));
@@ -56,7 +56,7 @@ async function search(targets, env) {
       ctr: metrics.get('Search CTR'), position: metrics.get('Search average position') ?? null,
       dailySeries: row.dailySeries, searchTerms: row.searchTerms.map(term => ({ ...term, query: term.query.slice(0, 256) })),
       indexInspection: row.indexInspection, searchTermSample: row.searchTermSample, previousPeriod: row.previousPeriod,
-      scope: row.scope, providerUrl: row.providerUrl,
+      property: row.scope.split(' · page:')[0],
     };
   });
 }
@@ -135,10 +135,18 @@ async function main([family, input, output], env) {
     feed.finishedAt = new Date().toISOString();
     qualified = qualifiedCollectorFeed({ ...feed, rows: [] }, manifest, feed.finishedAt);
   }
-  const encoded = JSON.stringify({ ...feed, rows: Object.values(qualified.records) });
-  if (Buffer.byteLength(encoded) > collectorFeedLimit) throw new Error('Collector output exceeds limit');
+  let records = Object.values(qualified.records);
+  let encoded = JSON.stringify({ ...feed, rows: records });
+  if (Buffer.byteLength(encoded) > collectorFeedLimit && family === 'search') {
+    records = records.map(({ dailySeries, searchTerms, searchTermSample, previousPeriod, indexInspection, ...row }) => row);
+    encoded = JSON.stringify({ ...feed, rows: records });
+  }
+  if (Buffer.byteLength(encoded) > collectorFeedLimit) {
+    records = [];
+    encoded = JSON.stringify({ ...feed, rows: records });
+  }
   await writeFile(output, encoded, { flag: 'wx', mode: 0o600 });
-  const resultCount = Object.keys(qualified.records).length;
+  const resultCount = records.length;
   console.log(`Collected ${resultCount} of ${targets.length} staging targets`);
   if (resultCount < targets.length) process.exitCode = 1;
 }

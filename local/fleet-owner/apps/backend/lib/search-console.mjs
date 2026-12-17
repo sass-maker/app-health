@@ -615,6 +615,7 @@ export async function collectSearchConsoleOutcomes({
   searchTermLimit = 25,
   requestImpl = googleRequest,
   provenance = 'provider',
+  retainPartial = false,
 }) {
   if (requestImpl === googleRequest && !accessToken) throw new Error('Search Console access token is required');
   if (requestImpl === googleRequest && !quotaProject) throw new Error('Search Console quota project is required');
@@ -705,13 +706,19 @@ export async function collectSearchConsoleOutcomes({
       fetchImpl,
       requestImpl,
     }));
-    const [result, termResult, dailyResult, previousResult, indexInspection] = await Promise.all([
+    const requests = [
       aggregateRequest,
       termsRequest,
       dailyRequest,
       previousRequest,
       inspectionRequest,
-    ]);
+    ];
+    const [result, termResult, dailyResult, previousResult, indexInspection] = await Promise.all(
+      retainPartial ? requests.map(request => request.catch(() => null)) : requests,
+    );
+    if (retainPartial && (!result || !termResult || !dailyResult || !previousResult)) {
+      return { unavailable: { projectId: project.id, domain, reason: 'analytics-unavailable' } };
+    }
     const row = result.rows?.[0] ?? null;
     const queryRows = (termResult.rows ?? []).flatMap((term) => {
       const query = String(term.keys?.[0] ?? '').replace(/\s+/g, ' ').trim();

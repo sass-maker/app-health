@@ -9,7 +9,7 @@ import { createBrandEvidenceRoutes } from '../lib/brand-evidence/routes-core.mjs
 import { createAppStoreRoutes } from '../lib/app-store/routes.mjs';
 import { buildReadinessProjection, readinessObservations, saveReadiness } from '../lib/dashboard-backend/readiness.mjs';
 import { outcomeProjection, OUTCOME_SOURCES } from '../lib/dashboard-backend/outcome-projection.mjs';
-import { buildEvidenceEnvelope, readRefreshReceipt, recordRefreshReceipt } from '../lib/dashboard-backend/evidence-freshness.mjs';
+import { readRefreshReceipt, recordRefreshReceipt } from '../lib/dashboard-backend/evidence-freshness.mjs';
 import { exportStoreSnapshot, importStoreSnapshot } from '../lib/store-snapshot.mjs';
 import { durableSqlDatabase, durableTransaction } from './sql-adapter.mjs';
 import { DurableJobs } from './jobs.mjs';
@@ -185,9 +185,14 @@ export class DashboardState extends StoreState {
       uiCoverage: runtime?.uiLibrary ? (await readEvidence(this.env.EVIDENCE, runtime.uiLibrary, 'ui-library')).payload.coverage : null,
       generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...(payload.readinessObservations ?? []).filter(row=>!httpEvidence.authoritativeSources.includes(row.source)),...httpEvidence.observations] }));
     const outcome = url.pathname.match(/^\/v1\/outcomes\/(domains|search|seo-audit|geo-awareness|ai-awareness|performance)$/);
-    if (outcome) return jsonResponse(200, outcomeProjection(payload, outcome[1], { receipt: readRefreshReceipt(this.store, OUTCOME_SOURCES[outcome[1]]), now: this.now() }));
+    if (outcome) return jsonResponse(200, outcomeProjection(payload, outcome[1], {
+      receipt: readRefreshReceipt(this.store, OUTCOME_SOURCES[outcome[1]]), now: this.now(),
+      latestPeriod: !!runtime.stagingSeedDigest && outcome[1] === 'search',
+    }));
     if (url.pathname === '/v1/evidence-status') return jsonResponse(200, { schemaVersion: 'site-health.evidence-status.v1', generatedAt: this.now(),
-      sources: Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source]) => [source, buildEvidenceEnvelope({ family: source, rows: outcomeProjection(payload,family).rows, receipt: readRefreshReceipt(this.store,source), now: this.now() })])),
+      sources: Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source]) => [source, outcomeProjection(payload, family, {
+        receipt: readRefreshReceipt(this.store,source), now: this.now(), latestPeriod: !!runtime.stagingSeedDigest && family === 'search',
+      }).source])),
       campaigns: payload.campaigns ?? null, capabilities: runtime.collectors ?? {} });
     return jsonResponse(404, { error: 'route not found' });
   }
@@ -228,7 +233,21 @@ export class DashboardState extends StoreState {
       return;
     }
     for(const entry of due){
-      try{await this.enqueueHttp({family:entry.family,scope:'portfolio'},runtime,catalog.projects,`scheduled:${entry.family}:${entry.next_due}`);}catch{recordRefreshReceipt(this.store,{family:entry.family,scope:'portfolio',runId:`scheduled:${entry.family}:${entry.next_due}`,state:'unavailable',startedAt:this.now(),finishedAt:this.now(),code:'SCHEDULE_PREREQUISITES_UNAVAILABLE',summary:'Scheduled collector prerequisites unavailable; previous observations retained'});}
+      try {
+        await this.enqueueHttp({family:entry.family,scope:'portfolio'},runtime,catalog.projects,`scheduled:${entry.family}:${entry.next_due}`);
+      } catch {
+        const receipt = { family: entry.family, scope: 'portfolio', runId: `scheduled:${entry.family}:${entry.next_due}`,
+          state: 'unavailable', startedAt: this.now(), finishedAt: this.now(), code: 'SCHEDULE_PREREQUISITES_UNAVAILABLE',
+          summary: 'Scheduled collector prerequisites unavailable; previous observations retained' };
+        recordRefreshReceipt(this.store, receipt);
+        if (entry.family === 'clarity' && this.stagingCollectorsEnabled(runtime)) {
+          let registry;
+          try { registry = await clarityRegistry(this.env.EVIDENCE, runtime); } catch { /* Policy unavailable. */ }
+          for (const project of currentCollectorProjects(catalog.projects).filter(project => registry?.get(project.id)?.wired).slice(0, 256)) {
+            recordRefreshReceipt(this.store, { ...receipt, scope: 'project', projectId: project.id });
+          }
+        }
+      }
       this.database.prepare('UPDATE _cloud_schedules SET next_due=? WHERE family=? AND next_due=?').run(Date.parse(this.now())+entry.cadence,entry.family,entry.next_due);
     }
   }
