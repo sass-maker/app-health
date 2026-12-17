@@ -12,6 +12,7 @@
   },
   "vars": {
     "SITE_HEALTH_WRITER_ROLE": "staging",
+    "SITE_HEALTH_STAGING_COLLECTIONS": "0",
     "OWNER_STORE_ID": "staging-replace-with-seed-identity",
     "SITE_HEALTH_PUBLIC_ORIGIN": "https://staging.example.invalid",
     "ACCESS_TEAM_DOMAIN": "https://replace-me.cloudflareaccess.com",
@@ -30,7 +31,8 @@
     { "tag": "v1", "new_sqlite_classes": ["DashboardState", "BrandState", "AppStoreState"] }
   ],
   "r2_buckets": [
-    { "binding": "EVIDENCE", "bucket_name": "app-health-fleet-staging-private" }
+    { "binding": "EVIDENCE", "bucket_name": "app-health-fleet-staging-private" },
+    { "binding": "COLLECTOR_EXCHANGE", "bucket_name": "app-health-fleet-staging-exchange" }
   ],
   "triggers": { "crons": [] }
 }

@@ -2,6 +2,7 @@ import { createAccessAuthorizer, hostedConfiguration, AccessKeysUnavailable } fr
 import { readEvidence } from './evidence.mjs';
 import { jsonResponse } from './http.mjs';
 import { seedStaging } from './staging-seed.mjs';
+import { syncStagingCollectorFeed } from './staging-collector-feed.mjs';
 export { DashboardState, BrandState, AppStoreState } from './objects.mjs';
 
 // Cache only verified configuration and public JWKS state, never a principal
@@ -15,6 +16,7 @@ function authorizer(config) {
 export default {
   async scheduled(_event, env) {
     await seedStaging(env);
+    await syncStagingCollectorFeed(env);
   },
   async fetch(request,env) {
     try {

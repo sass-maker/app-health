@@ -16,6 +16,7 @@ import { DurableJobs } from './jobs.mjs';
 import { HTTP_FAMILIES,clarityRegistry,collectHttpBatch,currentCollectorProjects,prepareBatchPublication,commitBatchPublication,httpReadinessObservations,liveClarityProjection,httpClarityProjections } from './http-collectors.mjs';
 import { readEvidence } from './evidence.mjs';
 import { jsonResponse, readJson, routeResponse } from './http.mjs';
+import { collectorFamilies, newerCollectorRecords, overlayStagingObservations } from './staging-collector-feed.mjs';
 const unavailable = message => { throw Object.assign(new Error(message), { statusCode: 503 }); };
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
 class StoreState extends DurableObject {
@@ -45,6 +46,36 @@ export class DashboardState extends StoreState {
   now() { return new Date().toISOString(); }
   activeWriter() { return this.env.SITE_HEALTH_WRITER_ROLE==='active'; }
   runtime() { return this.store.getMetadata('cloud:runtime')?.value ?? null; }
+  stagingCollectorsEnabled(runtime) {
+    return this.env.SITE_HEALTH_WRITER_ROLE === 'staging' && this.env.SITE_HEALTH_STAGING_COLLECTIONS === '1'
+      && !!runtime?.stagingSeedDigest && runtime.stagingSeedDigest === this.env.SITE_HEALTH_STAGING_SEED_DIGEST;
+  }
+  collectorPolicy(family, runtime) {
+    if (this.activeWriter()) return runtime?.collectors?.[family];
+    if (family === 'clarity' && this.stagingCollectorsEnabled(runtime) && runtime.clarityPolicy) {
+      return { enabled: true, schedule: true };
+    }
+    return null;
+  }
+  applyStagingCollectorFeed(seedDigest, { family, records }) {
+    return this.transaction(() => {
+      const runtime = this.runtime();
+      if (!this.stagingCollectorsEnabled(runtime) || runtime.stagingSeedDigest !== seedDigest
+        || !collectorFamilies.includes(family)) fail('Staging collection is unavailable', 403);
+      const key = `cloud:staging-observations:${family}`;
+      const merged = newerCollectorRecords(this.store.getMetadata(key)?.value ?? {}, records);
+      if (merged) {
+        const now = this.now();
+        this.store.setMetadata(key, merged, { now });
+        recordRefreshReceipt(this.store, {
+          family: OUTCOME_SOURCES[family], scope: 'portfolio', runId: `staging-${family}-${Date.parse(now)}`,
+          state: 'succeeded', startedAt: now, finishedAt: now, resultCount: Object.keys(records).length,
+          summary: 'Staging runner observations verified and published',
+        });
+      }
+      return !!merged;
+    });
+  }
   publishStagingRuntime(manifest) {
     if (this.env.SITE_HEALTH_WRITER_ROLE !== 'staging'
       || !/^[a-f0-9]{64}$/.test(manifest?.stagingSeedDigest ?? '')
@@ -141,7 +172,8 @@ export class DashboardState extends StoreState {
     }
     if (url.pathname === '/v1/capabilities') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.capabilities, 'capabilities')).payload);
     if (url.pathname === '/v1/spend') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.spend, 'spend')).payload);
-    const payload = (await readEvidence(this.env.EVIDENCE, runtime?.dashboard, 'dashboard')).payload;
+    const baseline = (await readEvidence(this.env.EVIDENCE, runtime?.dashboard, 'dashboard')).payload;
+    const payload = runtime.stagingSeedDigest ? overlayStagingObservations(this.store, baseline, this.now()) : baseline;
     let clarityByProject=payload.clarityByProject??{};
     if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.store,this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}
     const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.store,this.env.EVIDENCE,projections.projects):{observations:[],authoritativeSources:[]};
@@ -156,8 +188,7 @@ export class DashboardState extends StoreState {
     return jsonResponse(404, { error: 'route not found' });
   }
   async enqueueHttp(input,runtime,projects,requestKey=null) {
-    if(!this.activeWriter())unavailable('Staging and read-only collectors are disabled');
-    if(!HTTP_FAMILIES.includes(input.family)||!runtime?.collectors?.[input.family]?.enabled)unavailable('HTTP collector is not enabled');
+    if(!HTTP_FAMILIES.includes(input.family)||!this.collectorPolicy(input.family,runtime)?.enabled)unavailable('HTTP collector is not enabled');
     const scope=input.scope??'project';if(!['project','portfolio'].includes(scope))fail('Invalid refresh scope');
     let targets=currentCollectorProjects(projects).filter(project=>scope==='portfolio'||project.id===input.projectId);
     if(input.family==='clarity'){
@@ -170,10 +201,10 @@ export class DashboardState extends StoreState {
     return this.jobs.start({family:input.family,scope,projectId:scope==='project'?input.projectId:'',targets:targets.map(project=>project.id),catalog:runtime.catalog,clarityPolicy:runtime.clarityPolicy??null,generation:runtime.revision},requestKey,run=>{recordRefreshReceipt(this.store,run);if(input.family==='clarity')for(const project of targets)recordRefreshReceipt(this.store,{...run,scope:'project',projectId:project.id});});
   }
   async scheduleJobs() {
-    if(!this.activeWriter()){await this.ctx.storage.deleteAlarm();return;}
     const runtime=this.runtime(),now=Date.parse(this.now());
+    if(!this.activeWriter()&&!this.stagingCollectorsEnabled(runtime)){await this.ctx.storage.deleteAlarm();return;}
     for(const family of HTTP_FAMILIES){
-      const policy=runtime?.collectors?.[family];
+      const policy=this.collectorPolicy(family,runtime);
       if(!policy?.enabled||policy.schedule!==true){this.database.prepare('DELETE FROM _cloud_schedules WHERE family=?').run(family);continue;}
       const cadence=family==='clarity'?3*86400000:86400000;
       const receipt=readRefreshReceipt(this.store,family),last=Date.parse(receipt?.lastAttemptAt??'');
@@ -198,14 +229,14 @@ export class DashboardState extends StoreState {
     }
   }
   async alarm() {
-    if(!this.activeWriter()){await this.ctx.storage.deleteAlarm();return;}
     const runtime=this.runtime();
+    if(!this.activeWriter()&&!this.stagingCollectorsEnabled(runtime)){await this.ctx.storage.deleteAlarm();return;}
     try{await this.queueScheduled(runtime);}catch{await this.ctx.storage.setAlarm(Date.parse(this.now())+60000);return;}
     const claimed=this.jobs.claim(exhausted=>this.recordJobReceipts({...exhausted,code:'REFRESH_RETRY_EXHAUSTED'}));if(claimed?.exhausted){await this.scheduleJobs();return;}if(!claimed){await this.scheduleJobs();return;}
     await this.scheduleJobs();
     const {job,token}=claimed;
     try{
-      if(!HTTP_FAMILIES.includes(job.family))unavailable('Collector executor is not qualified');
+      if(!HTTP_FAMILIES.includes(job.family)||(!this.activeWriter()&&job.family!=='clarity'))unavailable('Collector executor is not qualified');
       const catalog=(await readEvidence(this.env.EVIDENCE,job.catalog,'catalog')).payload;
       const completed=job.progress?.completed??0,ids=job.targets.slice(completed,completed+(job.family==='clarity'?1:4));
       const projects=ids.map(id=>catalog.projects.find(project=>project.id===id));

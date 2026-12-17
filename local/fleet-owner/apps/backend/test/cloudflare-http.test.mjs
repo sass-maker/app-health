@@ -32,6 +32,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  serviceBindings:{ASSETS:async request=>{assetReads++;if(!['/','/_astro/private.js'].includes(new URL(request.url).pathname))return new Response('Not found',{status:404});return new Response('<html>Private fixture</html>',{headers:{'content-type':'text/html'}});}},
  outboundService:async request=>{
    if(request.url===issuer+'/cdn-cgi/access/certs')return keysUnavailable ? new Response('Unavailable',{status:503}) : Response.json({keys:[jwk]});
+   if(new URL(request.url).hostname==='www.clarity.ms')return Response.json([{metricName:'Traffic',information:[{totalSessionCount:9,distinctUserCount:4}]}]);
    if(new URL(request.url).hostname==='itunes.apple.com') {appleCalls++;return Response.json({resultCount:1,results:[{wrapperType:'software',kind:'software',trackId:123,trackName:'Synthetic Notes',artistName:'Fixture',trackViewUrl:'https://apps.apple.com/us/app/id123',description:'A synthetic note app.',userRatingCount:0,averageUserRating:0}]});}
    if(request.url==='https://ai-gateway.sassmaker.com/v1/chat/completions') {
      aiCalls++;const sent=await request.json();assert.equal(sent.model,'auto');assert.equal(sent.project_id,'site-health');assert.equal(request.headers.get('x-gateway-project-id'),'site-health');
@@ -127,7 +128,11 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const evidencePath=join(root,'evidence.json'), seedPath=join(root,'seed.json');
  const evidence={
    catalog:document('catalog',{projects:[project],collections:[]}),
-   dashboard:document('dashboard',{generatedAt:observedAt,outcomes:{performance:[{projectId:'fixture',name:'Fixture'}]}}),
+   dashboard:document('dashboard',{generatedAt:observedAt,outcomes:{
+     domains:[{domain:'fixture.example',observedAt,projects:[{projectId:'fixture'}],signal:{value:30,observedAt}}],
+     search:[{projectId:'fixture',surfaceUrl:'https://fixture.example/',observedAt}],
+     performance:[{projectId:'fixture',name:'Fixture',audience:'public',url:'https://fixture.example/',observedAt}],
+   }}),
    uiLibrary:document('ui-library',{siteHealth:null,projects:[],coverage:null}),
    capabilities:document('capabilities',{sources:{}}),
    spend:document('spend',{state:'not-measured'}),
@@ -145,7 +150,8 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  assert.throws(()=>execFileSync(process.execPath,[...command.slice(0,-1),join(root,'unsafe-seed.json')],
    {cwd:packageRoot,encoding:'utf8',stdio:'pipe'}),/Legacy mission data requires an explicit migration/);
  const stageOptions={...options,bindings:{...options.bindings,SITE_HEALTH_WRITER_ROLE:'staging',OWNER_STORE_ID:'staging-fixture',
-   SITE_HEALTH_STAGING_SEED_DIGEST:digest},durableObjectsPersist:join(root,'staged-objects'),r2Persist:join(root,'staged-evidence')};
+   SITE_HEALTH_STAGING_SEED_DIGEST:digest,SITE_HEALTH_STAGING_COLLECTIONS:'1',CLARITY_API_TOKEN_FIXTURE:'synthetic-clarity-token'},
+   r2Buckets:['EVIDENCE','COLLECTOR_EXCHANGE'],durableObjectsPersist:join(root,'staged-objects'),r2Persist:join(root,'staged-evidence')};
  let stage=new Miniflare(stageOptions);
  const stageRequest=(path,headers={})=>stage.dispatchFetch(origin+path,{headers:{'cf-access-jwt-assertion':auth,...headers}});
  const schedule=()=>stage.dispatchFetch('http://localhost/__test-scheduled');
@@ -169,7 +175,37 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const response=await stageRequest('/v1/projects/fixture/brand-evidence');
    assert.equal(response.status,200);
    assert.equal((await response.json()).profile.brandName,'Staged name');
-   assert.equal((await stageRequest('/v1/outcomes/performance')).status,200);
+   const exchange=await stage.getR2Bucket('COLLECTOR_EXCHANGE');
+   const targets=await (await exchange.get('collectors/staging-fixture/targets.json')).json();
+   assert.equal(targets.seedDigest,digest);
+   assert.deepEqual(targets.targets.domains,[{domain:'fixture.example'}]);
+   const current=new Date(Date.now()-60_000).toISOString();
+   const putFeed=(family,rows,seedDigest=digest)=>exchange.put(`collectors/staging-fixture/${digest}/${family}.json`,
+     JSON.stringify({format:'app-health.staging-observations.v1',stageId:'staging-fixture',seedDigest,family,rows}));
+   const performanceRow={...targets.targets.performance[0],observedAt:current,chromeVersion:'148.0.0.0',runnerImage:'ubuntu24-fixture',
+     desktop:{score:95,lcp:1200,samples:5,lighthouseVersion:'13.0.0'},mobile:{score:90,lcp:2400,samples:5,lighthouseVersion:'13.0.0'}};
+   await putFeed('domains',[{domain:'fixture.example',rating:50,observedAt:current}],'0'.repeat(64));
+   await putFeed('performance',[{...performanceRow,mobile:{...performanceRow.mobile,samples:4}}]);
+   assert.equal((await schedule()).status,204);
+   const stagedRows=async family=>(await (await stageRequest('/v1/outcomes/'+family)).json()).rows;
+   assert.equal((await stagedRows('domains'))[0].signal.value,30);
+   assert.equal((await stagedRows('performance'))[0].psi,null);
+   await putFeed('domains',[{domain:'fixture.example',rating:0,observedAt:current}]);
+   await putFeed('performance',[performanceRow]);
+   await putFeed('search',[{...targets.targets.search[0],observedAt:current,impressions:15,clicks:0,ctr:0,position:3,
+     period:{start:'2026-10-01T00:00:00.000Z',end:'2026-10-28T23:59:59.999Z'}}]);
+   assert.equal((await schedule()).status,204);
+   assert.equal((await stagedRows('domains'))[0].signal.value,0);
+   assert.equal((await stagedRows('search'))[0].clicks.value,0);
+   assert.equal((await stagedRows('performance'))[0].mobile.samples,5);
+   await putFeed('domains',[{domain:'fixture.example',rating:99,observedAt}]);
+   assert.equal((await schedule()).status,204);
+   assert.equal((await stagedRows('domains'))[0].signal.value,0);
+   const alarm=await stage.dispatchFetch('http://localhost/__test',{method:'POST',
+     body:JSON.stringify({name:'staging-fixture',method:'runAlarm'})});
+   assert.equal(alarm.status,200);
+   const clarity=await (await stageRequest('/v1/projects/fixture/clarity')).json();
+   assert.equal(clarity.snapshot.metrics.sessions,9);
    const write=await stage.dispatchFetch(origin+'/v1/readiness/fixture',{method:'PUT',
      headers:{'cf-access-jwt-assertion':auth,origin,'content-type':'application/json'},body:'{}'});
    assert.equal(write.status,503);
@@ -178,6 +214,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    stage=new Miniflare(stageOptions);
    assert.equal((await schedule()).status,204);
    assert.equal((await stageRequest('/v1/readiness')).status,200);
+   assert.equal((await stagedRows('domains'))[0].signal.value,0);
  } finally {
    await stage.dispose();
  }

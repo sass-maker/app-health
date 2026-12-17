@@ -1,0 +1,160 @@
+name: Fleet staging collectors
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/fleet-staging-collectors.yml'
+      - 'local/fleet-owner/scripts/run-staging-collector.mjs'
+  workflow_dispatch:
+    inputs:
+      family:
+        description: Staging collector
+        required: true
+        type: choice
+        options: [domains, search, performance]
+  schedule:
+    - cron: '41 3 * * *'
+    - cron: '23 5 * * 0'
+
+jobs:
+  collect:
+    if: github.repository == 'sass-maker/app-health' && github.ref == 'refs/heads/main' && vars.FLEET_STAGING_COLLECTIONS == 'enabled'
+    runs-on: ubuntu-24.04
+    environment: fleet-staging
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        family: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.family) || github.event.schedule == '23 5 * * 0' && '["performance"]' || '["domains","search"]') }}
+    concurrency:
+      group: fleet-staging-collector-${{ matrix.family }}
+      cancel-in-progress: false
+    env:
+      FLEET_STAGE_ID: ${{ vars.FLEET_STAGE_ID }}
+      EXCHANGE_ACCOUNT: ${{ vars.FLEET_STAGING_R2_ACCOUNT }}
+      EXCHANGE_BUCKET: app-health-fleet-staging-exchange
+      AWS_DEFAULT_REGION: auto
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_PAGER: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.20.0'
+      - name: Fetch the staging target manifest
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.FLEET_STAGING_R2_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.FLEET_STAGING_R2_KEY_SECRET }}
+        run: |
+          set -euo pipefail
+          [[ "$FLEET_STAGE_ID" =~ ^staging-[a-z0-9-]{1,100}$ && "$EXCHANGE_ACCOUNT" =~ ^[a-f0-9]{32}$ ]]
+          endpoint="https://${EXCHANGE_ACCOUNT}.r2.cloudflarestorage.com"
+          key="collectors/${FLEET_STAGE_ID}/targets.json"
+          size=$(aws s3api head-object --endpoint-url "$endpoint" --bucket "$EXCHANGE_BUCKET" --key "$key" --query ContentLength --output text 2>/dev/null)
+          [[ "$size" =~ ^[0-9]+$ && "$size" -le 131072 ]]
+          umask 077
+          aws s3api get-object --endpoint-url "$endpoint" --bucket "$EXCHANGE_BUCKET" --key "$key" "$RUNNER_TEMP/fleet-staging-targets.json" >/dev/null 2>&1
+      - uses: actions/checkout@v4
+        if: matrix.family == 'performance'
+        with:
+          repository: sarthakagrawal927/psi-swarm
+          ref: 3ca1899e81efe477941cefa729d7b6b8ad1994a8
+          path: .psi-swarm-ci
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        if: matrix.family == 'performance'
+        with:
+          package_json_file: .psi-swarm-ci/package.json
+      - name: Build PSI Swarm
+        if: matrix.family == 'performance'
+        working-directory: .psi-swarm-ci
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter psi-swarm build
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        if: matrix.family == 'search'
+        id: google
+        with:
+          workload_identity_provider: ${{ vars.FLEET_STAGING_GOOGLE_WIF_PROVIDER }}
+          service_account: ${{ vars.FLEET_STAGING_GOOGLE_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/webmasters.readonly
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Collect bounded staging observations
+        env:
+          AHREFS_PUBLIC_API_KEY: ${{ matrix.family == 'domains' && secrets.FLEET_STAGING_AHREFS_PUBLIC_API_KEY || '' }}
+          SEARCH_CONSOLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          SEARCH_CONSOLE_QUOTA_PROJECT: ${{ vars.FLEET_STAGING_GOOGLE_QUOTA_PROJECT }}
+          COLLECTOR_FAMILY: ${{ matrix.family }}
+        run: |
+          set -euo pipefail
+          if [[ "$COLLECTOR_FAMILY" == performance ]]; then
+            CHROME_PATH="$(command -v google-chrome)"
+            export CHROME_PATH
+            export PSI_SWARM_ROOT="$GITHUB_WORKSPACE/.psi-swarm-ci"
+            "$CHROME_PATH" --version
+          fi
+          node local/fleet-owner/scripts/run-staging-collector.mjs "$COLLECTOR_FAMILY" "$RUNNER_TEMP/fleet-staging-targets.json" "$RUNNER_TEMP/fleet-staging-observations.json"
+      - name: Publish observations to the private staging exchange
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.FLEET_STAGING_R2_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.FLEET_STAGING_R2_KEY_SECRET }}
+          COLLECTOR_FAMILY: ${{ matrix.family }}
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/fleet-staging-observations.json"
+          digest=$(jq -er .seedDigest "$file" 2>/dev/null)
+          [[ "$digest" =~ ^[a-f0-9]{64}$ && "$COLLECTOR_FAMILY" =~ ^(domains|search|performance)$ ]]
+          key="collectors/${FLEET_STAGE_ID}/${digest}/${COLLECTOR_FAMILY}.json"
+          aws s3api put-object --endpoint-url "https://${EXCHANGE_ACCOUNT}.r2.cloudflarestorage.com" --bucket "$EXCHANGE_BUCKET" --key "$key" --body "$file" >/dev/null 2>&1
+
+  lighthouse-canary:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: sarthakagrawal927/psi-swarm
+          ref: 3ca1899e81efe477941cefa729d7b6b8ad1994a8
+          path: .psi-swarm-ci
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.20.0'
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: .psi-swarm-ci/package.json
+      - name: Build PSI Swarm and measure the loopback fixture
+        run: |
+          set -euo pipefail
+          pnpm --dir .psi-swarm-ci install --frozen-lockfile
+          pnpm --dir .psi-swarm-ci --filter psi-swarm build
+          CHROME_PATH="$(command -v google-chrome)"
+          export CHROME_PATH PSI_SWARM_ROOT="$GITHUB_WORKSPACE/.psi-swarm-ci"
+          "$CHROME_PATH" --version
+          node .psi-swarm-ci/cli/test/fixtures/trace-regression-server.mjs &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
+          curl --noproxy '*' --connect-timeout 2 --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:43189/ >/dev/null
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { measurePerformance } from './local/fleet-owner/scripts/run-staging-collector.mjs';
+          const results = measurePerformance([{ projectId: 'fixture', url: 'http://127.0.0.1:43189/' }], process.env, { stdio: 'inherit' });
+          assert.equal(results.length, 1, 'The GitHub-hosted runner must produce a complete Lighthouse batch');
+          for (const preset of ['desktop', 'mobile']) {
+            assert.equal(results[0][preset].samples, 5);
+            console.log(preset, results[0][preset]);
+          }
+          NODE

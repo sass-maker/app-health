@@ -51,10 +51,10 @@ configured; provisioned Access, routes, bindings and retention remain operator w
 
 | Collector | Cloud state |
 | --- | --- |
-| PSI Swarm | Unavailable: Node/Chrome executor plus durable sample/artifact upload not qualified |
-| Domain Rating | Existing acquisition adapter still needs cloud execution qualification |
+| PSI Swarm | Staging workflow measures both presets on Linux and publishes bounded medians. Real provider targets and historical artifacts still require hosted qualification. |
+| Domain Rating | Staging workflow uses the Ahrefs free batch API. The staging key and live runtime require qualification. |
 | GEO and pooled AI | Existing manual validation/import workflows must be ported; no new live discovery automation is implied |
-| Search Console | Unavailable: Google HTTP acquisition needs credential bindings instead of gcloud ADC |
+| Search Console | Staging workflow uses a federated Google read-only token for target-level analytics and inspection. Property grants and live data require qualification. |
 | Clarity, App Health usage, revenue | Shared HTTP adapters and durable publication tested in workerd; live explicit credential bindings and provider qualification pending |
 | Brand API checks/community/briefs | Unavailable: interrupted work must resume without duplicated or lost observations |
 | Apple research and AI proposals | Request routes ported; shared allowance/cache remain durable; private drafts stay in browser |
@@ -129,6 +129,39 @@ trigger. A matching seed is a no-op after publication. The seed has a 16 MiB
 encoded limit and runs with collectors, provider calls, and application
 writes disabled. The synthetic acceptance test exercises this path in workerd. Provider
 resource limits and a deployment with actual owner data require hosted verification.
+
+## Hosted staging collection
+
+The staging Worker prepares a bounded target manifest after a seed has verified.
+Use the private `COLLECTOR_EXCHANGE` bucket for the manifest and fresh
+observations. Its runner credential is scoped to that bucket. SQLite snapshots
+and the original evidence stay in the separate owner-only evidence bucket.
+
+Set `SITE_HEALTH_STAGING_COLLECTIONS=1` in staging and configure a staging cron.
+Each tick gets at most one dashboard evidence object and one feed per family,
+checks the manifest header, and writes a new manifest only for a new seed.
+The importer verifies the stage, seed, target and measurement before committing.
+Duplicates and older observations leave the current readings in place.
+Clarity uses existing Durable Object alarms, with one provider call per
+configured project every three days. Bind each staging Clarity token in the
+Worker. Browser application writes stay disabled.
+
+The GitHub workflow uses the `fleet-staging` environment. Set the repository
+variable `FLEET_STAGING_COLLECTIONS=enabled` when the stage is ready. Configure
+`FLEET_STAGE_ID` and `FLEET_STAGING_R2_ACCOUNT` as environment variables and
+`FLEET_STAGING_R2_KEY_ID`, `FLEET_STAGING_R2_KEY_SECRET`, and
+`FLEET_STAGING_AHREFS_PUBLIC_API_KEY` as scoped environment secrets.
+The Google lane uses `FLEET_STAGING_GOOGLE_WIF_PROVIDER`,
+`FLEET_STAGING_GOOGLE_SERVICE_ACCOUNT`, and `FLEET_STAGING_GOOGLE_QUOTA_PROJECT`.
+Restrict that identity federation to this repository's default branch and
+staging environment, and grant the account read access to the measured properties.
+
+Domain Rating and Search Console collect daily. PSI Swarm collects weekly on a
+GitHub-hosted Ubuntu runner with five valid samples per preset. Staging records
+the runner image and Chrome and Lighthouse versions alongside the measurements.
+The pull request canary uses the loopback fixture and requires neither owner
+data nor cloud credentials. The stage retains its last accepted readings when
+collection or publication fails.
 
 ## Cutover and recovery sequence
 
