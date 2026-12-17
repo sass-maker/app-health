@@ -6,7 +6,6 @@ import { previewDatabasePaths } from '../../../scripts/owner-preview.mjs';
 import {
   dashboardRegistryIdentity, loadDashboardProjects, loadProjectCollections, resolveDashboardRegistryPath,
 } from '../lib/dashboard-backend/registry.mjs';
-import { buildDashboardProjection } from '../lib/dashboard-projection.mjs';
 import { ownerListenerConfiguration, startOwnerListeners } from '../lib/dashboard-backend/owner-listeners.mjs';
 import { createMetricRunController } from '../lib/dashboard-backend/metric-runs.mjs';
 import {
@@ -68,6 +67,7 @@ const databases = preview ? previewDatabasePaths(process.env) : process.env;
 const registryPath = resolveDashboardRegistryPath();
 const projectsProvider = () => loadDashboardProjects(registryPath);
 const projectCollectionsProvider = () => loadProjectCollections(registryPath);
+const projectionProvider = (options) => buildDashboardProjection({ ...options, registryPath });
 const projects = projectsProvider();
 const store = new DashboardStore({
   databasePath: databases.DASHBOARD_DB || process.env.FOUNDER_CONTROL_DB || defaultDatabasePath(),
@@ -125,7 +125,7 @@ if (command === 'status') {
     store.projects = projectsProvider();
     const sources = refreshStaleEvidence({
       store,
-      projection: buildDashboardProjection(),
+      projection: projectionProvider(),
       metricRunController,
       force,
     });
@@ -163,7 +163,7 @@ if (command === 'status') {
     prefillEvidence,
     projectsProvider,
     projectCollectionsProvider,
-    projectionProvider: (options) => buildDashboardProjection({ ...options, registryPath }),
+    projectionProvider,
     registryIdentity: dashboardRegistryIdentity(registryPath),
     readinessObservationProvider: (currentProjects) => [
       ...usageObservations(currentProjects, readUsageEvidence()),
@@ -227,7 +227,7 @@ if (command === 'status') {
       { id: 'weekly-review', intervalMs: 60 * 60_000, run: () => {
         store.projects = projectsProvider();
         createWeeklyReview({ store, observations: [
-          ...readinessObservations(store.projects, buildDashboardProjection()),
+          ...readinessObservations(store.projects, projectionProvider()),
           ...usageObservations(store.projects, readUsageEvidence()),
           ...providerRevenueObservations(store.projects, readProviderRevenueEvidence()),
           ...apiModelObservations(store.projects, brandEvidenceStore),
