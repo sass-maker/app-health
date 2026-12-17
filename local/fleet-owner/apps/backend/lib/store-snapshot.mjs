@@ -29,6 +29,22 @@ export function exportStoreSnapshot(database, kind, { now = new Date().toISOStri
   const body = { format: 'site-health.full-store.v1', kind, createdAt: now, tables, sequences };
   return { ...body, digest: snapshotDigest(body), counts: Object.fromEntries(tables.map(table => [table.name, table.rows.length])) };
 }
+export function exportNativeDashboardSnapshot(database, options) {
+  const snapshot = exportStoreSnapshot(database, 'dashboard', options);
+  const events = snapshot.tables.find(table => table.name === 'events');
+  if (!events.columns.includes('mission_id')) return snapshot;
+  // Older native dashboards have a nullable column that the current store
+  // never reads or writes. Preserve the source file and reject populated data.
+  const sql = events.sql.replace(/ , mission_id text(?= ,| \))/, '');
+  if (sql === events.sql || events.rows.some(row => row.mission_id !== null)) {
+    throw new Error('Legacy mission data requires an explicit migration');
+  }
+  events.sql = sql;
+  events.columns = events.columns.filter(column => column !== 'mission_id');
+  events.rows = events.rows.map(({ mission_id, ...row }) => row);
+  const { digest, counts, ...body } = snapshot;
+  return { ...body, digest: snapshotDigest(body), counts };
+}
 export function verifyStoreSnapshot(snapshot, database, kind) {
   if (snapshot?.format !== 'site-health.full-store.v1' || snapshot.kind !== kind || !Number.isFinite(Date.parse(snapshot.createdAt))) throw new Error('Unsupported full store snapshot');
   const { digest, counts, ...body } = snapshot;

@@ -1,6 +1,7 @@
 import { createAccessAuthorizer, hostedConfiguration, AccessKeysUnavailable } from '../lib/dashboard-backend/access-authorization.mjs';
 import { readEvidence } from './evidence.mjs';
 import { jsonResponse } from './http.mjs';
+import { seedStaging } from './staging-seed.mjs';
 export { DashboardState, BrandState, AppStoreState } from './objects.mjs';
 
 // Cache only verified configuration and public JWKS state, never a principal
@@ -12,6 +13,9 @@ function authorizer(config) {
   return authorization.verify;
 }
 export default {
+  async scheduled(_event, env) {
+    await seedStaging(env);
+  },
   async fetch(request,env) {
     try {
       const config = hostedConfiguration({ ...env, SITE_HEALTH_HOSTED:'1' });
@@ -34,10 +38,13 @@ export default {
       // R2 has no public route. Even an authenticated owner must use an
       // attributed evidence manifest; paths never become arbitrary object keys.
       if (/^\/(?:r2|evidence|internal|migration)(?:\/|$)/.test(url.pathname)) return jsonResponse(404,{error:'route not found'});
+      const stagingSeed = env.SITE_HEALTH_WRITER_ROLE === 'staging' && env.SITE_HEALTH_STAGING_SEED_DIGEST;
+      const stagedRuntime = stagingSeed ? await env.DASHBOARD.getByName(env.OWNER_STORE_ID).runtime() : null;
+      if (stagingSeed && stagedRuntime?.stagingSeedDigest !== stagingSeed) return jsonResponse(503,{error:'Staging import is pending'});
       if (mountedApi || url.pathname === '/health' || url.pathname.startsWith('/v1/')) {
         if (url.pathname.startsWith('/v1/seo/app-store/')) return env.APP_STORE.getByName(env.OWNER_STORE_ID).route(request);
         const dashboard = env.DASHBOARD.getByName(env.OWNER_STORE_ID);
-        const runtime = await dashboard.runtime();
+        const runtime = stagedRuntime ?? await dashboard.runtime();
         if (url.pathname === '/health') return dashboard.route(request,runtime,[]);
         if (!runtime) return jsonResponse(503,{error:'Runtime evidence manifest unavailable'});
         const catalog = (await readEvidence(env.EVIDENCE,runtime.catalog,'catalog')).payload;

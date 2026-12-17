@@ -94,6 +94,42 @@ TTL, independent-source corruption, retries/cancellation, pinned catalog changes
 staging and schedules, and checkpointed publication through full runtime restart. Existing Node test runners remain authoritative.
 `pnpm run build:cloudflare` rejects unsupported disk/process/SQLite imports.
 
+## Read-only staging seed
+
+Staging has its own App Health Worker, hostname, three Durable Object stores and
+private R2 bucket. Start from `wrangler.staging.example.jsonc`. Bind a staging-only
+Access application and keep direct Worker, preview and R2 access disabled. This
+example leaves trigger and route setup to the staging deployment.
+
+Supply checked SQLite snapshots taken at the same watermark and a reviewed
+evidence JSON file outside Git. The evidence file has six keys: `catalog`,
+`dashboard`, `uiLibrary`, `capabilities`, `spend`, and `clarityPolicy`. Their
+values are the existing typed evidence documents (see the synthetic HTTP acceptance
+test for their shapes). Use the same private catalog revision to build the web assets.
+The seed omits browser IndexedDB and native evidence files. Transfer them through
+their existing exports and validate their coverage separately.
+
+```sh
+node scripts/prepare-staging-seed.mjs \
+  --stage staging-fleet-rehearsal --revision "$SOURCE_COMMIT" --watermark "$WATERMARK" \
+  --dashboard "$DASHBOARD_SNAPSHOT" --brand "$BRAND_SNAPSHOT" --app-store "$APP_STORE_SNAPSHOT" \
+  --evidence "$EVIDENCE_JSON" --output "$PRIVATE_SEED_FILE"
+```
+
+Upload the resulting private file to `staging-seeds/<digest>.json` in the staging
+bucket. Set `SITE_HEALTH_STAGING_SEED_DIGEST` to the printed digest and
+`OWNER_STORE_ID` to the printed staging identity. Run the staging scheduled handler
+with a temporary staging-only trigger. The authenticated stage stays unavailable
+until the three stores replay with matching digests and the six evidence documents
+pass read-back checks. An interrupted import retries against the same bundle.
+Use a fresh staging identity for a different bundle.
+
+Verify authenticated reads and unauthenticated denials, then remove the temporary
+trigger. A matching seed is a no-op after publication. The seed has a 16 MiB
+encoded limit and runs with collectors, provider calls, and application
+writes disabled. The synthetic acceptance test exercises this path in workerd. Provider
+resource limits and a deployment with actual owner data require hosted verification.
+
 ## Cutover and recovery sequence
 
 1. Finish every coverage gap above, required independent review and runtime tests.

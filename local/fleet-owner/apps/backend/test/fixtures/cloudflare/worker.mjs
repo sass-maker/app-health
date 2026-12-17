@@ -44,7 +44,16 @@ export class JobState extends DurableObject {
 }
 export default {
   async fetch(request,env) {
-    if (new URL(request.url).pathname !== '/__test') return worker.fetch(request,env);
+    const path = new URL(request.url).pathname;
+    if (path === '/__test-scheduled') {
+      try {
+        await worker.scheduled(null,env);
+        return new Response(null,{status:204});
+      } catch {
+        return new Response(null,{status:503});
+      }
+    }
+    if (path !== '/__test') return worker.fetch(request,env);
     const { binding='DASHBOARD', name='fixture', method, args=[] }=await request.json();
     try { return Response.json({result:await env[binding].getByName(name)[method](...args)}); }
     catch(error) {return Response.json({error:error.message},{status:409});}

@@ -45,6 +45,20 @@ export class DashboardState extends StoreState {
   now() { return new Date().toISOString(); }
   activeWriter() { return this.env.SITE_HEALTH_WRITER_ROLE==='active'; }
   runtime() { return this.store.getMetadata('cloud:runtime')?.value ?? null; }
+  publishStagingRuntime(manifest) {
+    if (this.env.SITE_HEALTH_WRITER_ROLE !== 'staging'
+      || !/^[a-f0-9]{64}$/.test(manifest?.stagingSeedDigest ?? '')
+      || manifest.stagingSeedDigest !== this.env.SITE_HEALTH_STAGING_SEED_DIGEST) {
+      fail('Staging seed publication is unavailable', 403);
+    }
+    return this.transaction(() => {
+      const current = this.runtime();
+      if (current?.stagingSeedDigest === manifest.stagingSeedDigest) return current.revision;
+      if (current) fail('Runtime revision conflict', 409);
+      this.store.setMetadata('cloud:runtime', { ...manifest, revision: 1 });
+      return 1;
+    });
+  }
   recordJobReceipts(run) {
     const current=readRefreshReceipt(this.store,run.family,run);
     if(!current||(current.runId===run.runId&&current.state==='running'))recordRefreshReceipt(this.store,run);
@@ -112,7 +126,7 @@ export class DashboardState extends StoreState {
       }
       await this.scheduleJobs();return jsonResponse(202,{schemaVersion:'site-health.prefill.v1',startedAt:this.now(),sources,campaigns:'unavailable',capabilities:'cloud-http'});
     }
-    const projections = this.store.rebuildProjections({projects});
+    const projections = this.store.rebuildProjections({projects,persistCheckpoint:this.activeWriter()});
     const readiness = url.pathname.match(/^\/v1\/readiness\/([^/]+)$/);
     if (method === 'PUT' && readiness) return jsonResponse(200, saveReadiness(this.store, decodeURIComponent(readiness[1]), await readJson(request, 28*1024), this.now(), projects));
     if (method === 'POST' && url.pathname === '/v1/projections/rebuild') return jsonResponse(200, projections);

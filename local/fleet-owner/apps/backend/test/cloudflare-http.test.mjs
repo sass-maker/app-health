@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
@@ -10,12 +13,17 @@ import { clarityPolicy } from './fixtures/cloudflare/policy.mjs';
 import { writeEvidence } from '../cloudflare/evidence.mjs';
 import { emptyReadinessState } from '../lib/dashboard-backend/readiness-model.mjs';
 import { outcomeProjection } from '../lib/dashboard-backend/outcome-projection.mjs';
+import { DashboardStore } from '../lib/dashboard-backend/store.mjs';
+import { BrandEvidenceStore } from '../lib/brand-evidence/store.mjs';
+import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
+import { AppStoreStore } from '../lib/app-store/store.mjs';
 const origin='https://dashboard.fixture.example',issuer='https://fixture.cloudflareaccess.com',owner='owner@fixture.example';
 const project={id:'fixture',name:'Fixture',lifecycle:{status:'active'},status:'active',audience:'internal',purposeCategories:['personal-use'],domains:[],family:'fixture'};
+const packageRoot=fileURLToPath(new URL('../../../',import.meta.url));
 
 test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and exact Origin fail closed',async()=>{
  const root=await mkdtemp(join(tmpdir(),'site-health-http-test-')),bundle=join(root,'worker.mjs');
- await build({entryPoints:['apps/backend/test/fixtures/cloudflare/worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
+ await build({absWorkingDir:packageRoot,entryPoints:['apps/backend/test/fixtures/cloudflare/worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
  const keys=await generateKeyPair('RS256'),jwk=await exportJWK(keys.publicKey);jwk.kid='fixture';jwk.alg='RS256';
  let keysUnavailable=false,assetReads=0,appleCalls=0,aiCalls=0;
  const options={modules:true,modulesRoot:root,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],
@@ -97,4 +105,80 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  try {const response=await outage.dispatchFetch(origin+'/',{headers:{'cf-access-jwt-assertion':auth}});assert.equal(response.status,503);assert.deepEqual(await response.json(),{error:'Owner authentication temporarily unavailable'});}finally{await outage.dispose();}
  const unconfigured=new Miniflare({...options,bindings:{...options.bindings,ACCESS_AUD:''}});
  try {assert.equal((await unconfigured.dispatchFetch(origin+'/')).status,503);}finally{await unconfigured.dispose();}
+
+ // Exercise the same file-to-private-R2 import used by staging, with synthetic SQLite inputs.
+ keysUnavailable=false;
+ const dashboardPath=join(root,'dashboard.sqlite'),brandPath=join(root,'brand.sqlite'),appStorePath=join(root,'app-store.sqlite');
+ const dashboard=new DashboardStore({databasePath:dashboardPath});
+ const brand=new BrandEvidenceStore({databasePath:brandPath});
+ const appStore=new AppStoreStore({databasePath:appStorePath});
+ try {
+   dashboard.setMetadata('fixture:imported',{preserved:true});
+   dashboard.database.exec('ALTER TABLE events ADD COLUMN mission_id TEXT');
+   dashboard.append({type:'visibility.run-recorded',actor:{type:'owner',id:'fixture'},idempotencyKey:'staging-fixture',
+     projectId:'fixture',payload:{runId:'fixture-run',promptSetId:'synthetic',coverage:{},cost:{},metrics:{},citations:[],attempts:[]},evidence:[]});
+   new GrowthCycleStore(brand);
+   brand.saveProfile('fixture',{brandName:'Staged name'});
+ } finally {
+   dashboard.close();brand.close();appStore.close();
+ }
+ const observedAt='2026-10-31T00:00:00.000Z';
+ const document=(family,payload)=>({schema:'site-health.cloud-evidence.v1',family,source:'synthetic',provenance:'source-observation',observedAt,payload});
+ const evidencePath=join(root,'evidence.json'), seedPath=join(root,'seed.json');
+ const evidence={
+   catalog:document('catalog',{projects:[project],collections:[]}),
+   dashboard:document('dashboard',{generatedAt:observedAt,outcomes:{performance:[{projectId:'fixture',name:'Fixture'}]}}),
+   uiLibrary:document('ui-library',{siteHealth:null,projects:[],coverage:null}),
+   capabilities:document('capabilities',{sources:{}}),
+   spend:document('spend',{state:'not-measured'}),
+   clarityPolicy:document('policy',clarityPolicy([project])),
+ };
+ await writeFile(evidencePath,JSON.stringify(evidence));
+ const command=['scripts/prepare-staging-seed.mjs','--stage','staging-fixture','--dashboard',dashboardPath,
+   '--brand',brandPath,'--app-store',appStorePath,'--evidence',evidencePath,'--revision','1'.repeat(40),
+   '--watermark','synthetic','--output',seedPath];
+ const {digest}=JSON.parse(execFileSync(process.execPath,command,{cwd:packageRoot,encoding:'utf8'}));
+ assert.equal((await stat(seedPath)).mode & 0o777,0o600);
+ assert.throws(()=>execFileSync(process.execPath,command,{cwd:packageRoot,encoding:'utf8',stdio:'pipe'}),/EEXIST/);
+ const legacy=new DatabaseSync(dashboardPath);
+ try {legacy.exec("UPDATE events SET mission_id = 'synthetic-history'");}finally{legacy.close();}
+ assert.throws(()=>execFileSync(process.execPath,[...command.slice(0,-1),join(root,'unsafe-seed.json')],
+   {cwd:packageRoot,encoding:'utf8',stdio:'pipe'}),/Legacy mission data requires an explicit migration/);
+ const stageOptions={...options,bindings:{...options.bindings,SITE_HEALTH_WRITER_ROLE:'staging',OWNER_STORE_ID:'staging-fixture',
+   SITE_HEALTH_STAGING_SEED_DIGEST:digest},durableObjectsPersist:join(root,'staged-objects'),r2Persist:join(root,'staged-evidence')};
+ let stage=new Miniflare(stageOptions);
+ const stageRequest=(path,headers={})=>stage.dispatchFetch(origin+path,{headers:{'cf-access-jwt-assertion':auth,...headers}});
+ const schedule=()=>stage.dispatchFetch('http://localhost/__test-scheduled');
+ const seed=JSON.parse(await readFile(seedPath,'utf8'));
+ const [stagedEvent]=seed.migration.stores.dashboard.tables.find(table=>table.name==='events').rows;
+ assert.equal(stagedEvent.idempotency_key,'staging-fixture');
+ assert.equal(Object.hasOwn(stagedEvent,'mission_id'),false);
+ const seedKey=`staging-seeds/${digest}.json`;
+ try {
+   assert.equal((await stageRequest('/')).status,503);
+   assert.equal((await schedule()).status,503);
+   const stagingBucket=await stage.getR2Bucket('EVIDENCE');
+   await stagingBucket.put(seedKey,JSON.stringify({...seed,stageId:'staging-other'}));
+   assert.equal((await schedule()).status,503);
+   assert.equal((await stageRequest('/v1/projects')).status,503);
+   await stagingBucket.put(seedKey,JSON.stringify(seed));
+   assert.equal((await schedule()).status,204);
+   assert.equal((await stage.dispatchFetch(origin+'/')).status,401);
+   assert.equal((await stageRequest('/')).status,200);
+   assert.equal((await stageRequest('/internal/staging')).status,404);
+   const response=await stageRequest('/v1/projects/fixture/brand-evidence');
+   assert.equal(response.status,200);
+   assert.equal((await response.json()).profile.brandName,'Staged name');
+   assert.equal((await stageRequest('/v1/outcomes/performance')).status,200);
+   const write=await stage.dispatchFetch(origin+'/v1/readiness/fixture',{method:'PUT',
+     headers:{'cf-access-jwt-assertion':auth,origin,'content-type':'application/json'},body:'{}'});
+   assert.equal(write.status,503);
+   await stagingBucket.delete(seedKey);
+   await stage.dispose();
+   stage=new Miniflare(stageOptions);
+   assert.equal((await schedule()).status,204);
+   assert.equal((await stageRequest('/v1/readiness')).status,200);
+ } finally {
+   await stage.dispose();
+ }
 });
