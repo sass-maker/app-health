@@ -18,6 +18,6 @@ test('the migrated launcher leaves an active Site Health backend alone', async (
     response.end(JSON.stringify({ service: 'site-health-backend', brandEvidence: 'native-v2' }));
   });
   const webUrl = await fakeService(t, (_request, response) => response.end('Existing owner'));
-  await assert.rejects(startOwner({ backendUrl, webUrl, env: {} }), /ports are busy/);
+  assert.equal(await startOwner({ backendUrl, webUrl, env: {} }), 1);
   assert.deepEqual(requests, [['GET', '/health']]);
 });

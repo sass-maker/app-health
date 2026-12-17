@@ -61,14 +61,6 @@ export async function startOwner({
     { name: 'backend', url: `${backendUrl}/health`, command: process.execPath, args: ['apps/backend/scripts/server.mjs', 'serve', new URL(backendUrl).port] },
     { name: 'dashboard', url: `${webUrl}/ai-awareness`, command: process.execPath, args: ['apps/web/scripts/owner-server.mjs', new URL(webUrl).port || '4321'] },
   ];
-  const availability = await Promise.all([portAvailable(backendUrl), portAvailable(webUrl)]);
-  if (availability.some((available) => !available)) {
-    if (await healthy(services[0].url, true) && await healthy(services[1].url, false)) {
-      console.log(`App Health Fleet workspace ready at ${webUrl}/readiness`);
-      return 0;
-    }
-    throw new Error('The Fleet workspace ports are busy. Keep the existing service running until cutover.');
-  }
   const children = [];
   let closing = false;
   let finish;
@@ -99,7 +91,21 @@ export async function startOwner({
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
   try {
-    for (const service of services) {
+    const availability = await Promise.all([portAvailable(backendUrl), portAvailable(webUrl)]);
+    if (closing) return await finished;
+    if (availability.some((available) => !available)) {
+      const existing = await healthy(services[0].url, true) && await healthy(services[1].url, false);
+      if (closing) return await finished;
+      if (!existing) {
+        throw new Error('The Fleet workspace ports are busy. Keep the existing service running until cutover.');
+      }
+      if (env.SITE_HEALTH_OWNER_HOST !== '1') {
+        console.log(`App Health Fleet workspace ready at ${webUrl}/readiness`);
+        return 0;
+      }
+    }
+    const servicesToStart = availability.every(Boolean) ? services : [];
+    for (const service of servicesToStart) {
       if (closing) break;
       const child = spawn(service.command, service.args, {
         cwd: repositoryRoot,
@@ -123,7 +129,6 @@ export async function startOwner({
       if (closing) break;
     }
     if (closing) return await finished;
-    if (children.length === 0 && env.SITE_HEALTH_OWNER_HOST !== '1') return 0;
     const deadline = Date.now() + startupTimeout;
     while (!closing) {
       const ready = await Promise.all(services.map((service) => healthy(service.url, service.name === 'backend')));

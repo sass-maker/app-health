@@ -58,7 +58,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --dir apps/web install --frozen-lockfile
       - run: node scripts/prepare-ci-catalog.mjs
-      - run: node --test scripts/readiness-summary.test.mjs scripts/test/migration-launch.test.mjs
+      - run: node --test scripts/readiness-summary.test.mjs
+      - run: pnpm run test:owner
       - run: pnpm run build
       - run: pnpm run test:backend:ci
       - run: pnpm run test:readiness

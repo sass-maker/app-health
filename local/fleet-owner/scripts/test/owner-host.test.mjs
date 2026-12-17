@@ -50,7 +50,7 @@ if (backend && process.env.MODE === 'clean-exit') setTimeout(() => process.exit(
 else if (!(backend && process.env.MODE === 'unready')) {
   createServer((req, res) => {
     res.setHeader('content-type', backend ? 'application/json' : 'text/html');
-    res.end(backend ? JSON.stringify({ service: 'site-health-backend', brandEvidence: 'native-v2' }) : 'Site Health data-brand-evidence-collect');
+    res.end(backend ? JSON.stringify({ service: 'site-health-backend', brandEvidence: 'native-v2', ownerRuntime: 'app-health-fleet-owner' }) : 'App Health · Fleet data-brand-evidence-collect');
   }).listen(backend ? process.env.BACKEND_PORT : process.env.WEB_PORT, '127.0.0.1');
 }
 const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -121,7 +121,7 @@ test('stop during an initial readiness probe does not start a service afterward'
 
 test('host startup waits for backend and web, then termination removes owned process trees', { timeout: 12_000 }, async (t) => {
   const f = await fixture(t);
-  await until(() => f.output().includes('owner ready.'), f.output);
+  await until(() => f.output().includes('Fleet workspace ready at'), f.output);
   assert.equal(f.pids().length, 4);
   f.child.kill('SIGTERM');
   assert.equal((await f.exited)[0], 0);
@@ -139,13 +139,13 @@ test('dashboard-only startup never reports readiness and timeout tears down both
   const f = await fixture(t, 'unready');
   assert.equal((await f.exited)[0], 1);
   assert.match(f.output(), /backend and dashboard did not become ready/);
-  assert.doesNotMatch(f.output(), /owner ready\./);
+  assert.doesNotMatch(f.output(), /Fleet workspace ready at/);
   await until(() => f.pids().every((pid) => !alive(pid)), 'startup failure left descendants');
 });
 
 test('native host parents Node and forwards stop through both owned service trees', { timeout: 12_000, skip: !process.env.SITE_HEALTH_HOST_TEST_BINARY }, async (t) => {
   const f = await fixture(t, '', true);
-  await until(() => f.output().includes('owner ready.'), f.output);
+  await until(() => f.output().includes('Fleet workspace ready at'), f.output);
   f.child.kill('SIGTERM');
   assert.equal((await f.exited)[0], 0);
   await until(() => f.pids().every((pid) => !alive(pid)), 'native host stop left descendants');
@@ -183,7 +183,7 @@ test('actual Astro owner server remains foreground and stop releases its listeni
     try {
       const response = await fetch(`http://127.0.0.1:${port}/ai-awareness`, { signal: AbortSignal.timeout(1_000) });
       const html = await response.text();
-      if (response.ok && html.includes('Site Health') && html.includes('data-brand-evidence-collect')) { ready = true; break; }
+      if (response.ok && html.includes('App Health · Fleet') && html.includes('data-brand-evidence-collect')) { ready = true; break; }
     } catch {}
     await wait(200);
   }
@@ -199,8 +199,8 @@ test('host reuses both external services without exiting or killing them on stop
   const ports = [];
   for (const backend of [true, false]) {
     const server = createServer((req, res) => res.end(backend
-      ? JSON.stringify({ service: 'site-health-backend', brandEvidence: 'native-v2' })
-      : 'Site Health data-brand-evidence-collect'));
+      ? JSON.stringify({ service: 'site-health-backend', brandEvidence: 'native-v2', ownerRuntime: 'app-health-fleet-owner' })
+      : 'App Health · Fleet data-brand-evidence-collect'));
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     servers.push(server);
@@ -213,7 +213,7 @@ test('host reuses both external services without exiting or killing them on stop
   child.stdout.on('data', (chunk) => { output += chunk; });
   const exited = once(child, 'exit');
   t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
-  await until(() => output.includes('owner ready.'), output);
+  await until(() => output.includes('Fleet workspace ready at'), output);
   await wait(300);
   assert.equal(child.exitCode, null);
   child.kill('SIGTERM');
@@ -232,7 +232,7 @@ async function monitoredOwner(t) {
         probes++;
         if (!pattern.shift()) { res.statusCode = 503; res.end('Compiling'); return; }
       }
-      res.end(backend ? JSON.stringify({ service: 'site-health-backend', brandEvidence: 'native-v2' }) : 'Site Health data-brand-evidence-collect');
+      res.end(backend ? JSON.stringify({ service: 'site-health-backend', brandEvidence: 'native-v2', ownerRuntime: 'app-health-fleet-owner' }) : 'App Health · Fleet data-brand-evidence-collect');
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -247,7 +247,7 @@ async function monitoredOwner(t) {
   child.stderr.on('data', (chunk) => { output += chunk; });
   const exited = once(child, 'exit');
   t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
-  await until(() => output.includes('owner ready.'), () => output);
+  await until(() => output.includes('Fleet workspace ready at'), () => output);
   return { child, exited, servers, probes: () => probes, setPattern: (value) => { pattern = value; }, output: () => output };
 }
 
