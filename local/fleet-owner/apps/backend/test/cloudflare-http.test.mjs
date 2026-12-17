@@ -17,7 +17,8 @@ import { DashboardStore } from '../lib/dashboard-backend/store.mjs';
 import { BrandEvidenceStore } from '../lib/brand-evidence/store.mjs';
 import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
 import { AppStoreStore } from '../lib/app-store/store.mjs';
-import { overlayStagingObservations } from '../cloudflare/staging-collector-feed.mjs';
+import { collectorFeedLimit, overlayStagingObservations, qualifiedCollectorFeed } from '../cloudflare/staging-collector-feed.mjs';
+import { boundedStagingBatch } from '../../../scripts/run-staging-collector.mjs';
 const origin='https://dashboard.fixture.example',issuer='https://fixture.cloudflareaccess.com',owner='owner@fixture.example';
 const project={id:'fixture',name:'Fixture',lifecycle:{status:'active'},status:'active',audience:'internal',purposeCategories:['personal-use'],domains:[],family:'fixture'};
 const packageRoot=fileURLToPath(new URL('../../../',import.meta.url));
@@ -34,14 +35,37 @@ test('staging overlay preserves newer seeded history and compares performance pr
  const payload={generatedAt:seeded,outcomes:{
    domains:[{domain:'fixture.example',provider:'Ahrefs',status:'fresh',observedAt:seeded,signal:{series:[{observedAt:seeded,value:55}]}},
      {domain:'retained.example',status:'fresh',observedAt:expired,signal:{value:38,observedAt:expired}}],
-   performance:[{projectId:'desktopOlder',observedAt:seeded,psi:{value:33},mobile:{observedAt:now,psi:{value:95}}},
-     {projectId:'mobileOlder',observedAt:now,psi:{value:96},mobile:{observedAt:seeded,psi:{value:37}}}],
+   performance:[{projectId:'desktopOlder',observedAt:seeded,psi:{value:33},pendingBatch:{observedAt:now},mobile:{observedAt:now,psi:{value:95}}},
+     {projectId:'mobileOlder',observedAt:now,psi:{value:96},mobile:{observedAt:seeded,psi:{value:37},pendingBatch:{observedAt:now}}}],
  }};
  const result=overlayStagingObservations({getMetadata:key=>({value:readings[key.split(':').at(-1)]})},payload,now);
  assert.equal(result.generatedAt,measured);
  assert.deepEqual(result.outcomes.domains[0].signal.series.map(point=>point.value),[55,64]);
  assert.equal(result.outcomes.domains[1].status,'stale');
  assert.deepEqual(result.outcomes.performance.map(row=>[row.psi.value,row.mobile.psi.value]),[[81,95],[96,82]]);
+ assert.equal(result.outcomes.performance[0].status,'retained');
+ assert.equal(result.outcomes.performance[1].mobile.status,'retained');
+});
+
+test('staging publication keeps complete Search Console rows under its byte limit',()=>{
+ const rows=Array.from({length:100},(_,idx)=>({projectId:`fixture-${idx}`,indexInspection:{state:'indexed'},searchTerms:[{query:'a'.repeat(6500)}]}));
+ const batch=boundedStagingBatch({family:'search'},rows);
+ assert.ok(batch.count>0 && batch.count<rows.length);
+ assert.ok(Buffer.byteLength(batch.encoded)<=collectorFeedLimit);
+ assert.deepEqual(JSON.parse(batch.encoded).rows,rows.slice(0,batch.count));
+});
+
+test('staging Search Console terms retain only landing links in the qualified target scope',()=>{
+ const observedAt='2026-12-17T00:00:00.000Z';
+ const target={projectId:'fixture',surfaceUrl:'https://fixture.example/docs/',explicit:true};
+ const stageId='staging-fixture',seedDigest='1'.repeat(64);
+ const term=landingPage=>({query:'documentation',landingPage,impressions:10,clicks:0,ctr:0,position:5});
+ const result=qualifiedCollectorFeed({format:'app-health.staging-observations.v1',stageId,seedDigest,finishedAt:observedAt,family:'search',
+   rows:[{...target,property:'sc-domain:fixture.example',observedAt,impressions:10,clicks:0,ctr:0,position:5,
+     period:{start:'2026-11-01T00:00:00.000Z',end:'2026-11-28T23:59:59.000Z'},
+     searchTerms:[term('https://fixture.example/docs/guide'),term('https://fixture.example/sibling/'),term('https://other.example/docs/guide')]}]},
+ {stageId,seedDigest,targets:{search:[target]}},observedAt);
+ assert.deepEqual(Object.values(result.records)[0].searchTerms.map(row=>row.landingPage),['https://fixture.example/docs/guide',null,null]);
 });
 
 test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and exact Origin fail closed',async()=>{

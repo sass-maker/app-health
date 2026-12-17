@@ -603,6 +603,7 @@ async function renderProjects() {
     uiCoverage: Object.fromEntries((library.projects ?? []).map((project: JsonRecord) => [project.id, project.coverage])),
     observedAt: latestTime(domains.generatedAt, performance.generatedAt, search.generatedAt, awareness.generatedAt),
     period: search.source?.period,
+    mixedSearchPeriods: search.source?.mixedPeriods === true,
     onRefresh: async (status) => {
       await runRefreshPlans([{ family: 'drank', scope: 'portfolio' }, { family: 'psi', scope: 'portfolio' }, { family: 'search', scope: 'portfolio' }], status);
       await renderProjects();
@@ -776,9 +777,11 @@ async function renderSearch() {
     api("/v1/outcomes/search"),
     optionalOutcome("/v1/outcomes/seo-audit"),
   ]);
-  const period = payload.rows.find((row: JsonRecord) => row.period)?.period;
+  const period = payload.source?.period ?? payload.rows.find((row: JsonRecord) => row.period)?.period;
   const periodTarget = document.querySelector<HTMLElement>("[data-search-period]");
-  if (periodTarget) periodTarget.textContent = `Google data: ${reportingPeriod(period)}`;
+  if (periodTarget) periodTarget.textContent = payload.source?.mixedPeriods
+    ? "Google reporting windows vary by project"
+    : `Google data: ${reportingPeriod(period)}`;
   const scopeNote = document.querySelector<HTMLElement>("[data-search-scope-note]");
   const rows = payload.rows;
   const indexingRows = (payload.indexCoverage ?? []).map((row: JsonRecord) => ({ ...row, status: row.indexCoverage?.state ?? "not-collected", observedAt: row.indexCoverage?.googleReport?.observedAt ?? row.indexCoverage?.observedAt, domain: row.indexCoverage?.surfaceUrl ?? row.domain }));

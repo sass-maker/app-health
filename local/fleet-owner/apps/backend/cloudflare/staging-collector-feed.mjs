@@ -6,6 +6,7 @@ import { searchConsoleProviderUrl, selectSearchConsoleProperty } from '../lib/se
 
 export const collectorFamilies = ['domains', 'search', 'performance'];
 export const collectorFeedLimit = 512 * 1024;
+export const collectorManifestLimit = 256 * 1024;
 const stagePattern = /^staging-[a-z0-9-]{1,100}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const numeric = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
@@ -43,7 +44,12 @@ function searchDetails(record, period) {
       || !Number.isSafeInteger(term.impressions) || !Number.isSafeInteger(term.clicks)
       || !numeric(term.clicks, 0, term.impressions) || !numeric(term.ctr, 0, 100)
       || !numeric(term.position, 1, 1_000_000)) throw new Error('Invalid Search Console term');
-    return { query: term.query, landingPage: publicUrl(term.landingPage), impressions: term.impressions, clicks: term.clicks,
+    const landingPage = publicUrl(term.landingPage);
+    const target = new URL(record.surfaceUrl);
+    const landing = landingPage ? new URL(landingPage) : null;
+    const prefix = target.pathname.replace(/\/+$/, '');
+    const attributed = landing?.origin === target.origin && (landing.pathname === prefix || landing.pathname.startsWith(`${prefix}/`));
+    return { query: term.query, landingPage: attributed ? landingPage : null, impressions: term.impressions, clicks: term.clicks,
       ctr: term.ctr, position: term.position };
   });
   if (terms.length > 25) throw new Error('Too many Search Console terms');
@@ -113,6 +119,9 @@ export function validateCollectorManifest(manifest) {
       return !/^[a-z0-9][a-z0-9-]{0,99}$/.test(row?.projectId ?? '') || !url || publicUrl(url) !== url
         || (family === 'search' && typeof row.explicit !== 'boolean');
     }) || new Set(rows.map(row => targetKey(family, row))).size !== rows.length) throw new Error('Invalid staging collector targets');
+  }
+  if (new TextEncoder().encode(JSON.stringify(manifest)).length > collectorManifestLimit) {
+    throw new Error('Staging collector manifest exceeds the download limit');
   }
   return manifest;
 }
@@ -242,15 +251,18 @@ export function overlayStagingObservations(store, payload, now) {
           searchTerms: latest.searchTerms, searchTermSample: latest.searchTermSample,
         };
       }
-      const lab = (preset, label) => ({
-        observedAt, samples: preset.samples, lighthouseVersion: preset.lighthouseVersion, pendingBatch: null,
-        provenanceDetail: `GitHub Actions · ${latest.runnerImage} · Chrome ${latest.chromeVersion}`,
-        measurementSource: 'github-actions', chromeVersion: latest.chromeVersion, runnerImage: latest.runnerImage,
-        status: preset.score >= PERFORMANCE_TARGET.psiScore && preset.lcp <= PERFORMANCE_TARGET.lcpMilliseconds
-          ? 'fast-enough' : 'needs-work',
-        psi: signal(`${label}PSI performance`, preset.score), lcp: signal(`${label}PSI LCP`, preset.lcp),
-      });
-      return { ...row, ...(newer ? lab(latest.desktop, '') : {}), mobile: newerMobile ? lab(latest.mobile, 'Mobile ') : row.mobile };
+      const lab = (preset, label, prior) => {
+        const pendingBatch = readingTime(prior?.pendingBatch?.observedAt) > time ? prior.pendingBatch : null;
+        const passes = preset.score >= PERFORMANCE_TARGET.psiScore && preset.lcp <= PERFORMANCE_TARGET.lcpMilliseconds;
+        return {
+          observedAt, samples: preset.samples, lighthouseVersion: preset.lighthouseVersion, pendingBatch,
+          provenanceDetail: `GitHub Actions · ${latest.runnerImage} · Chrome ${latest.chromeVersion}`,
+          measurementSource: 'github-actions', chromeVersion: latest.chromeVersion, runnerImage: latest.runnerImage,
+          status: pendingBatch ? 'retained' : passes ? 'fast-enough' : 'needs-work',
+          psi: signal(`${label}PSI performance`, preset.score), lcp: signal(`${label}PSI LCP`, preset.lcp),
+        };
+      };
+      return { ...row, ...(newer ? lab(latest.desktop, '', row) : {}), mobile: newerMobile ? lab(latest.mobile, 'Mobile ', row.mobile) : row.mobile };
     });
   }
   return { ...payload, generatedAt, outcomes };

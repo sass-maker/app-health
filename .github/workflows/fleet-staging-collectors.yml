@@ -57,7 +57,7 @@ jobs:
           endpoint="https://${EXCHANGE_ACCOUNT}.r2.cloudflarestorage.com"
           key="collectors/${FLEET_STAGE_ID}/targets.json"
           size=$(aws s3api head-object --endpoint-url "$endpoint" --bucket "$TARGETS_BUCKET" --key "$key" --query ContentLength --output text 2>/dev/null)
-          [[ "$size" =~ ^[0-9]+$ && "$size" -le 131072 ]]
+          [[ "$size" =~ ^[0-9]+$ && "$size" -le 262144 ]]
           umask 077
           aws s3api get-object --endpoint-url "$endpoint" --bucket "$TARGETS_BUCKET" --key "$key" "$RUNNER_TEMP/fleet-staging-targets.json" >/dev/null 2>&1
       - uses: actions/checkout@v4

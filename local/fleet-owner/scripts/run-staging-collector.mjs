@@ -66,6 +66,19 @@ function median(values) {
   return sorted[Math.floor(sorted.length / 2)];
 }
 
+export function boundedStagingBatch(feed, records) {
+  const overhead = Buffer.byteLength(JSON.stringify({ ...feed, rows: [] }));
+  const accepted = [];
+  let bytes = overhead;
+  for (const row of records) {
+    const rowBytes = Buffer.byteLength(JSON.stringify(row)) + (accepted.length ? 1 : 0);
+    if (bytes + rowBytes > collectorFeedLimit) continue;
+    accepted.push(row);
+    bytes += rowBytes;
+  }
+  return { count: accepted.length, encoded: JSON.stringify({ ...feed, rows: accepted }) };
+}
+
 export function summarizePerformanceRuns(runs) {
   const result = {};
   for (const [property, preset] of [['desktop', 'desktop'], ['mobile', 'mobile-mid']]) {
@@ -135,18 +148,8 @@ async function main([family, input, output], env) {
     feed.finishedAt = new Date().toISOString();
     qualified = qualifiedCollectorFeed({ ...feed, rows: [] }, manifest, feed.finishedAt);
   }
-  let records = Object.values(qualified.records);
-  let encoded = JSON.stringify({ ...feed, rows: records });
-  if (Buffer.byteLength(encoded) > collectorFeedLimit && family === 'search') {
-    records = records.map(({ dailySeries, searchTerms, searchTermSample, previousPeriod, indexInspection, ...row }) => row);
-    encoded = JSON.stringify({ ...feed, rows: records });
-  }
-  if (Buffer.byteLength(encoded) > collectorFeedLimit) {
-    records = [];
-    encoded = JSON.stringify({ ...feed, rows: records });
-  }
+  const { count: resultCount, encoded } = boundedStagingBatch(feed, Object.values(qualified.records));
   await writeFile(output, encoded, { flag: 'wx', mode: 0o600 });
-  const resultCount = records.length;
   console.log(`Collected ${resultCount} of ${targets.length} staging targets`);
   if (resultCount < targets.length) process.exitCode = 1;
 }
