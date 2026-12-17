@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { bundleId, launchAgent } from '../owner-service.mjs';
+import { previewDatabasePaths } from '../owner-preview.mjs';
 
 const entry = resolve(import.meta.dirname, '../start-owner.mjs');
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const backendPayload = (path) => path === '/v1/readiness'
+  ? { schemaVersion: 'readiness.two-category.v1', projects: [] }
+  : { service: 'site-health-backend', ownerRuntime: 'app-health-fleet-owner', projection: 'available' };
 async function until(predicate, message) {
   const deadline = Date.now() + 8_000;
   while (Date.now() < deadline) { if (predicate()) return; await wait(25); }
@@ -49,8 +53,12 @@ appendFileSync(process.env.PIDS, process.pid + '\\n');
 if (backend && process.env.MODE === 'clean-exit') setTimeout(() => process.exit(0), 300);
 else if (!(backend && process.env.MODE === 'unready')) {
   createServer((req, res) => {
+    if (backend && req.url === '/v1/readiness' && process.env.MODE === 'broken-readiness') {
+      res.writeHead(503).end();
+      return;
+    }
     res.setHeader('content-type', backend ? 'application/json' : 'text/html');
-    res.end(backend ? JSON.stringify({ service: 'site-health-backend', brandEvidence: 'native-v2', ownerRuntime: 'app-health-fleet-owner' }) : 'App Health · Fleet data-brand-evidence-collect');
+    res.end(backend ? JSON.stringify((${backendPayload.toString()})(req.url)) : 'App Health · Fleet data-brand-evidence-collect');
   }).listen(backend ? process.env.BACKEND_PORT : process.env.WEB_PORT, '127.0.0.1');
 }
 const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -66,7 +74,7 @@ setInterval(() => {}, 1000);
   const pids = () => readFileSync(pidsPath, 'utf8').trim().split('\n').filter(Boolean).map(Number);
   const env = { ...process.env, SITE_HEALTH_OWNER_HOST: '1', PATH: `${join(root, 'bin')}:${process.env.PATH}`, PIDS: pidsPath, MODE: mode, BACKEND_PORT: String(ports[0]), WEB_PORT: String(ports[1]) };
   const urls = ports.map((port) => `http://127.0.0.1:${port}`);
-  const config = { repositoryRoot: root, backendUrl: urls[0], webUrl: urls[1], startupTimeout: mode === 'unready' ? 500 : 3_000 };
+  const config = { repositoryRoot: root, backendUrl: urls[0], webUrl: urls[1], startupTimeout: ['unready', 'broken-readiness'].includes(mode) ? 500 : 3_000 };
   const runner = join(root, 'runner.mjs');
   writeFileSync(runner, `import { startOwner } from ${JSON.stringify(new URL(`file://${entry}`).href)}; process.exitCode = await startOwner(${JSON.stringify(config)});`);
   let command = process.execPath;
@@ -143,6 +151,26 @@ test('dashboard-only startup never reports readiness and timeout tears down both
   await until(() => f.pids().every((pid) => !alive(pid)), 'startup failure left descendants');
 });
 
+test('healthy service identity is insufficient when the readiness read fails', { timeout: 12_000 }, async (t) => {
+  const f = await fixture(t, 'broken-readiness');
+  assert.equal((await f.exited)[0], 1);
+  assert.doesNotMatch(f.output(), /Fleet workspace ready at/);
+});
+
+test('preview checks the canonical files used by the subprocess and refuses duplicate copies', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-preview-files-'));
+  for (const name of ['readiness', 'brand', 'app-store']) writeFileSync(join(root, name), '');
+  const env = {
+    DASHBOARD_DB: join(root, 'readiness'),
+    SITE_HEALTH_BRAND_EVIDENCE_DB: join(root, 'brand'),
+    SITE_HEALTH_APP_STORE_DB: join(root, 'app-store'),
+  };
+  assert.deepEqual(previewDatabasePaths(env), Object.fromEntries(
+    Object.entries(env).map(([name, file]) => [name, realpathSync(file)]),
+  ));
+  assert.throws(() => previewDatabasePaths({ ...env, DASHBOARD_DB: env.SITE_HEALTH_APP_STORE_DB }), /distinct database copies/);
+});
+
 test('native host parents Node and forwards stop through both owned service trees', { timeout: 12_000, skip: !process.env.SITE_HEALTH_HOST_TEST_BINARY }, async (t) => {
   const f = await fixture(t, '', true);
   await until(() => f.output().includes('Fleet workspace ready at'), f.output);
@@ -199,7 +227,7 @@ test('host reuses both external services without exiting or killing them on stop
   const ports = [];
   for (const backend of [true, false]) {
     const server = createServer((req, res) => res.end(backend
-      ? JSON.stringify({ service: 'site-health-backend', brandEvidence: 'native-v2', ownerRuntime: 'app-health-fleet-owner' })
+      ? JSON.stringify(backendPayload(req.url))
       : 'App Health · Fleet data-brand-evidence-collect'));
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -232,7 +260,7 @@ async function monitoredOwner(t) {
         probes++;
         if (!pattern.shift()) { res.statusCode = 503; res.end('Compiling'); return; }
       }
-      res.end(backend ? JSON.stringify({ service: 'site-health-backend', brandEvidence: 'native-v2', ownerRuntime: 'app-health-fleet-owner' }) : 'App Health · Fleet data-brand-evidence-collect');
+      res.end(backend ? JSON.stringify(backendPayload(req.url)) : 'App Health · Fleet data-brand-evidence-collect');
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');

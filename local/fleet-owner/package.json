@@ -39,7 +39,7 @@
     "test:cloudflare": "node --disable-warning=ExperimentalWarning --test apps/backend/test/cloudflare*.test.mjs"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=24.10.0"
   },
   "devDependencies": {
     "yaml": "^2.9.0",

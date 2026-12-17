@@ -8,7 +8,7 @@ Its dependency lockfiles and MIT notice stay with the source under
 
 ## Local setup
 
-Use Node 24 and the checkout's locked pnpm version. In a managed writer, install
+Use Node 24.10 or newer in the Node 24 release line and the checkout's locked pnpm version. In a managed writer, install
 `local/fleet-owner`, `local/fleet-owner/apps/web`, and
 `local/fleet-owner/apps/backend/packages/ai-visibility` through
 `fleet-workspace install --repo <directory>`. Keep these installs independent.
@@ -32,8 +32,8 @@ handoff.
 For a parallel acceptance check use `pnpm fleet:owner --preview` with three
 independent database copies specified through `DASHBOARD_DB`,
 `SITE_HEALTH_BRAND_EVIDENCE_DB` and `SITE_HEALTH_APP_STORE_DB`. Preview uses
-ports 14321 and 14287 and disables scheduled collection, gateway credential
-resolution and startup prefill.
+ports 14321 and 14287. It serves read-only dashboard routes with no scheduled
+collection, gateway credential resolution or startup prefill.
 
 ## Hosted metrics
 

@@ -20,7 +20,7 @@ const observationSchema = z
     observed_at: timestamp,
     fresh_until: timestamp,
     state: z.enum(['current', 'stale', 'retained']),
-    samples: z.number().int().min(5).max(100).optional(),
+    samples: z.number().int().min(5).max(Number.MAX_SAFE_INTEGER).optional(),
     window: z.object({ from: timestamp, to: timestamp }).strict().optional(),
   })
   .strict()

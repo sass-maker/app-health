@@ -295,6 +295,7 @@ export function createDashboardHandler({
   clarityRegistryProvider = loadClarityRegistry,
   readinessObservationProvider = () => [],
   localMcpEnabled = true,
+  readOnly = false,
   appStoreStore = null,
   brandEvidenceStore = null,
   brandEvidenceEnv = process.env,
@@ -603,9 +604,10 @@ export function createDashboardHandler({
       const method = request.method ?? 'GET';
       const verifiedPrincipal = requestAuthorizer ? await requestAuthorizer(request) : null;
       if (requestAuthorizer && !verifiedPrincipal) return json(response, 401, { error: 'owner authentication required' });
-      if (method === 'GET' && ['/v1/readiness', '/v1/ui-library', '/v1/project-collections'].includes(url.pathname) && !verifiedPrincipal && !loopbackHostAllowed(request)) {
+      if (!verifiedPrincipal && (!loopbackHostAllowed(request) || !loopbackPeerAllowed(request))) {
         return json(response, 403, { error: 'Unknown dashboard host' });
       }
+      if (readOnly && method !== 'GET') return json(response, 403, { error: 'The Fleet workspace preview is read-only.' });
       if (handleEarlyRoutes(url, method, response, request, verifiedPrincipal)) return;
       const browserError = method !== 'GET' ? browserMutationError(request, allowedOrigin) : null;
       if (browserError) return json(response, browserError[0], { error: browserError[1] });
@@ -653,6 +655,7 @@ export function startDashboardService({
   port = 4187,
   ownerToken,
   trustLoopback = false,
+  readOnly = false,
   visibilityPortfolio,
   visibilityScheduleActivation,
   projectionProvider,
@@ -674,6 +677,7 @@ export function startDashboardService({
       localMcpEnabled: localMcpBindingAllowed(host),
       ownerToken,
       trustLoopback,
+      readOnly,
       ...(visibilityPortfolio ? { visibilityPortfolio } : {}),
       ...(visibilityScheduleActivation ? { visibilityScheduleActivation } : {}),
       ...(projectionProvider ? { projectionProvider } : {}),

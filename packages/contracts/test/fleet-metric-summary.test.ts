@@ -38,7 +38,7 @@ it('accepts qualified observations and an empty retired-project readback', () =>
         domain,
         search,
         performance,
-        { ...performance, metric: 'mobile_psi_score', value: 100 },
+        { ...performance, metric: 'mobile_psi_score', value: 100, samples: 101 },
         { ...search, metric: 'search_average_position', value: 10.2 },
       ]),
     ).success,

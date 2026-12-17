@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { constants, DatabaseSync } from 'node:sqlite';
 
 import {
   BrandEvidenceError,
@@ -24,19 +24,37 @@ export const SOURCE = 'mentionpilot';
 export const MAPPING_SCHEMA = 'site-health.mentionpilot-mapping.v1';
 const MISSING_PROMPT_TEXT = '(prompt text was not retained by MentionPilot for this record)';
 const ENTITIES = ['profile', 'prompt', 'check', 'observation', 'finding', 'history', 'action'];
+const dumpActions = new Set([
+  constants.SQLITE_CREATE_INDEX, constants.SQLITE_CREATE_TABLE, constants.SQLITE_INSERT,
+  constants.SQLITE_READ, constants.SQLITE_SELECT, constants.SQLITE_TRANSACTION,
+]);
+const dumpPragmas = new Set(['foreign_keys', 'defer_foreign_keys', 'user_version', 'application_id']);
 
 export function openMentionPilotExport(path) {
   const bytes = readFileSync(path);
   const digest = createHash('sha256').update(bytes).digest('hex');
   const isSqlite = bytes.subarray(0, 16).toString('latin1') === 'SQLite format 3\u0000';
-  let database;
-  if (isSqlite) {
-    database = new DatabaseSync(path, { readOnly: true });
-  } else {
-    database = new DatabaseSync(':memory:');
-    database.exec(bytes.toString('utf8'));
+  const database = new DatabaseSync(isSqlite ? path : ':memory:', { readOnly: isSqlite });
+  try {
+    database.exec('PRAGMA trusted_schema = OFF');
+    if (!isSqlite) {
+      database.setAuthorizer((action, name, column, databaseName, source) => {
+        if (source || (databaseName !== null && databaseName !== 'main')) return constants.SQLITE_DENY;
+        const permitted = action === constants.SQLITE_PRAGMA
+          ? dumpPragmas.has(name?.toLowerCase())
+          // SQLite uses updates to install rows in its own schema.
+          : dumpActions.has(action) || (action === constants.SQLITE_UPDATE && name === 'sqlite_master');
+        return permitted ? constants.SQLITE_OK : constants.SQLITE_DENY;
+      });
+      database.exec(bytes.toString('utf8'));
+      database.setAuthorizer(null);
+    }
+    database.exec('PRAGMA query_only = ON');
+    return { database, digest };
+  } catch (error) {
+    database.close();
+    throw error;
   }
-  return { database, digest };
 }
 
 function tableExists(database, name) {

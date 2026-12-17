@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolveFleetWorkspace } from './fleet-root.mjs';
+import { readinessAvailable } from './start-owner.mjs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -49,7 +50,8 @@ export async function ownerReady() {
     const health = await backend.json();
     const html = await web.text();
     return backend.ok && health.service === 'site-health-backend' && health.ownerRuntime === 'app-health-fleet-owner'
-      && web.ok && html.includes('data-brand-evidence-collect') && html.includes('App Health · Fleet');
+      && health.projection === 'available' && web.ok && html.includes('data-brand-evidence-collect')
+      && html.includes('App Health · Fleet') && await readinessAvailable('http://127.0.0.1:4187');
   } catch { return false; }
 }
 
@@ -73,7 +75,7 @@ async function main() {
     mkdirSync(join(contents, 'Resources'), { recursive: true });
     const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
     const sourceDigest = createHash('sha256');
-    for (const path of ['scripts/owner-host/main.swift', 'scripts/start-owner.mjs', 'scripts/owner-service.mjs', 'apps/web/scripts/owner-server.mjs']) sourceDigest.update(readFileSync(join(root, path)));
+    for (const path of ['scripts/owner-host/main.swift', 'scripts/start-owner.mjs', 'scripts/owner-preview.mjs', 'scripts/owner-service.mjs', 'apps/web/scripts/owner-server.mjs']) sourceDigest.update(readFileSync(join(root, path)));
     writeFileSync(join(contents, 'Resources/owner-host.json'), JSON.stringify({
       nodePath: process.execPath, repositoryPath: root, ownerRepositoryPath: ownerRepository,
       fleetRootPath: resolveFleetWorkspace(ownerRepository),

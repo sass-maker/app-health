@@ -108,6 +108,7 @@ test('only the authenticated account owner can access or upload a strict, worksp
   expect((await request(other, snapshot(now))).status).toBe(409);
 
   await db.prepare("UPDATE apps SET archived_at = 1 WHERE id = 'a'").run();
+  expect((await request(owner, snapshot(now))).status).toBe(409);
   expect(await (await request(owner)).json()).toEqual({
     snapshot: { ...snapshot(now), projects: [] },
   });

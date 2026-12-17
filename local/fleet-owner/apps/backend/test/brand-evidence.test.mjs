@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -24,6 +24,13 @@ const mapping = {
   projects: { 'mp-alpha': 'alpha-site', beta: 'beta-site' },
 };
 const knownProjectIds = ['alpha-site', 'beta-site', 'other-site'];
+
+test('the transfer rejects SQLite settings outside the dump contract', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mentionpilot-export-policy-'));
+  const path = join(root, 'import.sql');
+  writeFileSync(path, 'CREATE TABLE sample(a); INSERT INTO sample VALUES (1); PRAGMA cache_size = 1;');
+  assert.throws(() => openMentionPilotExport(path), /not authorized/);
+});
 
 function temporaryStore() {
   const path = join(mkdtempSync(join(tmpdir(), 'brand-evidence-')), 'brand-evidence.sqlite');
@@ -317,4 +324,29 @@ test('service exposes one project at a time and runs the evidence-to-action flow
   assert.deepEqual(after.history.slice(0, 3).map((entry) => entry.action), ['resolved', 'action-completed', 'action-created']);
   assert.equal(after.summary.openActions, 1, 'the imported open task remains open');
   assert.equal(beta.summary.channels['api-model'].error, 1);
+});
+
+test('the preview accepts private reads on loopback and rejects refresh requests', async (context) => {
+  const dashboard = new DashboardStore({
+    databasePath: join(mkdtempSync(join(tmpdir(), 'site-health-preview-service-')), 'dashboard.sqlite'),
+    projects: [],
+  });
+  const server = await startDashboardService({
+    store: dashboard, port: 0, readOnly: true, trustLoopback: true,
+    visibilityPortfolio: { eligible: [], scheduleIntent: { enabled: false } },
+    prefillEvidence: () => assert.fail('Preview dispatched a refresh'),
+  });
+  context.after(() => new Promise((resolve) => server.close(() => {
+    dashboard.close();
+    resolve();
+  })));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  assert.equal((await fetch(`${base}/v1/projects`)).status, 200);
+  for (const path of ['/v1/prefill', '/v1/metric-runs']) {
+    const response = await fetch(base + path, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    });
+    assert.equal(response.status, 403);
+    assert.match((await response.json()).error, /preview is read-only/);
+  }
 });

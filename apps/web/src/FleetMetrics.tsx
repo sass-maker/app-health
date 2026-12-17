@@ -16,6 +16,21 @@ const labels = {
   search_average_position: ['Average search position', ''],
 };
 const day = (timestamp: number) => new Date(timestamp).toLocaleDateString();
+const reportingDay = (timestamp: number) =>
+  new Date(timestamp).toLocaleDateString(undefined, { timeZone: 'UTC' });
+
+function parseUpload(source: string) {
+  let data: unknown;
+  try {
+    data = JSON.parse(source);
+  } catch {
+    throw new Error('Select a valid App Health Fleet summary.');
+  }
+  const parsed = FleetMetricSummaryV1.safeParse(data);
+  if (!parsed.success || parsed.data.projects.length === 0)
+    throw new Error('Select a valid App Health Fleet summary.');
+  return parsed.data;
+}
 
 export function FleetMetrics({ ownerToken }: { ownerToken: string }) {
   const scope = useWorkspaceScope();
@@ -24,7 +39,7 @@ export function FleetMetrics({ ownerToken }: { ownerToken: string }) {
 }
 
 function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
-  const [snapshot, setSnapshot] = useState<FleetMetricSummary | null>(null);
+  const [snapshot, setSnapshot] = useState<FleetMetricSummary | null>();
   const [opened, setOpened] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [pending, setPending] = useState(false);
@@ -32,6 +47,7 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
   const [notice, setNotice] = useState('');
 
   async function read() {
+    setSnapshot(undefined);
     const response = await ownerFetch(route, ownerToken);
     if (!response.ok) throw new Error('Could not load Fleet metrics.');
     const result = (await response.json()) as { snapshot?: unknown };
@@ -61,12 +77,12 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
     }
     const epoch = workspaceScope().epoch;
     void run(async () => {
-      const body = await file.text();
+      const source = await file.text();
       if (epoch !== workspaceScope().epoch) return;
       const response = await ownerFetch(route, ownerToken, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body,
+        body: JSON.stringify(parseUpload(source)),
       });
       if (!response.ok) {
         const problem = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -113,11 +129,11 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
           )}
           {snapshot ? (
             <FleetMetricTable snapshot={snapshot} />
-          ) : (
+          ) : snapshot === null || pending ? (
             <p className="text-sm text-muted-foreground">
               {pending ? 'Reading Fleet metrics…' : 'No Fleet metric summary has been imported.'}
             </p>
-          )}
+          ) : null}
         </>
       ) : (
         <Button
@@ -185,7 +201,7 @@ function FleetMetricTable({ snapshot }: { snapshot: FleetMetricSummary }) {
                   </td>
                   <td className="p-2">
                     {observation.window
-                      ? `${day(observation.window.from)} – ${day(observation.window.to)}`
+                      ? `${reportingDay(observation.window.from)} – ${reportingDay(observation.window.to)}`
                       : day(observation.observed_at)}
                   </td>
                   <td className="p-2">{state}</td>

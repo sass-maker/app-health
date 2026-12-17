@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { resolveFleetWorkspace } from './fleet-root.mjs';
+import { previewDatabasePaths } from './owner-preview.mjs';
 import { spawn } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -17,12 +17,13 @@ function portAvailable(address) {
   });
 }
 
-function previewDatabasesAreCopies(env) {
-  const liveState = resolve(homedir(), 'Library/Application Support/Fleet Ops/founder-control');
-  const names = ['DASHBOARD_DB', 'SITE_HEALTH_BRAND_EVIDENCE_DB', 'SITE_HEALTH_APP_STORE_DB'];
-  const paths = names.map((name) => realpathSync(env[name]));
-  return new Set(paths).size === paths.length &&
-    paths.every((path) => !path.startsWith(liveState + '/'));
+export async function readinessAvailable(backendUrl) {
+  try {
+    const response = await fetch(`${backendUrl}/v1/readiness`, { signal: AbortSignal.timeout(5_000) });
+    if (!response.ok) return false;
+    const body = await response.json();
+    return body.schemaVersion === 'readiness.two-category.v1' && Array.isArray(body.projects);
+  } catch { return false; }
 }
 
 export async function startOwner({
@@ -34,10 +35,9 @@ export async function startOwner({
   healthInterval = 5_000,
 } = {}) {
   const workspaceRoot = resolveFleetWorkspace(env.SITE_HEALTH_OWNER_REPOSITORY ?? repositoryRoot, env);
+  const preview = env.APP_HEALTH_OWNER_PREVIEW === '1';
+  const databasePaths = preview ? previewDatabasePaths(env) : {};
   console.log('App Health Fleet workspace');
-  if (env.APP_HEALTH_OWNER_PREVIEW === '1' && !previewDatabasesAreCopies(env)) {
-    throw new Error('Preview must use three distinct database copies outside the live owner state directory.');
-  }
   for (const [label, path] of [
     ['Drank', resolve(workspaceRoot, 'drank/scripts/update-global-dr.mjs')],
     ['PSI Swarm', resolve(workspaceRoot, 'psi-swarm/cli/dist/cli.js')],
@@ -50,7 +50,8 @@ export async function startOwner({
       if (!response.ok) return false;
       if (backend) {
         const body = await response.json();
-        return body.service === 'site-health-backend' && body.ownerRuntime === 'app-health-fleet-owner';
+        return body.service === 'site-health-backend' && body.ownerRuntime === 'app-health-fleet-owner'
+          && body.projection === 'available';
       }
       const body = (await response.text()).slice(0, 1_000_000);
       return body.includes('data-brand-evidence-collect') && body.includes('App Health · Fleet');
@@ -94,7 +95,9 @@ export async function startOwner({
     const availability = await Promise.all([portAvailable(backendUrl), portAvailable(webUrl)]);
     if (closing) return await finished;
     if (availability.some((available) => !available)) {
-      const existing = await healthy(services[0].url, true) && await healthy(services[1].url, false);
+      if (preview) throw new Error('The Fleet workspace preview ports are busy. Stop the existing preview first.');
+      const existing = await healthy(services[0].url, true) && await healthy(services[1].url, false)
+        && await readinessAvailable(backendUrl);
       if (closing) return await finished;
       if (!existing) {
         throw new Error('The Fleet workspace ports are busy. Keep the existing service running until cutover.');
@@ -111,6 +114,7 @@ export async function startOwner({
         cwd: repositoryRoot,
         env: {
           ...env,
+          ...databasePaths,
           APP_HEALTH_FLEET_ROOT: workspaceRoot,
           DASHBOARD_BACKEND_DEV_URL: backendUrl,
           SITE_HEALTH_CATALOG_PATH: env.SITE_HEALTH_CATALOG_PATH ??
@@ -132,7 +136,7 @@ export async function startOwner({
     const deadline = Date.now() + startupTimeout;
     while (!closing) {
       const ready = await Promise.all(services.map((service) => healthy(service.url, service.name === 'backend')));
-      if (ready.every(Boolean)) break;
+      if (ready.every(Boolean) && await readinessAvailable(backendUrl)) break;
       if (Date.now() >= deadline) { console.error('Site Health backend and dashboard did not become ready.'); close(1); break; }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
@@ -166,9 +170,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const preview = process.argv[2] === '--preview';
   if (process.argv.length > 3 || (process.argv[2] && !preview)) {
     throw new Error('Usage: node scripts/start-owner.mjs [--preview]');
-  }
-  if (preview && !['DASHBOARD_DB', 'SITE_HEALTH_BRAND_EVIDENCE_DB', 'SITE_HEALTH_APP_STORE_DB'].every(name => process.env[name])) {
-    throw new Error('Preview needs three explicit database copies.');
   }
   process.exitCode = await startOwner(preview ? {
     backendUrl: 'http://127.0.0.1:14287',

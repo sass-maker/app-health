@@ -92,3 +92,25 @@ it('does not upload a file that finishes reading after a workspace switch', asyn
   });
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it('distinguishes a failed read from an empty snapshot and validates files before upload', async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({}, { status: 503 }));
+  vi.stubGlobal('fetch', fetch);
+  chooseWorkspace('example', 'owner');
+  render(<FleetMetrics ownerToken="" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open Fleet metrics' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load Fleet metrics.');
+  expect(screen.queryByText('No Fleet metric summary has been imported.')).toBeNull();
+
+  const file = Object.assign(new File(['{}'], 'readiness.json'), {
+    text: async () => JSON.stringify({ readiness: [{ ownerNotes: 'local evidence' }] }),
+  });
+  fireEvent.change(screen.getByLabelText('App Health Fleet summary'), {
+    target: { files: [file] },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Import summary' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Select a valid App Health Fleet summary.',
+  );
+  expect(fetch).toHaveBeenCalledTimes(1);
+});

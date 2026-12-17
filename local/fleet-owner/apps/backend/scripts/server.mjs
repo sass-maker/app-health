@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { previewDatabasePaths } from '../../../scripts/owner-preview.mjs';
 
 import { loadDashboardProjects, loadProjectCollections } from '../lib/dashboard-backend/registry.mjs';
 import { ownerListenerConfiguration, startOwnerListeners } from '../lib/dashboard-backend/owner-listeners.mjs';
@@ -57,11 +58,14 @@ if (!command || ['help', '--help', '-h'].includes(command)) {
 
 const listeners = command === 'serve' ? ownerListenerConfiguration(process.env, args[0]) : null;
 const hostedConfig = listeners?.hosted;
+const preview = process.env.APP_HEALTH_OWNER_PREVIEW === '1';
+if (preview && hostedConfig) throw new Error('The Fleet workspace preview is local only.');
+const databases = preview ? previewDatabasePaths(process.env) : process.env;
 const projectsProvider = () => loadDashboardProjects();
 const projectCollectionsProvider = () => loadProjectCollections();
 const projects = projectsProvider();
 const store = new DashboardStore({
-  databasePath: process.env.DASHBOARD_DB || process.env.FOUNDER_CONTROL_DB || defaultDatabasePath(),
+  databasePath: databases.DASHBOARD_DB || process.env.FOUNDER_CONTROL_DB || defaultDatabasePath(),
   projects,
 });
 
@@ -135,10 +139,9 @@ if (command === 'status') {
     };
   };
   const brandEvidenceStore = new BrandEvidenceStore({
-    databasePath: process.env.SITE_HEALTH_BRAND_EVIDENCE_DB || defaultBrandEvidencePath(),
+    databasePath: databases.SITE_HEALTH_BRAND_EVIDENCE_DB || defaultBrandEvidencePath(),
   });
-  const appStoreStore = new AppStoreStore({ ...(process.env.SITE_HEALTH_APP_STORE_DB ? { databasePath: process.env.SITE_HEALTH_APP_STORE_DB } : {}) });
-  const preview = process.env.APP_HEALTH_OWNER_PREVIEW === '1';
+  const appStoreStore = new AppStoreStore({ ...(databases.SITE_HEALTH_APP_STORE_DB ? { databasePath: databases.SITE_HEALTH_APP_STORE_DB } : {}) });
   const brandEvidenceEnv = preview ? {} : gatewayEnvironment();
   const servers = await startOwnerListeners({
     listeners,
@@ -147,6 +150,7 @@ if (command === 'status') {
     brandEvidenceStore,
     appStoreStore,
     brandEvidenceEnv,
+    readOnly: preview,
     prewarmProjection: true,
     ownerToken: process.env.DASHBOARD_OWNER_TOKEN ?? process.env.FOUNDER_CONTROL_OWNER_TOKEN,
     trustLoopback: (process.env.DASHBOARD_TRUST_LOOPBACK ?? process.env.FOUNDER_CONTROL_TRUST_LOOPBACK) !== '0',

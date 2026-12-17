@@ -116,9 +116,18 @@ async function fleetMetricResponse(
     .bind(workspaceId, generatedAt, projectsJson, projectsJson, workspaceId)
     .first<{ generated_at: number }>();
   if (!saved) {
-    const current = await stored();
-    if (current?.generated_at === generatedAt && current.projects_json === projectsJson)
-      return json(200, { generated_at: generatedAt });
+    const retry = await db
+      .prepare(
+        `SELECT generated_at FROM workspace_fleet_metric_summaries
+         WHERE workspace_id = ? AND generated_at = ? AND projects_json = ?
+         AND NOT EXISTS (
+           SELECT json_extract(value, '$.catalog_id') FROM json_each(?)
+           EXCEPT ${activeCatalog}
+         )`,
+      )
+      .bind(workspaceId, generatedAt, projectsJson, projectsJson, workspaceId)
+      .first<{ generated_at: number }>();
+    if (retry) return json(200, { generated_at: generatedAt });
     return json(409, {
       error:
         'The summary is older than the saved report or contains projects outside the current catalog',
