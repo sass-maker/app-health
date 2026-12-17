@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { resolveFleetWorkspace } from '../../../scripts/fleet-root.mjs';
-import { readFileSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
 import { resolve, dirname, relative, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -11,7 +11,13 @@ const args = process.argv.slice(2); const option = key => { const i = args.index
 if (args.some((a, i) => i % 2 === 0 && !['--fleet-root', '--collector', '--catalog', '--output'].includes(a)) || args.length % 2) throw Error('Usage: ui-library-coverage.mjs [--fleet-root path] [--catalog path] [--collector path] [--output private.json]');
 const repositoryRoot = resolve(import.meta.dirname, '../../..');
 const fleetRoot = resolve(option('--fleet-root') ?? resolveFleetWorkspace(repositoryRoot));
-const catalogPath = resolve(option('--catalog') ?? resolve(repositoryRoot, 'catalog/projects.json'));
+const relocatedCatalog = resolve(fleetRoot, 'app-health/local/fleet-owner/catalog/projects.json');
+const previousCatalog = resolve(fleetRoot, 'site-health/catalog/projects.json');
+const localCatalog = resolve(repositoryRoot, 'catalog/projects.json');
+const defaultCatalog = option('--fleet-root')
+  ? (existsSync(relocatedCatalog) ? relocatedCatalog : previousCatalog)
+  : localCatalog;
+const catalogPath = resolve(option('--catalog') ?? defaultCatalog);
 const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
 const current = currentProjects(catalog.projects);
 const manifest = { schemaVersion: 1, projects: current.map(p => {
