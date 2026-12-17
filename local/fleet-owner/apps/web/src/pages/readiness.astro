@@ -2,14 +2,10 @@
 import DashboardLayout from "../components/DashboardLayout.astro";
 import { ProductScoreboard } from "../features/readiness/product-scoreboard";
 import { ReadinessFramework } from "../features/readiness/readiness-framework-view";
-import { frameworkRoute } from "../features/readiness/readiness-framework";
 const preview = process.env.APP_HEALTH_OWNER_PREVIEW === "1";
-const historical = frameworkRoute(Astro.url.searchParams).historical;
 ---
 <DashboardLayout title="Product readiness" description="Private scores, evidence, checklist and improvement history." active="readiness" view="readiness" showProjectScope={false} loadDashboardEvidence={false}>
   {preview
-    ? historical
-      ? <p class="measurement-boundary-note">Previous assessments are stored in the live Fleet workspace. <a href="http://127.0.0.1:4321/readiness?page=legacy&amp;mode=history">Open previous assessments</a></p>
-      : <ReadinessFramework client:only="react"><p slot="fallback">Loading saved assessments…</p></ReadinessFramework>
+    ? <ReadinessFramework client:only="react"><p slot="fallback">Loading saved assessments…</p></ReadinessFramework>
     : <ProductScoreboard client:only="react"><p slot="fallback">Opening your private readiness workspace…</p></ProductScoreboard>}
 </DashboardLayout>
