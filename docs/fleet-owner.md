@@ -46,8 +46,10 @@ refresh its installed service. The existing pairing is reused.
 
 The current publisher sends a
 validated snapshot about every 15 minutes while the local dashboard is running.
-It checks again when the publisher starts and retains the last accepted snapshot
-if the Mac sleeps, collection is unavailable, or a transfer fails. Keep the
+The last accepted snapshot stays available while the Mac sleeps or collection
+is unavailable. A scheduled check can take up to 15 minutes after enabling
+sync. For an immediate check, run the installed publisher with the `run`
+command. Keep the
 publisher installed for the same local catalog and workspace.
 
 For a manual refresh, export from the running local dashboard with

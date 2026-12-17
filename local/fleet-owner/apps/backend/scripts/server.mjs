@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { previewDatabasePaths } from '../../../scripts/owner-preview.mjs';
 
-import { loadDashboardProjects, loadProjectCollections } from '../lib/dashboard-backend/registry.mjs';
+import { dashboardRegistryIdentity, loadDashboardProjects, loadProjectCollections } from '../lib/dashboard-backend/registry.mjs';
 import { ownerListenerConfiguration, startOwnerListeners } from '../lib/dashboard-backend/owner-listeners.mjs';
 import { createMetricRunController } from '../lib/dashboard-backend/metric-runs.mjs';
 import {
@@ -159,6 +159,7 @@ if (command === 'status') {
     prefillEvidence,
     projectsProvider,
     projectCollectionsProvider,
+    registryIdentity: dashboardRegistryIdentity(),
     readinessObservationProvider: (currentProjects) => [
       ...usageObservations(currentProjects, readUsageEvidence()),
       ...providerRevenueObservations(currentProjects, readProviderRevenueEvidence()),

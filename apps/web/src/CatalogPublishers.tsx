@@ -210,11 +210,7 @@ function publisherActions(state: PublisherState) {
       );
       if (!current()) return;
       state.confirmFleetMetrics(publisher.id, enabled);
-      state.setMessage(
-        enabled
-          ? 'Fleet metrics sync enabled. Check the latest snapshot in Operations.'
-          : 'Automatic Fleet metrics sync disabled.',
-      );
+      state.setMessage('Fleet metrics setting saved.');
     });
   return { review, approve, revoke, setFleetMetrics };
 }

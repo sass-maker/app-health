@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { runCatalogPublisher } from '../src/catalog-publisher-cli.js';
+import { fleetRegistryIdentity } from '../../../local/fleet-owner/scripts/registry-identity.mjs';
 
 afterEach(() => vi.unstubAllGlobals());
 const id = '11111111-1111-4111-8111-111111111111';
@@ -24,7 +25,7 @@ const source = {
     },
   ],
 };
-async function fixture(metricsEnabled = false) {
+async function fixture(metricsEnabled = false, matchRegistry = true) {
   const home = await mkdtemp(join(tmpdir(), 'catalog-publisher-cli-'));
   const bundle = join(home, 'build');
   await mkdir(bundle);
@@ -77,31 +78,40 @@ async function fixture(metricsEnabled = false) {
       }
       if (url === 'http://127.0.0.1:4187/v1/readiness') {
         const now = Date.now();
-        return Response.json({
-          schemaVersion: 'readiness.two-category.v1',
-          generatedAt: new Date(now).toISOString(),
-          privateNotes: 'PRIVATE_CANARY',
-          projects: [
-            {
-              id: 'local',
-              evidence: [
-                {
-                  id: 'domains:signal:1',
-                  projectId: 'local',
-                  source: 'domains',
-                  unit: 'DR /100',
-                  value: 30,
-                  qualification: 'proxy',
-                  observedAt: new Date(now - 10).toISOString(),
-                  measurement: {
-                    freshUntil: new Date(now + 60000).toISOString(),
-                    state: 'current',
+        return Response.json(
+          {
+            schemaVersion: 'readiness.two-category.v1',
+            generatedAt: new Date(now).toISOString(),
+            privateNotes: 'PRIVATE_CANARY',
+            projects: [
+              {
+                id: 'local',
+                evidence: [
+                  {
+                    id: 'domains:signal:1',
+                    projectId: 'local',
+                    source: 'domains',
+                    unit: 'DR /100',
+                    value: 30,
+                    qualification: 'proxy',
+                    observedAt: new Date(now - 10).toISOString(),
+                    measurement: {
+                      freshUntil: new Date(now + 60000).toISOString(),
+                      state: 'current',
+                    },
                   },
-                },
-              ],
+                ],
+              },
+            ],
+          },
+          {
+            headers: {
+              'x-app-health-fleet-registry': matchRegistry
+                ? fleetRegistryIdentity(catalog)
+                : 'unrelated',
             },
-          ],
-        });
+          },
+        );
       }
       if (init?.method === 'POST') {
         const input = JSON.parse(String(init.body));
@@ -391,5 +401,22 @@ it('keeps verified catalog status when the optional metrics status cannot be sav
   expect(JSON.parse(await readFile(join(f.directory, 'status.json'), 'utf8'))).toMatchObject({
     state: 'synchronized',
     count: 1,
+  });
+});
+
+it('declines to send observations collected by an unrelated local registry', async () => {
+  const f = await fixture(true, false);
+  await runCatalogPublisher(['pair', '--catalog', f.catalog], f.host);
+  await runCatalogPublisher(['run'], f.host);
+  const requests = vi.mocked(fetch).mock.calls;
+  expect(
+    requests.some(
+      ([url, init]) => String(url).endsWith('/fleet-metrics') && init?.method === 'POST',
+    ),
+  ).toBe(false);
+  expect(
+    JSON.parse(await readFile(join(f.directory, 'fleet-metrics-status.json'), 'utf8')),
+  ).toMatchObject({
+    state: 'unavailable',
   });
 });

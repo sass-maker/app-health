@@ -294,6 +294,7 @@ export function createDashboardHandler({
   projectCollectionsProvider = () => [],
   clarityRegistryProvider = loadClarityRegistry,
   readinessObservationProvider = () => [],
+  registryIdentity,
   localMcpEnabled = true,
   readOnly = false,
   appStoreStore = null,
@@ -518,6 +519,7 @@ export function createDashboardHandler({
       }) });
     }
     if (url.pathname === '/v1/readiness') {
+      if (registryIdentity) response.setHeader('x-app-health-fleet-registry', registryIdentity);
       return json(response, 200, readinessPayload(projections));
     }
     if (url.pathname === '/v1/projects') return json(response, 200, projections.projects);
@@ -666,6 +668,7 @@ export function startDashboardService({
   projectCollectionsProvider,
   clarityRegistryProvider,
   readinessObservationProvider,
+  registryIdentity,
   appStoreStore,
   brandEvidenceStore,
   brandEvidenceEnv,
@@ -678,6 +681,7 @@ export function startDashboardService({
       ownerToken,
       trustLoopback,
       readOnly,
+      registryIdentity,
       ...(visibilityPortfolio ? { visibilityPortfolio } : {}),
       ...(visibilityScheduleActivation ? { visibilityScheduleActivation } : {}),
       ...(projectionProvider ? { projectionProvider } : {}),

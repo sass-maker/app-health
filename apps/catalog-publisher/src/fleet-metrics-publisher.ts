@@ -1,3 +1,4 @@
+import { fleetRegistryIdentity } from '../../../local/fleet-owner/scripts/registry-identity.mjs';
 import { CatalogPublisherFleetMetricsV1, FleetMetricSummaryV1 } from '@app-health/contracts';
 import { projectFleetMetricSummary } from '../../../local/fleet-owner/scripts/readiness-summary.mjs';
 import {
@@ -26,6 +27,13 @@ export async function publishFleetMetrics(
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error('The local Fleet workspace is unavailable');
+  if (
+    response.headers.get('x-app-health-fleet-registry') !==
+    fleetRegistryIdentity(connection.catalog)
+  ) {
+    await response.body?.cancel();
+    throw new Error('The running Fleet workspace uses a different catalog');
+  }
   const readiness = await readResponseJson(response, 8 * 1024 * 1024);
   const summary = FleetMetricSummaryV1.parse(projectFleetMetricSummary(readiness, catalog.ids));
   if (!summary.projects.length) return { state: 'waiting_for_data' as const };
