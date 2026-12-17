@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  fleetMeasurementScope,
+  fleetCatalogRevision,
   resolveFleetIdentity,
 } from '../../../local/fleet-owner/scripts/registry-identity.mjs';
 import {
@@ -164,7 +164,7 @@ async function sourceProjection(path: string, stableDelay: number) {
     return {
       projection: await projectCanonicalCatalogWithRevisions(catalog, null),
       identity: source.identity,
-      measurementScope: fleetMeasurementScope(catalog.projects),
+      revision: fleetCatalogRevision(catalog),
     };
   } catch {
     throw new PublisherFailure('invalid_catalog');
@@ -179,7 +179,7 @@ export async function checkCatalogSource(path: string) {
 export type CatalogProjection = {
   hash: string;
   identity: string;
-  measurementScope: string;
+  revision: string;
   ids: string[];
 };
 
@@ -205,14 +205,14 @@ export async function publishOnce(
     throw failure;
   }
   for (let retry = 0; retry < 2; retry += 1) {
-    const { projection, identity, measurementScope } = source;
+    const { projection, identity, revision } = source;
     const projectedHash = createHash('sha256')
       .update(JSON.stringify({ projects: projection.projects, monitoring: projection.monitoring }))
       .digest('hex');
     confirmation?.projected?.({
       hash: projectedHash,
       identity,
-      measurementScope,
+      revision,
       ids: projection.projects.map((project) => project.catalog_id),
     });
     const scopeHash = createHash('sha256')

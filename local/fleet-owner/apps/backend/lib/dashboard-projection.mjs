@@ -1,4 +1,3 @@
-import { fleetMeasurementScope } from '../../../scripts/registry-identity.mjs';
 import { resolveFleetWorkspace } from '../../../scripts/fleet-root.mjs';
 import { PERFORMANCE_TARGET } from './dashboard-backend/performance-policy.mjs';
 import { psiArtifactContexts } from './dashboard-backend/psi-artifact-context.mjs';
@@ -647,7 +646,8 @@ export function buildDashboardProjection({
   const performanceProjects = [...new Map([...publicProjects, ...(catalog.projects ?? []).filter(project => externalPerformanceIds.has(project.id))].map(project => [project.id, project])).values()];
   return {
     schemaVersion: 'dashboard.projection.v1',
-    ...(registryPath ? { fleetMeasurementScope: fleetMeasurementScope(catalog.projects ?? [], true) } : {}),
+    ...(registryPath && /^[a-f0-9]{64}$/.test(catalog.catalogSourceSha256 ?? '')
+      ? { fleetCatalogRevision: catalog.catalogSourceSha256 } : {}),
     generatedAt: now,
     outcomes: {
       domains: drankProjection(workspaceRoot, catalog, home, now),

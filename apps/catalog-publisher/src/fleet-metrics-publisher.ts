@@ -31,9 +31,9 @@ export async function publishFleetMetrics(
     throw new Error('The running Fleet workspace uses a different catalog');
   }
   const readiness = (await readResponseJson(response, 8 * 1024 * 1024)) as {
-    fleetMeasurementScope?: string;
+    fleetCatalogRevision?: string;
   } | null;
-  if (readiness?.fleetMeasurementScope !== catalog.measurementScope)
+  if (readiness?.fleetCatalogRevision !== catalog.revision)
     throw new Error('The local dashboard registry needs to be synchronized');
   const summary = FleetMetricSummaryV1.parse(projectFleetMetricSummary(readiness, catalog.ids));
   if (!summary.projects.length) return { state: 'waiting_for_data' as const };

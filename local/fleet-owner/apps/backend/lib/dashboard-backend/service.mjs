@@ -365,8 +365,8 @@ export function createDashboardHandler({
     const dashboard = cachedDashboardProjection(projections, observedAt);
     const currentEvidence = readinessObservations(projections.projects, dashboard, clarity);
     const readiness = buildReadinessProjection({ ...projections, uiCoverage: readUiLibraryCoverage(), coverageProvider: uiLibraryCoverage, generatedAt: observedAt, observations: [...currentEvidence, ...readinessObservationProvider(projections.projects)] });
-    return dashboard.fleetMeasurementScope
-      ? { ...readiness, fleetMeasurementScope: dashboard.fleetMeasurementScope }
+    return dashboard.fleetCatalogRevision
+      ? { ...readiness, fleetCatalogRevision: dashboard.fleetCatalogRevision }
       : readiness;
   };
   const handleLocalMcpReadInternal = (url, method, request, response) => {

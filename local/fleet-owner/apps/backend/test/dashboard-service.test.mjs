@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import { startDashboardService } from '../lib/dashboard-backend/service.mjs';
 import { dashboardRegistryIdentity } from '../lib/dashboard-backend/registry.mjs';
-import { fleetMeasurementScope, fleetRegistryIdentity } from '../../../scripts/registry-identity.mjs';
+import { fleetRegistryIdentity } from '../../../scripts/registry-identity.mjs';
 import { DashboardStore } from '../lib/dashboard-backend/store.mjs';
 import { claritySnapshotKey } from '../lib/dashboard-backend/clarity.mjs';
 import { PERFORMANCE_TARGET } from '../lib/dashboard-backend/performance-policy.mjs';
@@ -32,10 +32,7 @@ test('serves Dashboard evidence, capabilities, and four outcome families', async
   const generated = join(catalogRoot, 'generated');
   const registry = join(generated, 'operations.json');
   const alias = join(catalogRoot, 'registry-link.json');
-  const topology = fleetMeasurementScope([{ id: 'retained', portfolio: { status: 'active' }, authModel: 'public-persistent', domains: ['example.com'] }], true);
-  const canonicalTopology = (domain) => fleetMeasurementScope([{ id: 'retained', lifecycle: { portfolioStatus: 'active' }, deployment: { authModel: 'public-persistent', domains: [domain] } }]);
-  assert.equal(canonicalTopology('example.com'), topology);
-  assert.notEqual(canonicalTopology('old.example.com'), topology);
+  const revision = 'a'.repeat(64);
   mkdirSync(generated);
   writeFileSync(registry, '{}');
   writeFileSync(canonical, '{}');
@@ -53,7 +50,7 @@ test('serves Dashboard evidence, capabilities, and four outcome families', async
     port: 0,
     trustLoopback: true,
     registryIdentity: identity,
-    projectionProvider: () => ({ ...projection, fleetMeasurementScope: topology }),
+    projectionProvider: () => ({ ...projection, fleetCatalogRevision: revision }),
     visibilityPortfolio: { eligible: [], scheduleIntent: { enabled: false } },
     prefillEvidence: () => ({ schemaVersion: 'site-health.prefill.v1', sources: [] }),
     projectsProvider: () => currentProjects,
@@ -79,7 +76,7 @@ test('serves Dashboard evidence, capabilities, and four outcome families', async
   const readiness = await fetch(`${base}/v1/readiness`);
   assert.equal(readiness.status, 200);
   assert.equal(readiness.headers.get('x-app-health-fleet-registry'), identity);
-  assert.equal((await readiness.json()).fleetMeasurementScope, topology);
+  assert.equal((await readiness.json()).fleetCatalogRevision, revision);
   assert.equal((await fetch(`${base}/v1/ui-library`)).status, 200);
   const uiSummary=await (await fetch(`${base}/v1/ui-library?summary=1`)).json();
   assert.deepEqual(Object.keys(uiSummary),['siteHealth']);

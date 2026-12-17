@@ -6,7 +6,7 @@ import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { runCatalogPublisher } from '../src/catalog-publisher-cli.js';
 import {
-  fleetMeasurementScope,
+  fleetCatalogRevision,
   fleetRegistryIdentity,
 } from '../../../local/fleet-owner/scripts/registry-identity.mjs';
 
@@ -28,7 +28,7 @@ const source = {
     },
   ],
 };
-async function fixture(metricsEnabled = false, matchRegistry = true, matchScope = true) {
+async function fixture(metricsEnabled = false, matchRegistry = true, matchRevision = true) {
   const home = await mkdtemp(join(tmpdir(), 'catalog-publisher-cli-'));
   const bundle = join(home, 'build');
   await mkdir(bundle);
@@ -84,7 +84,7 @@ async function fixture(metricsEnabled = false, matchRegistry = true, matchScope 
         return Response.json(
           {
             schemaVersion: 'readiness.two-category.v1',
-            fleetMeasurementScope: matchScope ? fleetMeasurementScope(source.projects) : 'stale',
+            fleetCatalogRevision: matchRevision ? fleetCatalogRevision(source) : 'stale',
             generatedAt: new Date(now).toISOString(),
             privateNotes: 'PRIVATE_CANARY',
             projects: [
@@ -409,12 +409,12 @@ it('keeps verified catalog status when the optional metrics status cannot be sav
 });
 
 it.each([
-  { matchRegistry: false, matchScope: true },
-  { matchRegistry: true, matchScope: false },
+  { matchRegistry: false, matchRevision: true },
+  { matchRegistry: true, matchRevision: false },
 ])(
   'declines unrelated or stale local registry data (%o)',
-  async ({ matchRegistry, matchScope }) => {
-    const f = await fixture(true, matchRegistry, matchScope);
+  async ({ matchRegistry, matchRevision }) => {
+    const f = await fixture(true, matchRegistry, matchRevision);
     await runCatalogPublisher(['pair', '--catalog', f.catalog], f.host);
     await runCatalogPublisher(['run'], f.host);
     const requests = vi.mocked(fetch).mock.calls;
