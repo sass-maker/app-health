@@ -25,6 +25,15 @@ const mapping = {
 };
 const knownProjectIds = ['alpha-site', 'beta-site', 'other-site'];
 
+test('the transfer supports ordinary SQLite datetime defaults in a D1 dump', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mentionpilot-export-defaults-'));
+  const path = join(root, 'import.sql');
+  writeFileSync(path, "CREATE TABLE sample(seen TEXT DEFAULT (datetime('2026-12-17'))); INSERT INTO sample DEFAULT VALUES;");
+  const { database } = openMentionPilotExport(path);
+  assert.equal(database.prepare('SELECT seen FROM sample').get().seen, '2026-12-17 00:00:00');
+  database.close();
+});
+
 test('the transfer rejects SQLite settings outside the dump contract', () => {
   const root = mkdtempSync(join(tmpdir(), 'mentionpilot-export-policy-'));
   const path = join(root, 'import.sql');

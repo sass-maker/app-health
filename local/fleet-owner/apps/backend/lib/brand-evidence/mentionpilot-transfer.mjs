@@ -29,6 +29,7 @@ const dumpActions = new Set([
   constants.SQLITE_READ, constants.SQLITE_SELECT, constants.SQLITE_TRANSACTION,
 ]);
 const dumpPragmas = new Set(['foreign_keys', 'defer_foreign_keys', 'user_version', 'application_id']);
+const dumpFunctions = new Set(['date', 'datetime', 'json_valid', 'strftime']);
 
 export function openMentionPilotExport(path) {
   const bytes = readFileSync(path);
@@ -38,12 +39,16 @@ export function openMentionPilotExport(path) {
   try {
     database.exec('PRAGMA trusted_schema = OFF');
     if (!isSqlite) {
-      database.setAuthorizer((action, name, column, databaseName, source) => {
+      database.setAuthorizer((action, name, detail, databaseName, source) => {
         if (source || (databaseName !== null && databaseName !== 'main')) return constants.SQLITE_DENY;
-        const permitted = action === constants.SQLITE_PRAGMA
-          ? dumpPragmas.has(name?.toLowerCase())
-          // SQLite uses updates to install rows in its own schema.
-          : dumpActions.has(action) || (action === constants.SQLITE_UPDATE && name === 'sqlite_master');
+        if (action === constants.SQLITE_PRAGMA) {
+          return dumpPragmas.has(name?.toLowerCase()) ? constants.SQLITE_OK : constants.SQLITE_DENY;
+        }
+        if (action === constants.SQLITE_FUNCTION) {
+          return dumpFunctions.has(detail?.toLowerCase()) ? constants.SQLITE_OK : constants.SQLITE_DENY;
+        }
+        // SQLite uses updates to install rows in its own schema.
+        const permitted = dumpActions.has(action) || (action === constants.SQLITE_UPDATE && name === 'sqlite_master');
         return permitted ? constants.SQLITE_OK : constants.SQLITE_DENY;
       });
       database.exec(bytes.toString('utf8'));
