@@ -91,8 +91,9 @@ async function fixture(metricsEnabled = false) {
                   source: 'domains',
                   unit: 'DR /100',
                   value: 30,
+                  qualification: 'proxy',
+                  observedAt: new Date(now - 10).toISOString(),
                   measurement: {
-                    observedAt: new Date(now - 10).toISOString(),
                     freshUntil: new Date(now + 60000).toISOString(),
                     state: 'current',
                   },
