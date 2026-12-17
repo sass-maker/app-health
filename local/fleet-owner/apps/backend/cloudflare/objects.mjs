@@ -57,23 +57,27 @@ export class DashboardState extends StoreState {
     }
     return null;
   }
-  applyStagingCollectorFeed(seedDigest, { family, records }) {
+  applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt }) {
     return this.transaction(() => {
       const runtime = this.runtime();
       if (!this.stagingCollectorsEnabled(runtime) || runtime.stagingSeedDigest !== seedDigest
         || !collectorFamilies.includes(family)) fail('Staging collection is unavailable', 403);
       const key = `cloud:staging-observations:${family}`;
-      const merged = newerCollectorRecords(this.store.getMetadata(key)?.value ?? {}, records);
-      if (merged) {
-        const now = this.now();
-        this.store.setMetadata(key, merged, { now });
-        recordRefreshReceipt(this.store, {
-          family: OUTCOME_SOURCES[family], scope: 'portfolio', runId: `staging-${family}-${Date.parse(now)}`,
-          state: 'succeeded', startedAt: now, finishedAt: now, resultCount: Object.keys(records).length,
-          summary: 'Staging runner observations verified and published',
-        });
-      }
-      return !!merged;
+      const attempt = `cloud:staging-attempt:${family}`;
+      const previous = this.store.getMetadata(attempt)?.value;
+      if (previous && Date.parse(previous) >= Date.parse(finishedAt)) return false;
+      const merged = newerCollectorRecords(this.store.getMetadata(key)?.value ?? {}, records, family);
+      if (merged) this.store.setMetadata(key, merged, { now: finishedAt });
+      this.store.setMetadata(attempt, finishedAt, { now: finishedAt });
+      const resultCount = Object.keys(records).length;
+      recordRefreshReceipt(this.store, {
+        family: OUTCOME_SOURCES[family], scope: 'portfolio', runId: `staging-${family}-${Date.parse(finishedAt)}`,
+        state: !targetCount ? 'unavailable' : resultCount < targetCount ? 'failed' : 'succeeded',
+        startedAt: finishedAt, finishedAt, resultCount,
+        ...(resultCount < targetCount ? { code: 'STAGING_COLLECTION_INCOMPLETE' } : {}),
+        summary: `Staging runner returned ${resultCount} of ${targetCount} targets`,
+      });
+      return true;
     });
   }
   publishStagingRuntime(manifest) {

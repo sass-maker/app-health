@@ -180,8 +180,11 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal(targets.seedDigest,digest);
    assert.deepEqual(targets.targets.domains,[{domain:'fixture.example'}]);
    const current=new Date(Date.now()-60_000).toISOString();
+   const yesterday=new Date(Date.now()-24*60*60_000).toISOString();
+   let nextFinish=Date.now();
    const putFeed=(family,rows,seedDigest=digest)=>exchange.put(`collectors/staging-fixture/${digest}/${family}.json`,
-     JSON.stringify({format:'app-health.staging-observations.v1',stageId:'staging-fixture',seedDigest,family,rows}));
+     JSON.stringify({format:'app-health.staging-observations.v1',stageId:'staging-fixture',seedDigest,family,
+       finishedAt:new Date(nextFinish++).toISOString(),rows}));
    const performanceRow={...targets.targets.performance[0],observedAt:current,chromeVersion:'148.0.0.0',runnerImage:'ubuntu24-fixture',
      desktop:{score:95,lcp:1200,samples:5,lighthouseVersion:'13.0.0'},mobile:{score:90,lcp:2400,samples:5,lighthouseVersion:'13.0.0'}};
    await putFeed('domains',[{domain:'fixture.example',rating:50,observedAt:current}],'0'.repeat(64));
@@ -190,17 +193,30 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const stagedRows=async family=>(await (await stageRequest('/v1/outcomes/'+family)).json()).rows;
    assert.equal((await stagedRows('domains'))[0].signal.value,30);
    assert.equal((await stagedRows('performance'))[0].psi,null);
-   await putFeed('domains',[{domain:'fixture.example',rating:0,observedAt:current}]);
+   await putFeed('domains',[{domain:'fixture.example',rating:45,observedAt:yesterday}]);
    await putFeed('performance',[performanceRow]);
    await putFeed('search',[{...targets.targets.search[0],observedAt:current,impressions:15,clicks:0,ctr:0,position:3,
-     period:{start:'2026-10-01T00:00:00.000Z',end:'2026-10-28T23:59:59.999Z'}}]);
+     period:{start:'2026-10-01T00:00:00.000Z',end:'2026-10-28T23:59:59.999Z'},
+     previousPeriod:{start:'2026-09-03T00:00:00.000Z',end:'2026-09-30T23:59:59.999Z',metrics:[{label:'Search clicks',value:4}]},
+     searchTermSample:{requestedRowLimit:5000,returnedRows:3,retainedRows:0,rowLimitReached:false}}]);
+   assert.equal((await schedule()).status,204);
+   await putFeed('domains',[{domain:'fixture.example',rating:0,observedAt:current}]);
    assert.equal((await schedule()).status,204);
    assert.equal((await stagedRows('domains'))[0].signal.value,0);
-   assert.equal((await stagedRows('search'))[0].clicks.value,0);
+   assert.deepEqual((await stagedRows('domains'))[0].signal.series.map(row=>row.value),[45,0]);
+   const searchRow=(await stagedRows('search'))[0];
+   assert.equal(searchRow.clicks.value,0);
+   assert.equal(searchRow.previousPeriod.metrics[0].value,4);
+   assert.equal(searchRow.searchTermSample.returnedRows,3);
    assert.equal((await stagedRows('performance'))[0].mobile.samples,5);
    await putFeed('domains',[{domain:'fixture.example',rating:99,observedAt}]);
    assert.equal((await schedule()).status,204);
    assert.equal((await stagedRows('domains'))[0].signal.value,0);
+   await putFeed('domains',[]);
+   assert.equal((await schedule()).status,204);
+   const failedDomainFeed=await (await stageRequest('/v1/outcomes/domains')).json();
+   assert.equal(failedDomainFeed.source.state,'failed');
+   assert.equal(failedDomainFeed.rows[0].signal.value,0);
    const alarm=await stage.dispatchFetch('http://localhost/__test',{method:'POST',
      body:JSON.stringify({name:'staging-fixture',method:'runAlarm'})});
    assert.equal(alarm.status,200);

@@ -41,7 +41,9 @@ async function domains(targets, env) {
 
 async function search(targets, env) {
   if (!env.SEARCH_CONSOLE_ACCESS_TOKEN || !env.SEARCH_CONSOLE_QUOTA_PROJECT) throw new Error('Search Console authentication unavailable');
-  const projects = targets.map(target => ({ id: target.projectId, systems: { searchConsole: { surfaceUrl: target.surfaceUrl } } }));
+  const projects = targets.map(target => target.explicit
+    ? { id: target.projectId, systems: { searchConsole: { surfaceUrl: target.surfaceUrl } } }
+    : { id: target.projectId, domains: [new URL(target.surfaceUrl).hostname] });
   const { bundle } = await collectSearchConsoleOutcomes({
     projects, accessToken: env.SEARCH_CONSOLE_ACCESS_TOKEN, quotaProject: env.SEARCH_CONSOLE_QUOTA_PROJECT,
     fetchImpl: fetchWithoutRedirect,
@@ -53,7 +55,8 @@ async function search(targets, env) {
       impressions: metrics.get('Search impressions'), clicks: metrics.get('Search clicks'),
       ctr: metrics.get('Search CTR'), position: metrics.get('Search average position') ?? null,
       dailySeries: row.dailySeries, searchTerms: row.searchTerms.map(term => ({ ...term, query: term.query.slice(0, 256) })),
-      indexInspection: row.indexInspection,
+      indexInspection: row.indexInspection, searchTermSample: row.searchTermSample, previousPeriod: row.previousPeriod,
+      scope: row.scope, providerUrl: row.providerUrl,
     };
   });
 }
@@ -102,6 +105,7 @@ export function measurePerformance(targets, env, { stdio = 'ignore' } = {}) {
       cwd: root, timeout: Math.min(PERFORMANCE_TARGET.targetTimeoutMs, remaining), stdio, killSignal: 'SIGINT',
       env: { PATH: env.PATH, HOME: homedir(), CHROME_PATH: env.CHROME_PATH, TERM: 'dumb', TZ: 'UTC' },
     });
+    if (command.error?.code === 'ETIMEDOUT') continue;
     if (command.error) break;
     if (command.status !== 0) continue;
     const db = new DatabaseSync(join(homedir(), '.psi-swarm', 'history.db'), { readOnly: true });
@@ -121,14 +125,22 @@ async function main([family, input, output], env) {
   const manifest = validateCollectorManifest(JSON.parse(await readFile(input, 'utf8')));
   if (manifest.stageId !== env.FLEET_STAGE_ID) throw new Error('Staging identity mismatch');
   const targets = manifest.targets[family];
-  const rows = targets.length ? await { domains, search, performance: measurePerformance }[family](targets, env) : [];
-  if (targets.length && !rows.length) throw new Error('Collector returned no valid observations');
-  const feed = { format: 'app-health.staging-observations.v1', stageId: manifest.stageId, seedDigest: manifest.seedDigest, family, rows };
-  const qualified = qualifiedCollectorFeed(feed, manifest, new Date().toISOString());
+  const feed = { format: 'app-health.staging-observations.v1', stageId: manifest.stageId, seedDigest: manifest.seedDigest, family };
+  let qualified;
+  try {
+    const rows = targets.length ? await { domains, search, performance: measurePerformance }[family](targets, env) : [];
+    feed.finishedAt = new Date().toISOString();
+    qualified = qualifiedCollectorFeed({ ...feed, rows }, manifest, feed.finishedAt);
+  } catch {
+    feed.finishedAt = new Date().toISOString();
+    qualified = qualifiedCollectorFeed({ ...feed, rows: [] }, manifest, feed.finishedAt);
+  }
   const encoded = JSON.stringify({ ...feed, rows: Object.values(qualified.records) });
   if (Buffer.byteLength(encoded) > collectorFeedLimit) throw new Error('Collector output exceeds limit');
   await writeFile(output, encoded, { flag: 'wx', mode: 0o600 });
-  console.log(`Collected ${rows.length} of ${targets.length} staging targets`);
+  const resultCount = Object.keys(qualified.records).length;
+  console.log(`Collected ${resultCount} of ${targets.length} staging targets`);
+  if (resultCount < targets.length) process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

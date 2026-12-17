@@ -367,6 +367,7 @@ function searchProjection(catalog, configRoot, home, now) {
       futureForm: project.portfolio?.futureForm ?? null,
       domain: target.domain,
       surfaceUrl: target.surfaceUrl,
+      explicitSurface: target.explicit,
       pathScoped: target.explicit && new URL(target.surfaceUrl).pathname !== '/',
       retainedScopes: [...retained.values()],
       status: latest ? (Number(impressions?.value) > 0 ? 'observed' : 'zero-impressions') : 'not-measured',

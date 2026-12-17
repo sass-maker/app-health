@@ -154,7 +154,11 @@ variable `FLEET_STAGING_COLLECTIONS=enabled` when the stage is ready. Configure
 The Google lane uses `FLEET_STAGING_GOOGLE_WIF_PROVIDER`,
 `FLEET_STAGING_GOOGLE_SERVICE_ACCOUNT`, and `FLEET_STAGING_GOOGLE_QUOTA_PROJECT`.
 Restrict that identity federation to this repository's default branch and
-staging environment, and grant the account read access to the measured properties.
+staging environment using the repository ID, the `ref` claim and the
+`environment` claim. Grant the federation principal Workload Identity User on
+the service account. Enable the Search Console API on the quota project, grant
+the service account Service Usage Consumer there, and give it read access to
+the measured Search Console properties.
 
 Domain Rating and Search Console collect daily. PSI Swarm collects weekly on a
 GitHub-hosted Ubuntu runner with five valid samples per preset. Staging records

@@ -47,11 +47,43 @@ function searchDetails(record, period) {
   });
   if (terms.length > 25) throw new Error('Too many Search Console terms');
   const inspection = record.indexInspection;
+  const text = value => typeof value === 'string' ? value.slice(0, 120) : null;
   const indexInspection = ['indexed', 'not-indexed', 'unknown', 'unavailable'].includes(inspection?.state) ? {
     inspectedUrl: record.surfaceUrl, state: inspection.state, lastCrawlTime: canonicalTimestamp(inspection.lastCrawlTime),
-    coverageState: typeof inspection.coverageState === 'string' ? inspection.coverageState.slice(0, 120) : null,
+    coverageState: text(inspection.coverageState), verdict: text(inspection.verdict),
+    robotsTxtState: text(inspection.robotsTxtState), indexingState: text(inspection.indexingState),
+    pageFetchState: text(inspection.pageFetchState), googleCanonical: publicUrl(inspection.googleCanonical),
+    userCanonical: publicUrl(inspection.userCanonical),
+    sitemapUrls: (Array.isArray(inspection.sitemapUrls) ? inspection.sitemapUrls : []).slice(0, 10).map(publicUrl).filter(Boolean),
   } : null;
-  return { dailySeries: daily, searchTerms: terms, indexInspection };
+  const sample = record.searchTermSample;
+  let searchTermSample = null;
+  if (sample != null) {
+    const { requestedRowLimit, returnedRows, retainedRows, rowLimitReached } = sample;
+    if (![requestedRowLimit, returnedRows, retainedRows].every(Number.isSafeInteger)
+      || !numeric(requestedRowLimit, 1, 5000) || !numeric(returnedRows, 0, requestedRowLimit)
+      || !numeric(retainedRows, 0, Math.min(25, returnedRows)) || typeof rowLimitReached !== 'boolean') {
+      throw new Error('Invalid Search Console term sample');
+    }
+    searchTermSample = { requestedRowLimit, returnedRows, retainedRows, rowLimitReached, strategy: 'clicks-and-impressions' };
+    for (const key of ['excludedDiagnosticRows', 'diagnosticImpressions', 'returnedQueryImpressions']) {
+      if (Number.isSafeInteger(sample[key]) && sample[key] >= 0) searchTermSample[key] = sample[key];
+    }
+  }
+  const previous = record.previousPeriod;
+  let previousPeriod = null;
+  if (previous != null) {
+    const fields = new Map([['Search impressions', [0, Number.MAX_SAFE_INTEGER]], ['Search clicks', [0, Number.MAX_SAFE_INTEGER]],
+      ['Search CTR', [0, 100]], ['Search average position', [1, 1_000_000]]]);
+    if (!(readingTime(previous.start) <= readingTime(previous.end) && readingTime(previous.end) < readingTime(period.start))
+      || !Array.isArray(previous.metrics) || previous.metrics.length > fields.size
+      || new Set(previous.metrics.map(metric => metric?.label)).size !== previous.metrics.length
+      || previous.metrics.some(metric => !fields.has(metric?.label) || !numeric(metric.value, ...fields.get(metric.label)))) {
+      throw new Error('Invalid Search Console comparison period');
+    }
+    previousPeriod = { start: previous.start, end: previous.end, metrics: previous.metrics.map(({ label, value }) => ({ label, value })) };
+  }
+  return { dailySeries: daily, searchTerms: terms, indexInspection, searchTermSample, previousPeriod };
 }
 
 export function buildCollectorManifest(stageId, runtime, projection) {
@@ -60,9 +92,9 @@ export function buildCollectorManifest(stageId, runtime, projection) {
   manifest.targets = {
     domains: (outcomes.domains ?? []).filter(row => validHost(row.domain)).map(row => ({ domain: row.domain })),
     search: (outcomes.search ?? []).filter(row => publicUrl(row.surfaceUrl)).map(row => ({
-      projectId: row.projectId, surfaceUrl: publicUrl(row.surfaceUrl),
+      projectId: row.projectId, surfaceUrl: publicUrl(row.surfaceUrl), explicit: row.explicitSurface ?? row.pathScoped === true,
     })),
-    performance: (outcomes.performance ?? []).filter(row => row.audience === 'public' && publicUrl(row.url)).map(row => ({
+    performance: (outcomes.performance ?? []).filter(row => publicUrl(row.url)).map(row => ({
       projectId: row.projectId, url: publicUrl(row.url),
     })),
   };
@@ -77,16 +109,19 @@ export function validateCollectorManifest(manifest) {
     if (!Array.isArray(rows) || rows.length > 100 || rows.some(row => {
       if (family === 'domains') return !validHost(row?.domain);
       const url = family === 'search' ? row?.surfaceUrl : row?.url;
-      return !/^[a-z0-9][a-z0-9-]{0,99}$/.test(row?.projectId ?? '') || !url || publicUrl(url) !== url;
+      return !/^[a-z0-9][a-z0-9-]{0,99}$/.test(row?.projectId ?? '') || !url || publicUrl(url) !== url
+        || (family === 'search' && typeof row.explicit !== 'boolean');
     }) || new Set(rows.map(row => targetKey(family, row))).size !== rows.length) throw new Error('Invalid staging collector targets');
   }
   return manifest;
 }
 
 export function qualifiedCollectorFeed(feed, manifest, now) {
+  const finishedAt = canonicalTimestamp(feed?.finishedAt);
   if (feed?.format !== 'app-health.staging-observations.v1' || feed.stageId !== manifest.stageId
     || feed.seedDigest !== manifest.seedDigest || !collectorFamilies.includes(feed.family)
-    || !Array.isArray(feed.rows) || feed.rows.length > 100) throw new Error('Invalid staging collector feed');
+    || !Array.isArray(feed.rows) || feed.rows.length > 100 || !finishedAt
+    || readingTime(finishedAt) > Date.parse(now) + 5 * 60_000) throw new Error('Invalid staging collector feed');
   const { family } = feed;
   const targets = new Map(manifest.targets[family].map(row => [targetKey(family, row), row]));
   const seen = new Set();
@@ -96,11 +131,11 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
     const target = targets.get(id);
     const { observedAt } = record ?? {};
     const observed = readingTime(observedAt);
-    if (!target || seen.has(id) || !Number.isFinite(observed) || observed > Date.parse(now) + 5 * 60_000) {
+    if (!target || seen.has(id) || !Number.isFinite(observed) || observed > readingTime(finishedAt)) {
       throw new Error('Invalid staging observation attribution');
     }
     seen.add(id);
-    const copy = { ...target, observedAt };
+    const copy = { ...target, observedAt: canonicalTimestamp(observedAt) };
     if (family === 'domains') {
       if (!numeric(record.rating, 0, 100)) throw new Error('Invalid Domain Rating observation');
       copy.rating = record.rating;
@@ -111,7 +146,15 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
         || !(readingTime(period?.start) <= readingTime(period?.end) && readingTime(period.end) <= observed)) {
         throw new Error('Invalid Search Console observation');
       }
-      Object.assign(copy, { clicks, impressions, ctr, position, period: { start: period.start, end: period.end } }, searchDetails(record, period));
+      let providerUrl = null;
+      try {
+        const url = new URL(record.providerUrl);
+        if (url.origin === 'https://search.google.com' && url.pathname.startsWith('/search-console')
+          && !url.username && !url.password && url.href.length <= 1200) providerUrl = url.href;
+      } catch { /* Keep provider navigation empty for a missing link. */ }
+      const scope = typeof record.scope === 'string' && record.scope.length <= 1200 ? record.scope : null;
+      Object.assign(copy, { clicks, impressions, ctr, position, scope, providerUrl, period: { start: period.start, end: period.end } },
+        searchDetails(record, period));
     } else {
       if (record.url !== target.url) throw new Error('Invalid Lighthouse URL attribution');
       if (!/^\d+\.\d+\.\d+\.\d+$/.test(record.chromeVersion ?? '') || !/^[a-z0-9._-]{1,100}$/i.test(record.runnerImage ?? '')) {
@@ -130,12 +173,21 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
     }
     results[id] = copy;
   }
-  return { family, records: results };
+  return { family, records: results, targetCount: targets.size, finishedAt };
 }
 
-export function newerCollectorRecords(current, incoming) {
+function ratingSeries(points, observedAt, value) {
+  const day = observedAt.slice(0, 10);
+  return [...points.filter(point => point.observedAt.slice(0, 10) !== day), { observedAt, value }]
+    .sort((left, right) => readingTime(left.observedAt) - readingTime(right.observedAt)).slice(-60);
+}
+
+export function newerCollectorRecords(current, incoming, family) {
   const changed = Object.entries(incoming).filter(([key, row]) =>
     !Object.hasOwn(current, key) || readingTime(row.observedAt) > readingTime(current[key].observedAt));
+  if (family === 'domains') {
+    for (const [key, row] of changed) row.series = ratingSeries(current[key]?.series ?? [], row.observedAt, row.rating);
+  }
   return changed.length ? { ...current, ...Object.fromEntries(changed) } : null;
 }
 
@@ -153,19 +205,22 @@ export function overlayStagingObservations(store, payload, now) {
       if (family === 'domains') return {
         ...row, observedAt, status: observationFreshness(observedAt, now, EVIDENCE_POLICIES.drank.maximumAgeMs) === 'current' ? 'fresh' : 'stale',
         provider: 'Ahrefs', provenance: 'provider',
-        signal: { ...signal('Domain rating', latest.rating), series: [
-          ...(row.signal?.series ?? []), { observedAt, value: latest.rating },
-        ].slice(-60) },
+        signal: { ...signal('Domain rating', latest.rating), series: (latest.series ?? [{ observedAt, value: latest.rating }]).reduce(
+          (series, point) => ratingSeries(series, point.observedAt, point.value),
+          row.provider === 'Ahrefs' ? (row.signal?.series ?? []).filter(point => Number.isFinite(readingTime(point.observedAt))) : [],
+        ) },
       };
       if (family === 'search') {
         const series = key => latest.dailySeries.map(point => ({ observedAt: `${point.date}T12:00:00.000Z`, value: point[key] }));
         const searchSignal = (key, label) => latest[key] === null ? null : { ...signal(label, latest[key]), series: series(key) };
         return {
           ...row, observedAt, provider: 'google-search-console', provenance: 'provider', period: latest.period,
+          scope: latest.scope, providerUrl: latest.providerUrl,
           status: latest.impressions ? 'observed' : 'zero-impressions',
           impressions: searchSignal('impressions', 'Search impressions'), clicks: searchSignal('clicks', 'Search clicks'),
           ctr: searchSignal('ctr', 'Search CTR'), averagePosition: searchSignal('position', 'Search average position'),
-          previousPeriod: null, indexInspection: latest.indexInspection, searchTerms: latest.searchTerms, searchTermSample: null,
+          previousPeriod: latest.previousPeriod, indexInspection: latest.indexInspection,
+          searchTerms: latest.searchTerms, searchTermSample: latest.searchTermSample,
         };
       }
       const lab = (preset, label) => ({

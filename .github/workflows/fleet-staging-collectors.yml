@@ -87,6 +87,7 @@ jobs:
           create_credentials_file: false
           export_environment_variables: false
       - name: Collect bounded staging observations
+        id: measure
         env:
           AHREFS_PUBLIC_API_KEY: ${{ matrix.family == 'domains' && secrets.FLEET_STAGING_AHREFS_PUBLIC_API_KEY || '' }}
           SEARCH_CONSOLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
@@ -102,6 +103,7 @@ jobs:
           fi
           node local/fleet-owner/scripts/run-staging-collector.mjs "$COLLECTOR_FAMILY" "$RUNNER_TEMP/fleet-staging-targets.json" "$RUNNER_TEMP/fleet-staging-observations.json"
       - name: Publish observations to the private staging exchange
+        if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.FLEET_STAGING_R2_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.FLEET_STAGING_R2_KEY_SECRET }}
@@ -109,6 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           file="$RUNNER_TEMP/fleet-staging-observations.json"
+          [[ -f "$file" ]] || exit 0
           digest=$(jq -er .seedDigest "$file" 2>/dev/null)
           [[ "$digest" =~ ^[a-f0-9]{64}$ && "$COLLECTOR_FAMILY" =~ ^(domains|search|performance)$ ]]
           key="collectors/${FLEET_STAGE_ID}/${digest}/${COLLECTOR_FAMILY}.json"
