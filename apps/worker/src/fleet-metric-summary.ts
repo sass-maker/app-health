@@ -14,6 +14,10 @@ const activeCatalog = `
   JOIN apps ON apps.id = catalog.app_id AND apps.archived_at IS NULL
   WHERE catalog.workspace_id = ?
 `;
+const projectsAreActive = `NOT EXISTS (
+  SELECT json_extract(value, '$.catalog_id') FROM json_each(?)
+  EXCEPT ${activeCatalog}
+)`;
 
 export async function handleFleetMetricSummary(
   request: Request,
@@ -39,6 +43,30 @@ export async function handleFleetMetricSummary(
   }
 }
 
+async function readFleetMetrics(db: D1DatabaseLike, workspaceId: string) {
+  const snapshot = await db
+    .prepare(
+      'SELECT generated_at, projects_json FROM workspace_fleet_metric_summaries WHERE workspace_id = ?',
+    )
+    .bind(workspaceId)
+    .first<{ generated_at: number; projects_json: string }>();
+  if (!snapshot) return json(200, { snapshot: null });
+  const active = await db.prepare(activeCatalog).bind(workspaceId).all<{ catalog_id: string }>();
+  const allowed = new Set(active.results.map((project) => project.catalog_id));
+  const parsed = FleetMetricSummaryV1.parse({
+    schema_version: 1,
+    source: 'fleet-local',
+    generated_at: snapshot.generated_at,
+    projects: JSON.parse(snapshot.projects_json),
+  });
+  return json(200, {
+    snapshot: {
+      ...parsed,
+      projects: parsed.projects.filter((project) => allowed.has(project.catalog_id)),
+    },
+  });
+}
+
 async function fleetMetricResponse(
   request: Request,
   url: URL,
@@ -46,31 +74,7 @@ async function fleetMetricResponse(
   workspaceId: string,
   now: number,
 ) {
-  const stored = () =>
-    db
-      .prepare(
-        'SELECT generated_at, projects_json FROM workspace_fleet_metric_summaries WHERE workspace_id = ?',
-      )
-      .bind(workspaceId)
-      .first<{ generated_at: number; projects_json: string }>();
-  if (request.method === 'GET') {
-    const snapshot = await stored();
-    if (!snapshot) return json(200, { snapshot: null });
-    const active = await db.prepare(activeCatalog).bind(workspaceId).all<{ catalog_id: string }>();
-    const allowed = new Set(active.results.map((project) => project.catalog_id));
-    const parsed = FleetMetricSummaryV1.parse({
-      schema_version: 1,
-      source: 'fleet-local',
-      generated_at: snapshot.generated_at,
-      projects: JSON.parse(snapshot.projects_json),
-    });
-    return json(200, {
-      snapshot: {
-        ...parsed,
-        projects: parsed.projects.filter((project) => allowed.has(project.catalog_id)),
-      },
-    });
-  }
+  if (request.method === 'GET') return readFleetMetrics(db, workspaceId);
   if (request.method !== 'PUT') return json(405, { error: 'Method not allowed' });
   if (request.headers.get('origin') !== url.origin)
     return json(403, { error: 'Fleet metric imports must come from this dashboard origin' });
@@ -103,10 +107,7 @@ async function fleetMetricResponse(
       `
     INSERT INTO workspace_fleet_metric_summaries (workspace_id, generated_at, projects_json)
     SELECT ?, ?, ?
-    WHERE NOT EXISTS (
-      SELECT json_extract(value, '$.catalog_id') FROM json_each(?)
-      EXCEPT ${activeCatalog}
-    )
+    WHERE ${projectsAreActive}
     ON CONFLICT(workspace_id) DO UPDATE SET
       generated_at = excluded.generated_at, projects_json = excluded.projects_json
     WHERE excluded.generated_at > workspace_fleet_metric_summaries.generated_at
@@ -120,10 +121,7 @@ async function fleetMetricResponse(
       .prepare(
         `SELECT generated_at FROM workspace_fleet_metric_summaries
          WHERE workspace_id = ? AND generated_at = ? AND projects_json = ?
-         AND NOT EXISTS (
-           SELECT json_extract(value, '$.catalog_id') FROM json_each(?)
-           EXCEPT ${activeCatalog}
-         )`,
+         AND ${projectsAreActive}`,
       )
       .bind(workspaceId, generatedAt, projectsJson, projectsJson, workspaceId)
       .first<{ generated_at: number }>();
