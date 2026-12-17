@@ -1167,6 +1167,7 @@ function brandCollectionHistory(collections: JsonRecord[]) {
 }
 
 function brandCommunityComposer(projectId: string, view: JsonRecord, project: JsonRecord, refresh: () => Promise<void>) {
+  const preview = document.body.dataset.fleetPreview === "true";
   const section = element("section", { class: "brand-evidence__group" }, [
     element("p", { class: "measurement-boundary-note", "data-owner-mutation": "" }, ["Paste your product URL to find relevant subreddits, prepare post drafts, and find threads where you can contribute."]),
   ]);
@@ -1232,6 +1233,8 @@ function brandCommunityComposer(projectId: string, view: JsonRecord, project: Js
     const draftForm = element("form", { class: "brand-evidence__draft" });
     const title = createUiControl("input", { name: "title", type: "text", maxlength: "300" }); title.value = draft.title ?? "";
     const body = createUiControl("textarea", { name: "body", rows: "8", required: "", maxlength: "8000" }); body.value = draft.body;
+    title.readOnly = preview;
+    body.readOnly = preview;
     const saved = element("span", { role: "status", class: "measurement-boundary-note" });
     const save = createUiControl("button", { type: "submit", class: "secondary-action" }, ["Save edits"], { variant: "outline" });
     const copy = createUiControl("button", { type: "button", class: "secondary-action" }, [draft.kind === "post" ? "Copy post" : "Copy comment"], { variant: "outline" });
@@ -1251,9 +1254,11 @@ function brandCommunityComposer(projectId: string, view: JsonRecord, project: Js
     );
     if (draft.kind === "post") draftForm.append(element("label", {}, [element("span", {}, ["Post title"]), title]));
     draftForm.append(element("label", {}, [element("span", {}, [draft.kind === "post" ? "Post body" : "Comment"]), body]),
-      element("div", { class: "brand-evidence__buttons" }, [save, copy, saved]));
+      element("div", { class: "brand-evidence__buttons" }, [preview ? null : save, copy, saved]));
     draftForm.addEventListener("submit", async (event) => {
-      event.preventDefault(); save.disabled = true;
+      event.preventDefault();
+      if (preview) return;
+      save.disabled = true;
       try {
         await api(brandEvidencePath(projectId, `/briefs/${encodeURIComponent(brief.id)}/drafts/${encodeURIComponent(draft.id)}`), {
           method: "POST", body: JSON.stringify({ title: title.value, body: body.value }),
