@@ -3,7 +3,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { previewDatabasePaths } from '../../../scripts/owner-preview.mjs';
 
-import { dashboardRegistryIdentity, loadDashboardProjects, loadProjectCollections } from '../lib/dashboard-backend/registry.mjs';
+import {
+  dashboardRegistryIdentity, loadDashboardProjects, loadProjectCollections, resolveDashboardRegistryPath,
+} from '../lib/dashboard-backend/registry.mjs';
 import { ownerListenerConfiguration, startOwnerListeners } from '../lib/dashboard-backend/owner-listeners.mjs';
 import { createMetricRunController } from '../lib/dashboard-backend/metric-runs.mjs';
 import {
@@ -62,8 +64,9 @@ const preview = process.env.APP_HEALTH_OWNER_PREVIEW === '1';
 if (preview && command !== 'serve') throw new Error('Preview mode only supports serving the workspace.');
 if (preview && hostedConfig) throw new Error('The Fleet workspace preview is local only.');
 const databases = preview ? previewDatabasePaths(process.env) : process.env;
-const projectsProvider = () => loadDashboardProjects();
-const projectCollectionsProvider = () => loadProjectCollections();
+const registryPath = resolveDashboardRegistryPath();
+const projectsProvider = () => loadDashboardProjects(registryPath);
+const projectCollectionsProvider = () => loadProjectCollections(registryPath);
 const projects = projectsProvider();
 const store = new DashboardStore({
   databasePath: databases.DASHBOARD_DB || process.env.FOUNDER_CONTROL_DB || defaultDatabasePath(),
@@ -159,7 +162,7 @@ if (command === 'status') {
     prefillEvidence,
     projectsProvider,
     projectCollectionsProvider,
-    registryIdentity: dashboardRegistryIdentity(),
+    registryIdentity: dashboardRegistryIdentity(registryPath),
     readinessObservationProvider: (currentProjects) => [
       ...usageObservations(currentProjects, readUsageEvidence()),
       ...providerRevenueObservations(currentProjects, readProviderRevenueEvidence()),

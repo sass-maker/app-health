@@ -50,6 +50,10 @@ function collectionWebsiteLabel(project, policy, websiteUrl) {
   return `${url.hostname}${url.pathname.replace(/\/+$/, '')}`;
 }
 
+export function resolveDashboardRegistryPath(registryPath = defaultRegistryPath) {
+  return realpathSync(registryPath);
+}
+
 export function dashboardRegistryIdentity(registryPath = defaultRegistryPath) {
   try {
     const registry = realpathSync(registryPath);
