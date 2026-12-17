@@ -6,6 +6,7 @@ const dashboardBackendDevUrl = process.env.DASHBOARD_BACKEND_DEV_URL ?? "http://
 
 export default defineConfig({
   output: "static",
+  devToolbar: { enabled: false },
   integrations: [react()],
   build: {
     inlineStylesheets: "always"
