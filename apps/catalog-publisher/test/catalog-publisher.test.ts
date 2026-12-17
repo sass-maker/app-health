@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import process from 'node:process';
-import { publishOnce, publisherRequest } from '../src/catalog-publisher.js';
+import { publishOnce, publisherRequest, type CatalogProjection } from '../src/catalog-publisher.js';
+import { publishFleetMetrics } from '../src/fleet-metrics-publisher.js';
+import { fleetRegistryIdentity } from '../../../local/fleet-owner/scripts/registry-identity.mjs';
 
 afterEach(() => vi.unstubAllGlobals());
 const id = '11111111-1111-4111-8111-111111111111';
@@ -240,4 +242,50 @@ it('distinguishes inactive credentials and owner review from transient conflicts
   vi.stubGlobal('fetch', get);
   await expect(publishOnce(f.config, secret, 0)).rejects.toMatchObject({ code: 'review_required' });
   expect(get).toHaveBeenCalledOnce();
+});
+
+it('keeps the confirmed source if the catalog alias changes before a metrics upload', async () => {
+  const f = await fixture();
+  const alias = join(f.directory, 'pairing.json');
+  const replacement = join(f.directory, 'other-projects.json');
+  const nextAlias = join(f.directory, 'next-pairing.json');
+  await writeFile(replacement, JSON.stringify(canonical()));
+  await symlink(f.catalog, alias);
+  await symlink(replacement, nextAlias);
+  const config = { ...f.config, catalog: alias };
+  let switched = false;
+  const fetcher = vi.fn(async (url: string | URL | Request, options?: RequestInit) => {
+    const address = String(url);
+    if (address.endsWith('/fleet-metrics')) {
+      if (options?.method === 'POST') throw new Error('Unexpected upload');
+      return Response.json({ publisher_id: id, enabled: true });
+    }
+    if (address === 'http://127.0.0.1:4187/v1/readiness') {
+      return Response.json(
+        {},
+        { headers: { 'x-app-health-fleet-registry': fleetRegistryIdentity(replacement) } },
+      );
+    }
+    if (!switched && address.endsWith('/v1/catalog/publisher') && options?.method === 'GET') {
+      switched = true;
+      await rename(nextAlias, alias);
+    }
+    return f.fetcher(url, options);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  let confirmed!: CatalogProjection;
+  await publishOnce(config, secret, 0, {
+    verified: () => undefined,
+    projected: (catalog) => {
+      confirmed = catalog;
+    },
+  });
+  expect(confirmed.identity).toBe(fleetRegistryIdentity(f.catalog));
+  expect(confirmed.identity).not.toBe(fleetRegistryIdentity(alias));
+  await expect(publishFleetMetrics(config, secret, confirmed)).rejects.toThrow('different catalog');
+  expect(
+    fetcher.mock.calls.filter(
+      ([url, options]) => String(url).endsWith('/fleet-metrics') && options?.method === 'POST',
+    ),
+  ).toHaveLength(0);
 });

@@ -58,6 +58,7 @@ it.each([200, 503])(
     await act(async () => complete(Response.json({ publishers }, { status })));
     expect(screen.getByRole('button', { name: 'Disable Fleet metrics sync' })).toBeVisible();
     expect(screen.getByText(/Fleet metrics setting saved/)).toBeVisible();
+    expect(screen.getByText(/Fleet metrics sync is enabled/)).toBeVisible();
     expect(fetch).toHaveBeenCalledTimes(3);
   },
 );

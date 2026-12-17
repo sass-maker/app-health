@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 
+export function resolveFleetIdentity(sourcePath) {
+  const path = realpathSync(sourcePath)
+  return { path, identity: createHash('sha256').update(path).digest('hex') }
+}
+
 export function fleetRegistryIdentity(registryPath) {
-  return createHash('sha256').update(realpathSync(registryPath)).digest('hex')
+  return resolveFleetIdentity(registryPath).identity
 }

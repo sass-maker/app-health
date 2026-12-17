@@ -261,8 +261,9 @@ function PublisherConnections({
             </Button>
           ) : null}
           {!publisher.revoked_at ? (
-            <p className="text-muted-foreground">
-              Fleet metrics sync requires the current Mac publisher.
+            <p role="status" className="text-muted-foreground">
+              Fleet metrics sync is {publisher.fleet_metrics_enabled ? 'enabled' : 'disabled'}. The
+              current Mac publisher and dashboard are required.
             </p>
           ) : null}
           {!publisher.revoked_at ? (
