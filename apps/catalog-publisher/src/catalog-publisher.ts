@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { resolveFleetIdentity } from '../../../local/fleet-owner/scripts/registry-identity.mjs';
+import {
+  fleetMeasurementScope,
+  resolveFleetIdentity,
+} from '../../../local/fleet-owner/scripts/registry-identity.mjs';
 import {
   CatalogPublisherEnrollmentResponseV1,
   CatalogPublisherStatusV1,
@@ -157,12 +160,11 @@ async function sourceProjection(path: string, stableDelay: number) {
   }
   if (!first.equals(second)) throw new PublisherFailure('source_unavailable');
   try {
+    const catalog = JSON.parse(second.toString('utf8')) as { projects: unknown[] };
     return {
-      projection: await projectCanonicalCatalogWithRevisions(
-        JSON.parse(second.toString('utf8')),
-        null,
-      ),
+      projection: await projectCanonicalCatalogWithRevisions(catalog, null),
       identity: source.identity,
+      measurementScope: fleetMeasurementScope(catalog.projects),
     };
   } catch {
     throw new PublisherFailure('invalid_catalog');
@@ -174,7 +176,12 @@ export async function checkCatalogSource(path: string) {
   return { state: 'source_readable', count: projection.projects.length };
 }
 
-export type CatalogProjection = { hash: string; identity: string; ids: string[] };
+export type CatalogProjection = {
+  hash: string;
+  identity: string;
+  measurementScope: string;
+  ids: string[];
+};
 
 export async function publishOnce(
   config: PublisherConfig,
@@ -198,13 +205,14 @@ export async function publishOnce(
     throw failure;
   }
   for (let retry = 0; retry < 2; retry += 1) {
-    const { projection, identity } = source;
+    const { projection, identity, measurementScope } = source;
     const projectedHash = createHash('sha256')
       .update(JSON.stringify({ projects: projection.projects, monitoring: projection.monitoring }))
       .digest('hex');
     confirmation?.projected?.({
       hash: projectedHash,
       identity,
+      measurementScope,
       ids: projection.projects.map((project) => project.catalog_id),
     });
     const scopeHash = createHash('sha256')

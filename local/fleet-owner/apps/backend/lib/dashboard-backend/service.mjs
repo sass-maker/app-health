@@ -362,8 +362,12 @@ export function createDashboardHandler({
       const registry = clarityRegistryProvider();
       clarity = Object.fromEntries(projections.projects.map((project) => [project.id, readClarityProjection(store, project.id, registry)]));
     } catch { /* Missing Clarity configuration must not hide independent evidence. */ }
-    const currentEvidence = readinessObservations(projections.projects, cachedDashboardProjection(projections, observedAt), clarity);
-    return buildReadinessProjection({ ...projections, uiCoverage: readUiLibraryCoverage(), coverageProvider: uiLibraryCoverage, generatedAt: observedAt, observations: [...currentEvidence, ...readinessObservationProvider(projections.projects)] });
+    const dashboard = cachedDashboardProjection(projections, observedAt);
+    const currentEvidence = readinessObservations(projections.projects, dashboard, clarity);
+    const readiness = buildReadinessProjection({ ...projections, uiCoverage: readUiLibraryCoverage(), coverageProvider: uiLibraryCoverage, generatedAt: observedAt, observations: [...currentEvidence, ...readinessObservationProvider(projections.projects)] });
+    return dashboard.fleetMeasurementScope
+      ? { ...readiness, fleetMeasurementScope: dashboard.fleetMeasurementScope }
+      : readiness;
   };
   const handleLocalMcpReadInternal = (url, method, request, response) => {
     if (!localMcpEnabled) return json(response, 404, { error: 'route not found' });

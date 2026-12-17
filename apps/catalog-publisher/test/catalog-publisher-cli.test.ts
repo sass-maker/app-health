@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { runCatalogPublisher } from '../src/catalog-publisher-cli.js';
-import { fleetRegistryIdentity } from '../../../local/fleet-owner/scripts/registry-identity.mjs';
+import {
+  fleetMeasurementScope,
+  fleetRegistryIdentity,
+} from '../../../local/fleet-owner/scripts/registry-identity.mjs';
 
 afterEach(() => vi.unstubAllGlobals());
 const id = '11111111-1111-4111-8111-111111111111';
@@ -25,7 +28,7 @@ const source = {
     },
   ],
 };
-async function fixture(metricsEnabled = false, matchRegistry = true) {
+async function fixture(metricsEnabled = false, matchRegistry = true, matchScope = true) {
   const home = await mkdtemp(join(tmpdir(), 'catalog-publisher-cli-'));
   const bundle = join(home, 'build');
   await mkdir(bundle);
@@ -81,6 +84,7 @@ async function fixture(metricsEnabled = false, matchRegistry = true) {
         return Response.json(
           {
             schemaVersion: 'readiness.two-category.v1',
+            fleetMeasurementScope: matchScope ? fleetMeasurementScope(source.projects) : 'stale',
             generatedAt: new Date(now).toISOString(),
             privateNotes: 'PRIVATE_CANARY',
             projects: [
@@ -404,19 +408,25 @@ it('keeps verified catalog status when the optional metrics status cannot be sav
   });
 });
 
-it('declines to send observations collected by an unrelated local registry', async () => {
-  const f = await fixture(true, false);
-  await runCatalogPublisher(['pair', '--catalog', f.catalog], f.host);
-  await runCatalogPublisher(['run'], f.host);
-  const requests = vi.mocked(fetch).mock.calls;
-  expect(
-    requests.some(
-      ([url, init]) => String(url).endsWith('/fleet-metrics') && init?.method === 'POST',
-    ),
-  ).toBe(false);
-  expect(
-    JSON.parse(await readFile(join(f.directory, 'fleet-metrics-status.json'), 'utf8')),
-  ).toMatchObject({
-    state: 'unavailable',
-  });
-});
+it.each([
+  { matchRegistry: false, matchScope: true },
+  { matchRegistry: true, matchScope: false },
+])(
+  'declines unrelated or stale local registry data (%o)',
+  async ({ matchRegistry, matchScope }) => {
+    const f = await fixture(true, matchRegistry, matchScope);
+    await runCatalogPublisher(['pair', '--catalog', f.catalog], f.host);
+    await runCatalogPublisher(['run'], f.host);
+    const requests = vi.mocked(fetch).mock.calls;
+    expect(
+      requests.some(
+        ([url, init]) => String(url).endsWith('/fleet-metrics') && init?.method === 'POST',
+      ),
+    ).toBe(false);
+    expect(
+      JSON.parse(await readFile(join(f.directory, 'fleet-metrics-status.json'), 'utf8')),
+    ).toMatchObject({
+      state: 'unavailable',
+    });
+  },
+);

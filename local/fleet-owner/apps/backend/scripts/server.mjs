@@ -6,6 +6,7 @@ import { previewDatabasePaths } from '../../../scripts/owner-preview.mjs';
 import {
   dashboardRegistryIdentity, loadDashboardProjects, loadProjectCollections, resolveDashboardRegistryPath,
 } from '../lib/dashboard-backend/registry.mjs';
+import { buildDashboardProjection } from '../lib/dashboard-projection.mjs';
 import { ownerListenerConfiguration, startOwnerListeners } from '../lib/dashboard-backend/owner-listeners.mjs';
 import { createMetricRunController } from '../lib/dashboard-backend/metric-runs.mjs';
 import {
@@ -162,6 +163,7 @@ if (command === 'status') {
     prefillEvidence,
     projectsProvider,
     projectCollectionsProvider,
+    projectionProvider: (options) => buildDashboardProjection({ ...options, registryPath }),
     registryIdentity: dashboardRegistryIdentity(registryPath),
     readinessObservationProvider: (currentProjects) => [
       ...usageObservations(currentProjects, readUsageEvidence()),
