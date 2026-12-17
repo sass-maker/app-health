@@ -466,6 +466,19 @@ test('collector refuses unwired projects and persists only the sanitized snapsho
     now: '2026-09-04T08:00:00.001Z',
   });
   assert.equal(overdueRefresh.state, 'stale');
+
+  metadata.set('evidence-refresh:clarity:wired', {
+    state: 'running',
+    lastAttemptAt: '2026-09-04T08:00:00.000Z',
+  });
+  assert.equal(readClarityProjection(store, 'wired', registry(), {
+    now: '2026-09-04T09:00:00.000Z',
+  }).state, 'refreshing');
+  const abandoned = readClarityProjection(store, 'wired', registry(), {
+    now: '2026-09-04T15:00:00.000Z',
+  });
+  assert.equal(abandoned.state, 'failed');
+  assert.equal(metadata.get('evidence-refresh:clarity:wired').state, 'running');
 });
 
 test('fleet status accounts for every identity without resolving tokens or calling Clarity', async () => {

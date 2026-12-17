@@ -1,6 +1,7 @@
 ---
 import { BrandEvidenceControls } from "../components/DashboardControls";
 import DashboardLayout from "../components/DashboardLayout.astro";
+const preview = process.env.APP_HEALTH_OWNER_PREVIEW === "1";
 ---
 
 <DashboardLayout
@@ -10,7 +11,7 @@ import DashboardLayout from "../components/DashboardLayout.astro";
   view="ai-awareness"
 >
   <div slot="meta" class="page-head__meta">
-    <span class="measurement-boundary-note">Private owner workspace · original evidence and editable drafts</span>
+    <span class="measurement-boundary-note">{preview ? "Saved evidence and drafts" : "Private owner workspace · original evidence and editable drafts"}</span>
   </div>
   <nav class="section-jumps" aria-label="Evidence sections"><a href="#brand-evidence-title">Brand awareness</a><a href="#ai-awareness-title">Core awareness</a><a href="#geo-awareness-title">Organic ranking</a></nav>
   <section class="owner-section owner-section--directory" aria-labelledby="brand-evidence-title">

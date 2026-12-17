@@ -1075,8 +1075,17 @@ async function brandGrowth(projectId: string, refresh: () => Promise<void>) {
 function brandEvidenceSetup(projectId: string, view: JsonRecord, project: JsonRecord, refresh: () => Promise<void>) {
   if (document.body.dataset.fleetPreview === "true") {
     const prompts = view.prompts ?? [];
-    return brandEvidenceGroup("Saved prompts", prompts.length, element("ul", { class: "brand-evidence__list" },
-      prompts.map((prompt: JsonRecord) => element("li", {}, [prompt.promptText]))));
+    const profile = view.profile ?? {};
+    return createUiControl("details", { class: "brand-evidence__setup" }, [
+      createUiControl("summary", {}, ["Saved monitoring settings"]),
+      element("div", { class: "disclosure-content" }, [
+        element("p", {}, [`Other brand names: ${(profile.aliases ?? []).join(", ") || "None saved"}`]),
+        element("p", {}, [`Topics to watch: ${(profile.keywords ?? []).join(", ") || "None saved"}`]),
+        element("p", {}, [`Reddit communities: ${(profile.communities ?? []).join(", ") || "None saved"}`]),
+        brandEvidenceGroup("Saved prompts", prompts.length, element("ul", { class: "brand-evidence__list" },
+          prompts.map((prompt: JsonRecord) => element("li", {}, [prompt.promptText])))),
+      ]),
+    ]);
   }
   const profile = view.profile ?? {};
   const details = createUiControl("details", { class: "brand-evidence__setup" });
@@ -1159,9 +1168,9 @@ function brandCollectionHistory(collections: JsonRecord[]) {
 
 function brandCommunityComposer(projectId: string, view: JsonRecord, project: JsonRecord, refresh: () => Promise<void>) {
   const section = element("section", { class: "brand-evidence__group" }, [
-    element("p", { class: "measurement-boundary-note" }, ["Paste your product URL to find relevant subreddits, prepare post drafts, and find threads where you can contribute."]),
+    element("p", { class: "measurement-boundary-note", "data-owner-mutation": "" }, ["Paste your product URL to find relevant subreddits, prepare post drafts, and find threads where you can contribute."]),
   ]);
-  const form = element("form", { class: "brand-evidence__prompt-form" });
+  const form = element("form", { class: "brand-evidence__prompt-form", "data-owner-mutation": "" });
   const url = createUiControl("input", { type: "url", name: "websiteUrl", required: "", placeholder: "https://your-product.com" });
   url.value = view.profile?.brandUrl ?? project.websiteUrl ?? "";
   const submit = createUiControl("button", { type: "submit", class: "secondary-action" }, ["Find communities and prepare drafts"], { variant: "outline" });
@@ -1180,7 +1189,10 @@ function brandCommunityComposer(projectId: string, view: JsonRecord, project: Js
   });
   section.append(form);
   const brief = (view.communityBriefs ?? [])[0];
-  if (!brief) return section;
+  if (!brief) {
+    section.append(element("p", {}, ["No community brief has been saved."]));
+    return section;
+  }
   section.append(element("p", { class: "measurement-boundary-note" }, [
     brief.message ?? "Saved community brief", ` · ${formatted(brief.preparedAt)}`,
   ]));
@@ -1311,7 +1323,7 @@ async function renderBrandEvidence() {
     replace("brand-evidence", element("div", { class: "brand-evidence" }, [
       brandEvidenceSummary(view),
       brandEvidenceProfile(view.profile),
-      createUiControl("details", { class: "brand-evidence__group", "data-owner-mutation": "" }, [createUiControl("summary", {}, ["Find communities and prepare a contribution"]), element("div", { class: "disclosure-content" }, [brandCommunityComposer(projectId, view, project, show)])]),
+      createUiControl("details", { class: "brand-evidence__group" }, [createUiControl("summary", {}, [document.body.dataset.fleetPreview === "true" ? "Saved community research" : "Find communities and prepare a contribution"]), element("div", { class: "disclosure-content" }, [brandCommunityComposer(projectId, view, project, show)])]),
       brandEvidenceSetup(projectId, view, project, show),
       view.profile && !view.readiness?.api?.ready ? element("p", { class: "measurement-boundary-note" }, ["API checks need an available model connection. Web evidence and saved history remain available."]) : null,
       brandEvidenceGroup("Collection history", (view.collections ?? []).length, brandCollectionHistory(view.collections ?? [])),
@@ -1820,7 +1832,7 @@ function bindPortfolioRefresh() {
 async function start() {
   const view = document.body.dataset.dashboardView;
   if (!view) return;
-  startLocalUsageTracking({ document, window });
+  if (document.body.dataset.fleetPreview !== "true") startLocalUsageTracking({ document, window });
   document.querySelector<HTMLButtonElement>("[data-usage-export]")?.addEventListener("click", () => {
     downloadLocalUsageBundle(document, window);
   });

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { EVIDENCE_POLICIES } from './evidence-freshness.mjs';
+import { ABANDONED_RUN_FAILURE, EVIDENCE_POLICIES, isAbandonedRefreshReceipt } from './evidence-freshness.mjs';
 
 const API_URL = 'https://www.clarity.ms/export-data/api/v1/project-live-insights';
 const REGISTRY_SCHEMA = 'fleet.clarity-registry.v2';
@@ -453,7 +453,8 @@ export function readClarityProjection(
   const receiptIsLatest = !snapshot?.observedAt
     || !receipt?.lastAttemptAt
     || Date.parse(receipt.lastAttemptAt) >= Date.parse(snapshot.observedAt);
-  if (receipt?.state === 'running' && receiptIsLatest) state = 'refreshing';
+  const abandoned = isAbandonedRefreshReceipt(receipt, now);
+  if (receipt?.state === 'running' && receiptIsLatest) state = abandoned ? 'failed' : 'refreshing';
   if (['failed', 'unavailable'].includes(receipt?.state) && receiptIsLatest) state = receipt.state;
   return {
     schemaVersion: 'site-health.clarity-projection.v1',
@@ -464,7 +465,9 @@ export function readClarityProjection(
     snapshot,
     lastAttemptAt: receipt?.lastAttemptAt ?? null,
     lastSuccessAt: receipt?.lastSuccessAt ?? snapshot?.observedAt ?? null,
-    failure: ['failed', 'unavailable'].includes(state) ? receipt?.failure ?? null : null,
+    failure: ['failed', 'unavailable'].includes(state)
+      ? (abandoned ? ABANDONED_RUN_FAILURE : receipt?.failure ?? null)
+      : null,
   };
 }
 

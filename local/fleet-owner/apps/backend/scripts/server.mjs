@@ -59,6 +59,7 @@ if (!command || ['help', '--help', '-h'].includes(command)) {
 const listeners = command === 'serve' ? ownerListenerConfiguration(process.env, args[0]) : null;
 const hostedConfig = listeners?.hosted;
 const preview = process.env.APP_HEALTH_OWNER_PREVIEW === '1';
+if (preview && command !== 'serve') throw new Error('Preview mode only supports serving the workspace.');
 if (preview && hostedConfig) throw new Error('The Fleet workspace preview is local only.');
 const databases = preview ? previewDatabasePaths(process.env) : process.env;
 const projectsProvider = () => loadDashboardProjects();

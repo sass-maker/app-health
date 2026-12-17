@@ -182,6 +182,12 @@ test('preview checks the canonical files used by the subprocess and refuses dupl
   if (existsSync(caseAlias)) {
     assert.throws(() => previewDatabasePaths({ ...env, SITE_HEALTH_BRAND_EVIDENCE_DB: caseAlias }), /distinct database copies/);
   }
+  const ownerState = join(root, 'live');
+  mkdirSync(ownerState);
+  const liveAlias = join(ownerState, 'brand-evidence.sqlite');
+  symlinkSync(env.SITE_HEALTH_BRAND_EVIDENCE_DB, liveAlias);
+  assert.throws(() => previewDatabasePaths(env, ownerState), /independent database files/);
+  assert.throws(() => previewDatabasePaths({ ...env, SITE_HEALTH_BRAND_EVIDENCE_DB: liveAlias }, ownerState), /independent database files/);
 });
 
 test('native host parents Node and forwards stop through both owned service trees', { timeout: 12_000, skip: !process.env.SITE_HEALTH_HOST_TEST_BINARY }, async (t) => {
