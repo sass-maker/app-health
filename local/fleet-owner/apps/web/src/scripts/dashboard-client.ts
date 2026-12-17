@@ -868,7 +868,7 @@ function brandEvidencePath(projectId: string, suffix = "") {
 }
 
 function brandEvidenceButton(label: string, onClick: () => Promise<void>) {
-  const button = createUiControl("button", { type: "button", class: "secondary-action brand-evidence__action" }, [label], { variant: "outline" });
+  const button = createUiControl("button", { type: "button", "data-owner-mutation": "", class: "secondary-action brand-evidence__action" }, [label], { variant: "outline" });
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
@@ -1073,6 +1073,11 @@ async function brandGrowth(projectId: string, refresh: () => Promise<void>) {
 }
 
 function brandEvidenceSetup(projectId: string, view: JsonRecord, project: JsonRecord, refresh: () => Promise<void>) {
+  if (document.body.dataset.fleetPreview === "true") {
+    const prompts = view.prompts ?? [];
+    return brandEvidenceGroup("Saved prompts", prompts.length, element("ul", { class: "brand-evidence__list" },
+      prompts.map((prompt: JsonRecord) => element("li", {}, [prompt.promptText]))));
+  }
   const profile = view.profile ?? {};
   const details = createUiControl("details", { class: "brand-evidence__setup" });
   if (!view.profile) details.open = true;
@@ -1306,7 +1311,7 @@ async function renderBrandEvidence() {
     replace("brand-evidence", element("div", { class: "brand-evidence" }, [
       brandEvidenceSummary(view),
       brandEvidenceProfile(view.profile),
-      createUiControl("details", { class: "brand-evidence__group" }, [createUiControl("summary", {}, ["Find communities and prepare a contribution"]), element("div", { class: "disclosure-content" }, [brandCommunityComposer(projectId, view, project, show)])]),
+      createUiControl("details", { class: "brand-evidence__group", "data-owner-mutation": "" }, [createUiControl("summary", {}, ["Find communities and prepare a contribution"]), element("div", { class: "disclosure-content" }, [brandCommunityComposer(projectId, view, project, show)])]),
       brandEvidenceSetup(projectId, view, project, show),
       view.profile && !view.readiness?.api?.ready ? element("p", { class: "measurement-boundary-note" }, ["API checks need an available model connection. Web evidence and saved history remain available."]) : null,
       brandEvidenceGroup("Collection history", (view.collections ?? []).length, brandCollectionHistory(view.collections ?? [])),

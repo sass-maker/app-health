@@ -25,10 +25,10 @@ const mapping = {
 };
 const knownProjectIds = ['alpha-site', 'beta-site', 'other-site'];
 
-test('the transfer supports ordinary SQLite datetime defaults in a D1 dump', () => {
+test('the transfer supports ordinary datetime defaults and indexes in a D1 dump', () => {
   const root = mkdtempSync(join(tmpdir(), 'mentionpilot-export-defaults-'));
   const path = join(root, 'import.sql');
-  writeFileSync(path, "CREATE TABLE sample(seen TEXT DEFAULT (datetime('2026-12-17'))); INSERT INTO sample DEFAULT VALUES;");
+  writeFileSync(path, "CREATE TABLE sample(seen TEXT DEFAULT (datetime('2026-12-17'))); INSERT INTO sample DEFAULT VALUES; CREATE INDEX sample_seen ON sample(seen);");
   const { database } = openMentionPilotExport(path);
   assert.equal(database.prepare('SELECT seen FROM sample').get().seen, '2026-12-17 00:00:00');
   database.close();
@@ -342,6 +342,7 @@ test('the preview accepts private reads on loopback and rejects refresh requests
   });
   const server = await startDashboardService({
     store: dashboard, port: 0, readOnly: true, trustLoopback: true,
+    prewarmProjection: true, projectionProvider: () => ({ outcomes: {} }),
     visibilityPortfolio: { eligible: [], scheduleIntent: { enabled: false } },
     prefillEvidence: () => assert.fail('Preview dispatched a refresh'),
   });
@@ -350,6 +351,7 @@ test('the preview accepts private reads on loopback and rejects refresh requests
     resolve();
   })));
   const base = `http://127.0.0.1:${server.address().port}`;
+  assert.equal((await fetch(`${base}/v1/readiness`)).status, 200);
   assert.equal((await fetch(`${base}/v1/projects`)).status, 200);
   for (const path of ['/v1/prefill', '/v1/metric-runs']) {
     const response = await fetch(base + path, {
@@ -358,4 +360,5 @@ test('the preview accepts private reads on loopback and rejects refresh requests
     assert.equal(response.status, 403);
     assert.match((await response.json()).error, /preview is read-only/);
   }
+  assert.equal(dashboard.database.prepare('SELECT COUNT(*) AS count FROM projection_checkpoints').get().count, 0);
 });

@@ -18,6 +18,7 @@ interface Props {
 }
 
 const { title, description, active, eyebrow = "Fleet evidence", view, projectId, showProjectScope = true, loadDashboardEvidence = true } = Astro.props;
+const preview = process.env.APP_HEALTH_OWNER_PREVIEW === "1";
 ---
 
 <!doctype html>
@@ -32,10 +33,11 @@ const { title, description, active, eyebrow = "Fleet evidence", view, projectId,
     <title>{title} · App Health · Fleet</title>
     <meta name="description" content={description} />
   </head>
-  <body data-dashboard-view={view} data-project-id={projectId} data-dashboard-evidence={String(loadDashboardEvidence)}>
+  <body data-dashboard-view={view} data-project-id={projectId} data-dashboard-evidence={String(loadDashboardEvidence)} data-fleet-preview={String(preview)}>
     <a class="skip-link" href="#main">Skip to content</a>
     <SiteHealthShell client:load active={active}>
       <div id="main" tabindex="-1">
+        {preview && <p role="status" class="my-3 rounded-lg border border-border p-3 text-sm">Read-only preview. Open the live Fleet workspace to save changes or collect evidence.</p>}
         {!["readiness", "projects"].includes(view ?? "") && <><DashboardHeader title={title} description={description}>{view==="project"&&<slot name="meta"/>}</DashboardHeader>{view!=="project"&&<div class="page-evidence-controls"><slot name="meta" /></div>}</>}
         <div class="global-status" data-dashboard-global-status aria-live="assertive"></div>
         {["domains", "search", "ai-awareness", "performance"].includes(view ?? "") && <CohortControl />}
@@ -46,3 +48,16 @@ const { title, description, active, eyebrow = "Fleet evidence", view, projectId,
     <DashboardRuntime client:load />
   </body>
 </html>
+
+<style is:global>
+  [data-fleet-preview="true"] :is(
+    [data-owner-mutation],
+    [data-brand-evidence-check],
+    [data-brand-evidence-collect],
+    [data-project-refresh],
+    [data-project-refresh-all],
+    [data-portfolio-refresh]
+  ) {
+    display: none;
+  }
+</style>

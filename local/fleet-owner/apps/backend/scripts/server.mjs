@@ -111,7 +111,7 @@ if (command === 'status') {
   });
   // A receipt left `running` by an earlier boot belongs to a process that is
   // gone; retire it before the dashboard reads it as a refresh in flight.
-  const abandoned = reconcileAbandonedRefreshReceipts(store);
+  const abandoned = preview ? [] : reconcileAbandonedRefreshReceipts(store);
   if (abandoned.length > 0) {
     console.log(`Retired ${abandoned.length} abandoned refresh receipt(s): ${abandoned.map((item) => item.key).join(', ')}`);
   }

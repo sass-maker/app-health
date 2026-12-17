@@ -44,14 +44,14 @@ export async function startOwner({
     ['Fleet skills', resolve(workspaceRoot, 'saas-maker/tooling/skills/site-health/SKILL.md')],
   ]) console.log(`  ${existsSync(path) ? 'ready' : 'missing'}  ${label}`);
 
-  async function healthy(url, backend) {
+  async function healthy(url, backend, requireProjection = true) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(1_500) });
       if (!response.ok) return false;
       if (backend) {
         const body = await response.json();
         return body.service === 'site-health-backend' && body.ownerRuntime === 'app-health-fleet-owner'
-          && body.projection === 'available';
+          && (!requireProjection || body.projection === 'available');
       }
       const body = (await response.text()).slice(0, 1_000_000);
       return body.includes('data-brand-evidence-collect') && body.includes('App Health · Fleet');
@@ -96,7 +96,7 @@ export async function startOwner({
     if (closing) return await finished;
     if (availability.some((available) => !available)) {
       if (preview) throw new Error('The Fleet workspace preview ports are busy. Stop the existing preview first.');
-      const existing = await healthy(services[0].url, true) && await healthy(services[1].url, false)
+      const existing = await healthy(services[0].url, true, false) && await healthy(services[1].url, false)
         && await readinessAvailable(backendUrl);
       if (closing) return await finished;
       if (!existing) {
@@ -135,7 +135,7 @@ export async function startOwner({
     if (closing) return await finished;
     const deadline = Date.now() + startupTimeout;
     while (!closing) {
-      const ready = await Promise.all(services.map((service) => healthy(service.url, service.name === 'backend')));
+      const ready = await Promise.all(services.map((service) => healthy(service.url, service.name === 'backend', false)));
       if (ready.every(Boolean) && await readinessAvailable(backendUrl)) break;
       if (Date.now() >= deadline) { console.error('Site Health backend and dashboard did not become ready.'); close(1); break; }
       await new Promise((resolve) => setTimeout(resolve, 250));

@@ -26,7 +26,7 @@ const MISSING_PROMPT_TEXT = '(prompt text was not retained by MentionPilot for t
 const ENTITIES = ['profile', 'prompt', 'check', 'observation', 'finding', 'history', 'action'];
 const dumpActions = new Set([
   constants.SQLITE_CREATE_INDEX, constants.SQLITE_CREATE_TABLE, constants.SQLITE_INSERT,
-  constants.SQLITE_READ, constants.SQLITE_SELECT, constants.SQLITE_TRANSACTION,
+  constants.SQLITE_READ, constants.SQLITE_REINDEX, constants.SQLITE_SELECT, constants.SQLITE_TRANSACTION,
 ]);
 const dumpPragmas = new Set(['foreign_keys', 'defer_foreign_keys', 'user_version', 'application_id']);
 const dumpFunctions = new Set(['date', 'datetime', 'json_valid', 'strftime']);

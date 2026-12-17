@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -49,6 +49,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 const backend = process.argv.includes('serve');
+let projectionReady = process.env.MODE !== 'recover-projection';
 appendFileSync(process.env.PIDS, process.pid + '\\n');
 if (backend && process.env.MODE === 'clean-exit') setTimeout(() => process.exit(0), 300);
 else if (!(backend && process.env.MODE === 'unready')) {
@@ -57,8 +58,11 @@ else if (!(backend && process.env.MODE === 'unready')) {
       res.writeHead(503).end();
       return;
     }
+    if (backend && req.url === '/v1/readiness') projectionReady = true;
     res.setHeader('content-type', backend ? 'application/json' : 'text/html');
-    res.end(backend ? JSON.stringify((${backendPayload.toString()})(req.url)) : 'App Health · Fleet data-brand-evidence-collect');
+    const payload = (${backendPayload.toString()})(req.url);
+    if (!projectionReady) payload.projection = 'unavailable';
+    res.end(backend ? JSON.stringify(payload) : 'App Health · Fleet data-brand-evidence-collect');
   }).listen(backend ? process.env.BACKEND_PORT : process.env.WEB_PORT, '127.0.0.1');
 }
 const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -157,6 +161,11 @@ test('healthy service identity is insufficient when the readiness read fails', {
   assert.doesNotMatch(f.output(), /Fleet workspace ready at/);
 });
 
+test('startup can refresh an unavailable prewarm through the readiness route', { timeout: 10_000 }, async (t) => {
+  const f = await fixture(t, 'recover-projection');
+  await until(() => f.output().includes('Fleet workspace ready at'), f.output);
+});
+
 test('preview checks the canonical files used by the subprocess and refuses duplicate copies', () => {
   const root = mkdtempSync(join(tmpdir(), 'fleet-preview-files-'));
   for (const name of ['readiness', 'brand', 'app-store']) writeFileSync(join(root, name), '');
@@ -169,6 +178,10 @@ test('preview checks the canonical files used by the subprocess and refuses dupl
     Object.entries(env).map(([name, file]) => [name, realpathSync(file)]),
   ));
   assert.throws(() => previewDatabasePaths({ ...env, DASHBOARD_DB: env.SITE_HEALTH_APP_STORE_DB }), /distinct database copies/);
+  const caseAlias = join(root, 'READINESS');
+  if (existsSync(caseAlias)) {
+    assert.throws(() => previewDatabasePaths({ ...env, SITE_HEALTH_BRAND_EVIDENCE_DB: caseAlias }), /distinct database copies/);
+  }
 });
 
 test('native host parents Node and forwards stop through both owned service trees', { timeout: 12_000, skip: !process.env.SITE_HEALTH_HOST_TEST_BINARY }, async (t) => {

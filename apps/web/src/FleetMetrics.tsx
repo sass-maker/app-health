@@ -158,6 +158,11 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
 }
 
 function FleetMetricTable({ snapshot }: { snapshot: FleetMetricSummary }) {
+  if (snapshot.projects.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">The saved summary has no active projects.</p>
+    );
+  }
   return (
     <div className="overflow-x-auto">
       <table className="w-full border-collapse text-left text-sm">

@@ -318,7 +318,7 @@ export function createDashboardHandler({
       if (run.state !== 'running') projectionCache = null;
     },
   });
-  const readCurrentProjections = ({ persistCheckpoint = true, now: projectionNow = now() } = {}) => {
+  const readCurrentProjections = ({ persistCheckpoint = !readOnly, now: projectionNow = now() } = {}) => {
     try {
       store.projects = projectsProvider();
       if (!persistCheckpoint && store.supportsNonPersistingProjections !== true) {

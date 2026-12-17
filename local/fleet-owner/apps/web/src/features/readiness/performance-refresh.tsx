@@ -56,7 +56,7 @@ export function PerformanceRefresh({ count, onMeasured }: { count: number; onMea
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Measurement unavailable'); }
     finally { setStarting(false); }
   }
-  return <div className="space-y-2">
+  return <div className="space-y-2" data-owner-mutation>
     <Button variant="outline" disabled={starting || !!runId || count === 0} onClick={() => void start()}>{starting || runId ? 'Measuring performance…' : `Measure all external (${count})`}</Button>
     <p className="text-xs leading-5 text-muted-foreground">{PERFORMANCE_TARGET.samplesPerPreset} runs per device · desktop + mobile · free local Lighthouse</p>
     {message && <p role="status" aria-live="polite" className="max-w-xl text-sm leading-6">{message}</p>}
