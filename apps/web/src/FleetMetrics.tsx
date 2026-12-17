@@ -13,7 +13,7 @@ const labels = {
   mobile_lcp_ms: ['Mobile LCP', ' ms'],
   search_clicks: ['Search clicks', ''],
   search_impressions: ['Search impressions', ''],
-  search_average_position: ['Average search position', ''],
+  search_average_position: ['Avg. search position', ''],
 };
 const day = (timestamp: number) => new Date(timestamp).toLocaleDateString();
 const reportingDay = (timestamp: number) =>
@@ -157,63 +157,99 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
   );
 }
 
+type FleetObservation = FleetMetricSummary['projects'][number]['observations'][number];
+const columns = Object.entries(labels) as [FleetObservation['metric'], [string, string]][];
+const observationState = (observation: FleetObservation, now: number) =>
+  observation.state === 'current' && observation.fresh_until < now ? 'stale' : observation.state;
+
+function FleetMetricValue({
+  observation,
+  suffix,
+  now,
+}: {
+  observation: FleetObservation;
+  suffix: string;
+  now: number;
+}) {
+  const state = observationState(observation, now);
+  const date = observation.window
+    ? `${reportingDay(observation.window.from)} – ${reportingDay(observation.window.to)}`
+    : day(observation.observed_at);
+  const value = observation.value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return (
+    <span title={`${date} · ${state}`} className="tabular-nums">
+      {value}
+      {suffix}
+      <span
+        className={
+          state === 'current' ? 'sr-only' : 'block text-xs capitalize text-muted-foreground'
+        }
+      >
+        {' '}
+        {state}
+      </span>
+      <span className="sr-only">, {date}</span>
+    </span>
+  );
+}
+
 function FleetMetricTable({ snapshot }: { snapshot: FleetMetricSummary }) {
   if (snapshot.projects.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">The saved summary has no active projects.</p>
     );
   }
+  const now = Date.now();
+  const count = snapshot.projects.reduce((sum, project) => sum + project.observations.length, 0);
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full border-collapse text-left text-sm">
+    <div
+      className="overflow-x-auto"
+      role="region"
+      aria-label="Fleet metric comparison"
+      tabIndex={0}
+    >
+      <table className="w-full min-w-[720px] border-collapse text-left text-sm">
         <caption className="mb-2 text-left text-muted-foreground">
-          Local summary from {day(snapshot.generated_at)}
+          {snapshot.projects.length} projects · {count} observations · Local summary from{' '}
+          {new Date(snapshot.generated_at).toLocaleString()}
         </caption>
         <thead>
-          <tr className="border-b">
+          <tr className="border-b align-bottom">
             <th scope="col" className="p-2">
               Project
             </th>
-            <th scope="col" className="p-2">
-              Metric
-            </th>
-            <th scope="col" className="p-2">
-              Value
-            </th>
-            <th scope="col" className="p-2">
-              Observation
-            </th>
-            <th scope="col" className="p-2">
-              Status
-            </th>
+            {columns.map(([metric, [label]]) => (
+              <th key={metric} scope="col" className="p-2 text-right">
+                {label}
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
-          {snapshot.projects.flatMap((project) =>
-            project.observations.map((observation) => {
-              const [label, suffix] = labels[observation.metric];
-              const state =
-                observation.state === 'current' && observation.fresh_until < Date.now()
-                  ? 'stale'
-                  : observation.state;
-              return (
-                <tr key={`${project.catalog_id}:${observation.metric}`} className="border-b">
-                  <td className="p-2">{project.catalog_id}</td>
-                  <td className="p-2">{label}</td>
-                  <td className="whitespace-nowrap p-2 tabular-nums">
-                    {observation.value.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                    {suffix}
-                  </td>
-                  <td className="p-2">
-                    {observation.window
-                      ? `${reportingDay(observation.window.from)} – ${reportingDay(observation.window.to)}`
-                      : day(observation.observed_at)}
-                  </td>
-                  <td className="p-2">{state}</td>
-                </tr>
-              );
-            }),
-          )}
+          {snapshot.projects.map((project) => {
+            const observations = new Map(project.observations.map((item) => [item.metric, item]));
+            return (
+              <tr key={project.catalog_id} className="border-b align-top">
+                <th scope="row" className="whitespace-nowrap p-2 font-medium">
+                  {project.catalog_id}
+                </th>
+                {columns.map(([metric, [, suffix]]) => {
+                  const observation = observations.get(metric);
+                  return (
+                    <td key={metric} className="whitespace-nowrap p-2 text-right">
+                      {observation ? (
+                        <FleetMetricValue observation={observation} suffix={suffix} now={now} />
+                      ) : (
+                        <span aria-label="Unavailable" className="text-muted-foreground">
+                          —
+                        </span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

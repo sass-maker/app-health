@@ -37,7 +37,14 @@ collection, gateway credential resolution or startup prefill.
 
 ## Hosted metrics
 
-Export from the running local dashboard with
+In hosted App Health, open **Catalog sync → Automatic catalog updates** and
+select **Enable Fleet metrics sync** for the connected Mac. The publisher sends a
+validated snapshot about every 15 minutes while the local dashboard is running.
+It checks again when the publisher starts and retains the last accepted snapshot
+if the Mac sleeps, collection is unavailable, or a transfer fails. Keep the
+publisher installed for the same local catalog and workspace.
+
+For a manual refresh, export from the running local dashboard with
 `pnpm fleet:export-metrics <new-json-path-under-~/.fleet>`. In hosted App Health,
 open **Operations → Fleet metrics** to import that file as the workspace account
 owner. The hosted snapshot stores fixed Domain Rating, desktop and mobile PSI

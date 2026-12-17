@@ -44,11 +44,11 @@ function validateTarget(origin: string, path: string) {
     endpoint.origin !== origin ||
     endpoint.username ||
     endpoint.password ||
-    !/^\/v1\/catalog\/publisher(?:\/(?:enroll|error))?$/.test(path)
+    !/^\/v1\/catalog\/publisher(?:\/(?:enroll|error|fleet-metrics))?$/.test(path)
   )
     throw new PublisherFailure('service_unavailable');
 }
-async function readResponseJson(response: Response) {
+export async function readResponseJson(response: Response, maximum = 256 * 1024) {
   try {
     const reader = response.body?.getReader();
     if (!reader) throw new Error('empty response');
@@ -58,7 +58,7 @@ async function readResponseJson(response: Response) {
       const next = await reader.read();
       if (next.done) break;
       size += next.value.byteLength;
-      if (size > 256 * 1024) {
+      if (size > maximum) {
         await reader.cancel();
         throw new Error('response limit');
       }
@@ -118,7 +118,7 @@ export async function enrollPublisher(origin: string, label: string) {
   );
 }
 
-async function readBoundedCatalog(path: string) {
+export async function readBoundedCatalog(path: string) {
   const file = await open(path, 'r');
   try {
     const maximum = 8 * 1024 * 1024;

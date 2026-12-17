@@ -20,6 +20,7 @@ import {
   PublisherFailure,
   type PublisherConfig,
 } from './catalog-publisher.js';
+import { publishFleetMetrics } from './fleet-metrics-publisher.js';
 
 const label = 'com.sassmaker.app-health.catalog-publisher';
 type PublisherHost = {
@@ -179,7 +180,11 @@ class LocalPublisher {
       return;
     }
     if (action === 'status') {
-      this.host.output(JSON.parse(await readFile(join(this.directory, 'status.json'), 'utf8')));
+      const status = JSON.parse(await readFile(join(this.directory, 'status.json'), 'utf8'));
+      const fleetMetrics = await readFile(join(this.directory, 'fleet-metrics-status.json'), 'utf8')
+        .then((raw) => JSON.parse(raw))
+        .catch(() => undefined);
+      this.host.output({ ...status, fleet_metrics: fleetMetrics });
       return;
     }
     throw new Error('Use install, pair --catalog /absolute/projects.json, run, status, or stop');
@@ -304,6 +309,7 @@ class LocalPublisher {
         checked_at: Date.now(),
         remote_confirmation: result.state === 'pending' ? undefined : remote,
       });
+      if (result.state !== 'pending') await this.syncFleetMetrics(connection, secret, scheduled);
       this.host.output(result);
     } catch (error) {
       const code = error instanceof PublisherFailure ? error.code : 'service_unavailable';
@@ -316,6 +322,21 @@ class LocalPublisher {
       });
       throw error;
     }
+  }
+  private async syncFleetMetrics(connection: PublisherConfig, secret: string, scheduled: boolean) {
+    const path = join(this.directory, 'fleet-metrics-status.json');
+    const previous = await readFile(path, 'utf8')
+      .then((raw) => JSON.parse(raw) as { checked_at?: number; state?: string })
+      .catch(() => null);
+    const now = Date.now();
+    const age = now - (previous?.checked_at ?? 0);
+    const interval =
+      (previous?.state === 'synchronized' || previous?.state === 'disabled' ? 15 : 2) * 60_000;
+    if (scheduled && age >= 0 && age < interval) return;
+    const result = await publishFleetMetrics(connection, secret).catch(() => ({
+      state: 'unavailable' as const,
+    }));
+    await atomicJson(path, { ...result, checked_at: now });
   }
 }
 

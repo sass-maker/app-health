@@ -184,16 +184,36 @@ function publisherActions(state: PublisherState) {
       );
       await state.load();
     });
-  return { review, approve, revoke };
+  const setFleetMetrics = (publisher: CatalogPublisher) =>
+    publisherAction(state, async () => {
+      const enabled = !publisher.fleet_metrics_enabled;
+      await responseValue(
+        await ownerFetch('/v1/catalog/publishers/fleet-metrics', '', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ publisher_id: publisher.id, enabled }),
+        }),
+      );
+      if (!current()) return;
+      state.setMessage(
+        enabled
+          ? 'Fleet metrics will sync when App Health is running on this Mac.'
+          : 'Automatic Fleet metrics sync disabled.',
+      );
+      await state.load();
+    });
+  return { review, approve, revoke, setFleetMetrics };
 }
 
 function PublisherConnections({
   state,
   revoke,
   review,
+  setFleetMetrics,
 }: {
   state: PublisherState;
   revoke: (id: string) => Promise<void>;
+  setFleetMetrics: (publisher: CatalogPublisher) => Promise<void>;
   review: (publisher?: CatalogPublisher) => Promise<void>;
 }) {
   const { publishers, busy } = state;
@@ -231,14 +251,26 @@ function PublisherConnections({
             </Button>
           ) : null}
           {!publisher.revoked_at ? (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void revoke(publisher.id)}
-            >
-              Disconnect publisher
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void setFleetMetrics(publisher)}
+              >
+                {publisher.fleet_metrics_enabled
+                  ? 'Disable Fleet metrics sync'
+                  : 'Enable Fleet metrics sync'}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void revoke(publisher.id)}
+              >
+                Disconnect publisher
+              </Button>
+            </div>
           ) : null}
         </div>
       ))}
@@ -357,7 +389,12 @@ export function CatalogPublishers() {
           project removals. Private notes stay on the Mac. Updates pause while the Mac is asleep or
           offline.
         </p>
-        <PublisherConnections state={state} revoke={actions.revoke} review={actions.review} />
+        <PublisherConnections
+          state={state}
+          revoke={actions.revoke}
+          review={actions.review}
+          setFleetMetrics={actions.setFleetMetrics}
+        />
         <PublisherCodeForm state={state} review={actions.review} />
         <PublisherGrant state={state} approve={actions.approve} />
         {message ? (

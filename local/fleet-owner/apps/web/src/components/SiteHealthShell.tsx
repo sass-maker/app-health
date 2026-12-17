@@ -38,7 +38,7 @@ export default function SiteHealthShell({ active, children }: { active: string; 
     { title: 'Workspace', items: [
       { label: 'Portfolio', href: '/readiness', icon: <ClipboardCheck/>, active: active === 'readiness' && !pillar },
       { label: 'Projects', href: '/projects', icon: <FolderKanban/>, active: active === 'projects' },
-      { label: 'Production metrics', href: 'https://health.sassmaker.com/app#overview', icon: <Activity/>, active: false },
+      { label: 'Production metrics', href: 'https://health.sassmaker.com/app#operations', icon: <Activity/>, active: false },
     ] },
     { title: 'Improve', items: [
       { label: 'Product & design', href: '/readiness?pillar=product&tab=effort', icon: <Layers/>, active: active === 'readiness' && pillar === 'product' },

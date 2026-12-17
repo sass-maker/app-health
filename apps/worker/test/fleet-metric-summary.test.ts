@@ -1,8 +1,10 @@
 import { URL } from 'node:url';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, expect, test } from 'vitest';
-import { handleFleetMetricSummary } from '../src/fleet-metric-summary.js';
+import { handleFleetMetricSummary, writeFleetMetrics } from '../src/fleet-metric-summary.js';
+import { handleCatalogPublisher, handleCatalogPublisherOwner } from '../src/catalog-publishers.js';
 import type { D1DatabaseLike } from '../src/d1-adapter.js';
 import type { OwnerIdentity } from '../src/identity.js';
 
@@ -28,6 +30,11 @@ beforeAll(async () => {
     'CREATE TABLE apps (id TEXT PRIMARY KEY, archived_at INTEGER)',
     'CREATE TABLE workspace_apps (workspace_id TEXT, app_id TEXT)',
     'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT)',
+    'CREATE TABLE catalog_publishers (id TEXT, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER)',
+    await readFile(
+      new URL('../migrations/0050_catalog_publisher_fleet_metrics.sql', import.meta.url),
+      'utf8',
+    ),
     "INSERT INTO workspaces VALUES ('fleet'), ('other')",
     "INSERT INTO apps VALUES ('a', NULL), ('b', NULL)",
     "INSERT INTO workspace_apps VALUES ('fleet', 'a'), ('other', 'b')",
@@ -112,4 +119,65 @@ test('only the authenticated account owner can access or upload a strict, worksp
   expect(await (await request(owner)).json()).toEqual({
     snapshot: { ...snapshot(now), projects: [] },
   });
+});
+
+test('only a publisher explicitly enabled by this workspace owner can publish aggregates', async () => {
+  await db.prepare("UPDATE apps SET archived_at = NULL WHERE id = 'a'").run();
+  const token = `ahcp_${'a'.repeat(64)}`;
+  const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const verifier_hash = createHash('sha256').update(token).digest('hex');
+  await db
+    .prepare(
+      'INSERT INTO catalog_publishers (id, verifier_hash, workspace_id, approved_at) VALUES (?, ?, ?, ?)',
+    )
+    .bind(id, verifier_hash, 'fleet', now - 1)
+    .run();
+  const root = 'https://app.example.com/v1/catalog';
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  const publish = (body: unknown, origin?: string) =>
+    handleCatalogPublisher(
+      new Request(`${root}/publisher/fleet-metrics`, {
+        method: 'POST',
+        headers: { ...headers, ...(origin ? { origin } : {}) },
+        body: JSON.stringify(body),
+      }),
+      db,
+      now,
+    );
+  const change = (identity: OwnerIdentity, enabled: boolean) =>
+    handleCatalogPublisherOwner(
+      new Request(`${root}/publishers/fleet-metrics`, {
+        method: 'POST',
+        headers: { origin: 'https://app.example.com', 'content-type': 'application/json' },
+        body: JSON.stringify({ publisher_id: id, enabled }),
+      }),
+      db,
+      identity,
+      now,
+    );
+  const status = () =>
+    handleCatalogPublisher(new Request(`${root}/publisher/fleet-metrics`, { headers }), db, now);
+  expect(await (await status())?.json()).toEqual({ publisher_id: id, enabled: false });
+  expect((await publish(snapshot(now + 1)))?.status).toBe(403);
+  expect((await change({ ...owner, workspaceRole: 'viewer' }, true))?.status).toBe(403);
+  expect((await change({ ...owner, workspaceId: 'other' }, true))?.status).toBe(404);
+  expect((await change(owner, true))?.status).toBe(200);
+  expect(await (await status())?.json()).toEqual({ publisher_id: id, enabled: true });
+  expect((await publish(snapshot(now + 1), 'https://app.example.com'))?.status).toBe(403);
+  expect((await publish(snapshot(now + 1, 'two')))?.status).toBe(409);
+  expect((await publish(snapshot(now + 1)))?.status).toBe(200);
+  expect((await publish(snapshot(now + 1)))?.status).toBe(200);
+  expect((await change(owner, false))?.status).toBe(200);
+  const revokedDuringUpload = await writeFleetMetrics(
+    new Request(`${root}/publisher/fleet-metrics`, {
+      method: 'POST',
+      body: JSON.stringify(snapshot(now + 2)),
+    }),
+    db,
+    'fleet',
+    now,
+    { id, verifier_hash },
+  );
+  expect(revokedDuringUpload.status).toBe(409);
+  expect(await (await request(owner)).json()).toEqual({ snapshot: snapshot(now + 1) });
 });
