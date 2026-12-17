@@ -1,0 +1,22 @@
+---
+import { Button } from "@saas-maker/ui/components/button";
+import DashboardLayout from "../components/DashboardLayout.astro";
+---
+
+<DashboardLayout
+  title="Domains"
+  description="Is every owned domain becoming more authoritative?"
+  active="domains"
+  view="domains"
+>
+  <div slot="meta" class="page-head__meta">
+    <Button variant="outline" type="button" className="secondary-action" data-portfolio-refresh="drank" data-usage-event="refresh">Refresh ratings</Button>
+    <span class="portfolio-refresh-status" role="status" aria-live="polite" data-portfolio-refresh-status="drank"></span>
+    <span class="snapshot-time" data-outcome-time>Reading domain evidence</span>
+  </div>
+  <section class="owner-section owner-section--directory" aria-label="Domain directory">
+    <div class="section-head"><div><h2>Domain ratings</h2><p data-dashboard-coverage="domains">Reading coverage</p></div></div>
+    <p><a href="https://ahrefs.com/" target="_blank" rel="noreferrer noopener">Domain Rating by Ahrefs</a> · 0–100 backlink strength for root domains shared by their products.</p>
+    <div class="loading-state" data-dashboard-slot="domains">Building domain directory…</div>
+  </section>
+</DashboardLayout>

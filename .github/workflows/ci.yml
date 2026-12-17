@@ -43,6 +43,26 @@ jobs:
             .release/worker-package.json
             apps/web/dist/
 
+  fleet-owner:
+    name: Fleet owner workspace
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: local/fleet-owner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/web install --frozen-lockfile
+      - run: node scripts/prepare-ci-catalog.mjs
+      - run: node --test scripts/readiness-summary.test.mjs
+      - run: pnpm run build
+      - run: pnpm run test:backend:ci
+      - run: pnpm run test:readiness
+
   go:
     name: Go (test, vet)
     runs-on: ubuntu-latest

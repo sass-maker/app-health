@@ -1,0 +1,51 @@
+# App Health Fleet workspace
+
+The local Fleet workspace preserves the former Site Health dashboard and collector
+runtime from `sass-maker/site-health@e2d528fc86e3dfa4fa69e64262317d0585e8aa5b`.
+It retains the established routes, loopback ports and browser storage names.
+Its dependency lockfiles and MIT notice stay with the source under
+`local/fleet-owner`. It is outside App Health’s Cloudflare deployment package.
+
+## Local setup
+
+Use Node 24 and the checkout's locked pnpm version. In a managed writer, install
+`local/fleet-owner`, `local/fleet-owner/apps/web`, and
+`local/fleet-owner/apps/backend/packages/ai-visibility` through
+`fleet-workspace install --repo <directory>`. Keep these installs independent.
+Set `APP_HEALTH_FLEET_ROOT` to the actual Fleet directory when running from a
+managed worktree. The normal Fleet checkout finds its sibling projects by default.
+
+The owner catalog belongs under `local/fleet-owner/catalog/projects.json`,
+with generated policies and data beside the backend. Preserve the existing
+founder-control state directory and browser origin during a production-local
+cutover. Retain a transaction-consistent copy of each SQLite database,
+collector history and both existing owner evidence trees before reconciling.
+The local Fleet runtime should be the sole writer to that state directory.
+
+Start `pnpm fleet:owner` and open `http://127.0.0.1:4321/readiness`.
+If an old service owns the ports, the command exits before starting or
+refreshing either service. On macOS the existing signed owner host workflow is
+available through the nested `owner:service` command. Its bundle identifier and
+LaunchAgent label preserve the existing macOS consent identity and supervisor
+handoff.
+
+For a parallel acceptance check use `pnpm fleet:owner --preview` with three
+independent database copies specified through `DASHBOARD_DB`,
+`SITE_HEALTH_BRAND_EVIDENCE_DB` and `SITE_HEALTH_APP_STORE_DB`. Preview uses
+ports 14321 and 14287 and disables scheduled collection, gateway credential
+resolution and startup prefill.
+
+## Hosted metrics
+
+Export from the running local dashboard with
+`pnpm fleet:export-metrics <new-json-path-under-~/.fleet>`. In hosted App Health,
+open **Operations → Fleet metrics** to import that file as the workspace account
+owner. The hosted snapshot stores fixed Domain Rating, desktop and mobile PSI
+and LCP, and Search Console measures whose observation and source window can be
+verified. It keeps only the latest accepted snapshot for the selected workspace.
+Project IDs must belong to the workspace’s current catalog.
+
+The local estate remains the source for readiness, notes, raw provider reports,
+browser state, collector inputs and history. The sync file has only aggregate
+values, stable project IDs and their observation dates, reporting windows and
+freshness. Normal production analytics and probes continue independently.

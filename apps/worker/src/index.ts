@@ -1,3 +1,4 @@
+import { handleFleetMetricSummary } from './fleet-metric-summary.js';
 import { withOwnerBuildAttestation } from './build-attestation.js';
 import {
   catalogManualWriteResponse,
@@ -1111,6 +1112,8 @@ async function handleOwnerRoutes(
     return new Response(integrationSkill(owner, url.origin), {
       headers: { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store' },
     });
+  const fleetMetrics = await handleFleetMetricSummary(request, env.DB, owner);
+  if (fleetMetrics) return fleetMetrics;
   const manualCatalogResponse = await catalogManualWriteResponse(request, env.DB, owner);
   if (manualCatalogResponse) return manualCatalogResponse;
   const catalogSyncResponse = await handleCatalogSyncRoute(request, env.DB, owner);

@@ -1,0 +1,6 @@
+---
+import { SeoSourceNav } from "./DashboardControls";
+interface Props { active: 'web' | 'app-store' }
+const { active } = Astro.props;
+---
+<SeoSourceNav active={active}/>

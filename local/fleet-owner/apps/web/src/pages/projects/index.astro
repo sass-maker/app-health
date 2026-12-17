@@ -1,0 +1,6 @@
+---
+import DashboardLayout from "../../components/DashboardLayout.astro";
+---
+<DashboardLayout title="Projects" description="Current products, evidence and next actions." active="projects" view="projects" showProjectScope={false}>
+  <div data-dashboard-slot="project-statuses" role="status" aria-live="polite" aria-busy="true">Reading portfolio evidence…</div>
+</DashboardLayout>

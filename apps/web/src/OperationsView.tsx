@@ -1,3 +1,4 @@
+import { FleetMetrics } from './FleetMetrics.js';
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
 import { Badge } from '@saas-maker/ui/components/badge';
@@ -496,6 +497,15 @@ function useOperationsSnapshot(ownerToken: string) {
   return { state, refresh };
 }
 export function OperationsView({ ownerToken }: { ownerToken: string }): ReactElement {
+  return (
+    <>
+      <FleetMetrics ownerToken={ownerToken} />
+      <OperationsSourcesPanel ownerToken={ownerToken} />
+    </>
+  );
+}
+
+function OperationsSourcesPanel({ ownerToken }: { ownerToken: string }): ReactElement {
   const { state, refresh } = useOperationsSnapshot(ownerToken);
   if (state.token !== ownerToken || (state.loading && !state.data))
     return (
