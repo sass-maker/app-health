@@ -346,6 +346,9 @@ it('sends a strict aggregate snapshot and spaces successful scheduled uploads', 
       );
     await poll();
     expect(uploads()).toHaveLength(1);
+    expect(uploads()[0]?.[1]?.headers).toMatchObject({
+      'if-match': expect.stringMatching(/^"[a-f0-9]{64}"$/),
+    });
     const body = String(uploads()[0]?.[1]?.body);
     expect(body).not.toContain('PRIVATE_CANARY');
     expect(JSON.parse(body)).toMatchObject({
@@ -358,7 +361,35 @@ it('sends a strict aggregate snapshot and spaces successful scheduled uploads', 
     now += 60_000;
     await poll();
     expect(uploads()).toHaveLength(2);
+
+    // A newly paired connection must check consent and publish without inheriting
+    // the previous connection's last success or the rest of its interval.
+    await runCatalogPublisher(
+      ['pair', '--catalog', f.catalog, '--origin', 'https://new.example.test'],
+      f.host,
+    );
+    await runCatalogPublisher(['status'], f.host);
+    expect(f.output.at(-1)).not.toHaveProperty('fleet_metrics');
+    await poll();
+    expect(uploads()).toHaveLength(3);
+    expect(String(uploads().at(-1)?.[0])).toContain('https://new.example.test/');
   } finally {
     time.mockRestore();
   }
+});
+
+it('keeps verified catalog status when the optional metrics status cannot be saved', async () => {
+  const f = await fixture();
+  await runCatalogPublisher(['pair', '--catalog', f.catalog], f.host);
+  await mkdir(join(f.directory, 'fleet-metrics-status.json'));
+  await runCatalogPublisher(['run'], f.host);
+  expect(f.output.at(-1)).toMatchObject({
+    state: 'synchronized',
+    count: 1,
+    fleet_metrics: { state: 'status_unavailable' },
+  });
+  expect(JSON.parse(await readFile(join(f.directory, 'status.json'), 'utf8'))).toMatchObject({
+    state: 'synchronized',
+    count: 1,
+  });
 });

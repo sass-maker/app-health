@@ -38,7 +38,13 @@ collection, gateway credential resolution or startup prefill.
 ## Hosted metrics
 
 In hosted App Health, open **Catalog sync → Automatic catalog updates** and
-select **Enable Fleet metrics sync** for the connected Mac. The publisher sends a
+select **Enable Fleet metrics sync** for the connected Mac. An existing catalog
+publisher needs the current build to send metrics. Build with
+`pnpm catalog:publisher:build` and run
+`node dist/catalog-publisher/catalog-publisher.mjs install` from the paired Mac to
+refresh its installed service. The existing pairing is reused.
+
+The current publisher sends a
 validated snapshot about every 15 minutes while the local dashboard is running.
 It checks again when the publisher starts and retains the last accepted snapshot
 if the Mac sleeps, collection is unavailable, or a transfer fails. Keep the

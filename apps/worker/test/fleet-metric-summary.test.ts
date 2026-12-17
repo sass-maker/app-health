@@ -22,6 +22,7 @@ const owner: OwnerIdentity = {
   workspaceId: 'fleet',
 };
 let db: D1DatabaseLike;
+const projectionHash = 'c'.repeat(64);
 
 beforeAll(async () => {
   db = await mf.getD1Database('DB');
@@ -35,6 +36,8 @@ beforeAll(async () => {
       new URL('../migrations/0050_catalog_publisher_fleet_metrics.sql', import.meta.url),
       'utf8',
     ),
+    'CREATE TABLE workspace_portfolio_snapshots (workspace_id TEXT, projection_hash TEXT)',
+    `INSERT INTO workspace_portfolio_snapshots VALUES ('fleet', '${projectionHash}')`,
     "INSERT INTO workspaces VALUES ('fleet'), ('other')",
     "INSERT INTO apps VALUES ('a', NULL), ('b', NULL)",
     "INSERT INTO workspace_apps VALUES ('fleet', 'a'), ('other', 'b')",
@@ -134,11 +137,11 @@ test('only a publisher explicitly enabled by this workspace owner can publish ag
     .run();
   const root = 'https://app.example.com/v1/catalog';
   const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
-  const publish = (body: unknown, origin?: string) =>
+  const publish = (body: unknown, origin?: string, hash = projectionHash) =>
     handleCatalogPublisher(
       new Request(`${root}/publisher/fleet-metrics`, {
         method: 'POST',
-        headers: { ...headers, ...(origin ? { origin } : {}) },
+        headers: { ...headers, 'if-match': `"${hash}"`, ...(origin ? { origin } : {}) },
         body: JSON.stringify(body),
       }),
       db,
@@ -165,6 +168,8 @@ test('only a publisher explicitly enabled by this workspace owner can publish ag
   expect(await (await status())?.json()).toEqual({ publisher_id: id, enabled: true });
   expect((await publish(snapshot(now + 1), 'https://app.example.com'))?.status).toBe(403);
   expect((await publish(snapshot(now + 1, 'two')))?.status).toBe(409);
+  expect((await publish(snapshot(now + 1), undefined, 'old'))?.status).toBe(400);
+  expect((await publish(snapshot(now + 1), undefined, 'd'.repeat(64)))?.status).toBe(409);
   expect((await publish(snapshot(now + 1)))?.status).toBe(200);
   expect((await publish(snapshot(now + 1)))?.status).toBe(200);
   expect((await change(owner, false))?.status).toBe(200);
@@ -176,7 +181,7 @@ test('only a publisher explicitly enabled by this workspace owner can publish ag
     db,
     'fleet',
     now,
-    { id, verifier_hash },
+    { id, verifier_hash, projectionHash },
   );
   expect(revokedDuringUpload.status).toBe(409);
   expect(await (await request(owner)).json()).toEqual({ snapshot: snapshot(now + 1) });

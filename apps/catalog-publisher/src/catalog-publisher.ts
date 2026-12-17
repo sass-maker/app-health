@@ -87,6 +87,7 @@ export async function publisherRequest(
   path: string,
   secret: string | null,
   body?: unknown,
+  projectionHash?: string,
 ) {
   validateTarget(origin, path);
   let response: Response;
@@ -94,6 +95,7 @@ export async function publisherRequest(
     response = await fetch(`${origin}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
+        ...(projectionHash ? { 'if-match': `"${projectionHash}"` } : {}),
         ...(secret ? { authorization: `Bearer ${secret}` } : {}),
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
@@ -118,7 +120,7 @@ export async function enrollPublisher(origin: string, label: string) {
   );
 }
 
-export async function readBoundedCatalog(path: string) {
+async function readBoundedCatalog(path: string) {
   const file = await open(path, 'r');
   try {
     const maximum = 8 * 1024 * 1024;
@@ -163,11 +165,17 @@ export async function checkCatalogSource(path: string) {
   return { state: 'source_readable', count: projection.projects.length };
 }
 
+export type CatalogProjection = { hash: string; ids: string[] };
+
 export async function publishOnce(
   config: PublisherConfig,
   secret: string,
   stableDelay = 500,
-  confirmation?: { recent?: string; verified: (key: string) => void },
+  confirmation?: {
+    recent?: string;
+    verified: (key: string) => void;
+    projected?: (catalog: CatalogProjection) => void;
+  },
 ) {
   let projection: Awaited<ReturnType<typeof projectCanonicalCatalogWithRevisions>>;
   try {
@@ -184,6 +192,10 @@ export async function publishOnce(
     const projectedHash = createHash('sha256')
       .update(JSON.stringify({ projects: projection.projects, monitoring: projection.monitoring }))
       .digest('hex');
+    confirmation?.projected?.({
+      hash: projectedHash,
+      ids: projection.projects.map((project) => project.catalog_id),
+    });
     const scopeHash = createHash('sha256')
       .update(JSON.stringify([config.origin, config.publisherId, projectedHash]))
       .digest('hex');

@@ -76,15 +76,19 @@ export async function writeFleetMetrics(
   db: D1DatabaseLike,
   workspaceId: string,
   now: number,
-  publisher?: { id: string; verifier_hash: string },
+  publisher?: { id: string; verifier_hash: string; projectionHash: string },
 ) {
   // Check consent in the write itself, including renewals or revocations during the read.
   const publisherFence = publisher
     ? `AND EXISTS (SELECT 1 FROM catalog_publishers
         WHERE id = ? AND verifier_hash = ? AND workspace_id = ?
-          AND approved_at IS NOT NULL AND revoked_at IS NULL AND fleet_metrics_enabled = 1)`
+          AND approved_at IS NOT NULL AND revoked_at IS NULL AND fleet_metrics_enabled = 1)
+       AND EXISTS (SELECT 1 FROM workspace_portfolio_snapshots
+         WHERE workspace_id = ? AND projection_hash = ?)`
     : '';
-  const publisherBindings = publisher ? [publisher.id, publisher.verifier_hash, workspaceId] : [];
+  const publisherBindings = publisher
+    ? [publisher.id, publisher.verifier_hash, workspaceId, workspaceId, publisher.projectionHash]
+    : [];
   let body: unknown;
   try {
     body = await readPublicJson(request, 131_072);

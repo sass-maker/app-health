@@ -188,7 +188,7 @@ function FleetMetricValue({
         {' '}
         {state}
       </span>
-      <span className="sr-only">, {date}</span>
+      <span className="block whitespace-normal text-xs text-muted-foreground">{date}</span>
     </span>
   );
 }

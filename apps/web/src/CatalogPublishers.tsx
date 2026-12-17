@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CatalogPublisherPairingV1,
   CatalogPublisherIdentityV1,
@@ -48,11 +48,24 @@ function usePublisherState() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const current = () => workspaceScope().epoch === scope.epoch;
-  const load = async () => {
-    const result = CatalogPublishersV1.parse(
-      await responseValue(await ownerFetch('/v1/catalog/publishers', '')),
+  const listRevision = useRef(0);
+  const confirmFleetMetrics = (id: string, enabled: boolean) => {
+    listRevision.current += 1;
+    setPublishers((rows) =>
+      rows.map((row) => (row.id === id ? { ...row, fleet_metrics_enabled: enabled } : row)),
     );
-    if (current()) setPublishers(result.publishers);
+  };
+  const load = async () => {
+    const revision = ++listRevision.current;
+    const isLatest = () => current() && revision === listRevision.current;
+    try {
+      const result = CatalogPublishersV1.parse(
+        await responseValue(await ownerFetch('/v1/catalog/publishers', '')),
+      );
+      if (isLatest()) setPublishers(result.publishers);
+    } catch (error) {
+      if (isLatest()) throw error;
+    }
   };
   useEffect(() => {
     setCode('');
@@ -97,6 +110,7 @@ function usePublisherState() {
     setMessage,
     current,
     load,
+    confirmFleetMetrics,
   };
 }
 type PublisherState = ReturnType<typeof usePublisherState>;
@@ -195,12 +209,12 @@ function publisherActions(state: PublisherState) {
         }),
       );
       if (!current()) return;
+      state.confirmFleetMetrics(publisher.id, enabled);
       state.setMessage(
         enabled
-          ? 'Fleet metrics will sync when App Health is running on this Mac.'
+          ? 'Fleet metrics sync enabled. Check the latest snapshot in Operations.'
           : 'Automatic Fleet metrics sync disabled.',
       );
-      await state.load();
     });
   return { review, approve, revoke, setFleetMetrics };
 }
@@ -249,6 +263,11 @@ function PublisherConnections({
             >
               Review outside projects
             </Button>
+          ) : null}
+          {!publisher.revoked_at ? (
+            <p className="text-muted-foreground">
+              Fleet metrics sync requires the current Mac publisher.
+            </p>
           ) : null}
           {!publisher.revoked_at ? (
             <div className="flex flex-wrap gap-2">

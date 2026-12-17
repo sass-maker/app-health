@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import process from 'node:process';
 import {
   enrollPublisher,
@@ -19,6 +20,7 @@ import {
   publishOnce,
   PublisherFailure,
   type PublisherConfig,
+  type CatalogProjection,
 } from './catalog-publisher.js';
 import { publishFleetMetrics } from './fleet-metrics-publisher.js';
 
@@ -118,9 +120,21 @@ function xml(value: string) {
 }
 async function atomicJson(path: string, value: unknown) {
   const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
-  await rename(temporary, path);
+  try {
+    await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
+    await rename(temporary, path);
+  } finally {
+    await unlink(temporary).catch(() => undefined);
+  }
 }
+
+function metricsScope(connection: PublisherConfig) {
+  return createHash('sha256')
+    .update(JSON.stringify([connection.origin, connection.publisherId, connection.catalog]))
+    .digest('hex');
+}
+
+type MetricsStatus = { checked_at: number; scope: string; state: string };
 
 class LocalPublisher {
   private readonly host: PublisherHost;
@@ -182,12 +196,26 @@ class LocalPublisher {
     if (action === 'status') return this.status();
     throw new Error('Use install, pair --catalog /absolute/projects.json, run, status, or stop');
   }
+  private async metricsStatus(connection: PublisherConfig): Promise<MetricsStatus | null> {
+    const path = join(this.directory, 'fleet-metrics-status.json');
+    return readFile(path, 'utf8')
+      .then((raw) => {
+        const status = JSON.parse(raw) as MetricsStatus;
+        return status.scope === metricsScope(connection) ? status : null;
+      })
+      .catch(() => null);
+  }
+
   private async status() {
     const status = JSON.parse(await readFile(join(this.directory, 'status.json'), 'utf8'));
-    const fleetMetrics = await readFile(join(this.directory, 'fleet-metrics-status.json'), 'utf8')
-      .then((raw) => JSON.parse(raw))
-      .catch(() => undefined);
-    this.host.output({ ...status, fleet_metrics: fleetMetrics });
+    const connection = await this.config().catch(() => null);
+    const metrics = connection && (await this.metricsStatus(connection));
+    if (metrics) {
+      const { scope: _scope, ...publicStatus } = metrics;
+      this.host.output({ ...status, fleet_metrics: publicStatus });
+    } else {
+      this.host.output(status);
+    }
   }
 
   private async requireInstalled() {
@@ -299,7 +327,11 @@ class LocalPublisher {
       // launchd checks local changes every minute. An unchanged projection sends
       // a remote heartbeat roughly every two minutes, inside the three-minute UI window.
       let remote = age >= 0 && age < 90_000 ? previous : undefined;
+      let projectedCatalog: CatalogProjection | undefined;
       const result = await publishOnce(connection, secret, 500, {
+        projected: (catalog) => {
+          projectedCatalog = catalog;
+        },
         recent: scheduled ? remote?.key : undefined,
         verified: (key) => {
           remote = { key, at: Date.now() };
@@ -310,7 +342,14 @@ class LocalPublisher {
         checked_at: Date.now(),
         remote_confirmation: result.state === 'pending' ? undefined : remote,
       });
-      if (result.state !== 'pending') await this.syncFleetMetrics(connection, secret, scheduled);
+      if (result.state !== 'pending' && projectedCatalog) {
+        try {
+          await this.syncFleetMetrics(connection, secret, scheduled, projectedCatalog);
+        } catch {
+          this.host.output({ ...result, fleet_metrics: { state: 'status_unavailable' } });
+          return;
+        }
+      }
       this.host.output(result);
     } catch (error) {
       const code = error instanceof PublisherFailure ? error.code : 'service_unavailable';
@@ -324,20 +363,23 @@ class LocalPublisher {
       throw error;
     }
   }
-  private async syncFleetMetrics(connection: PublisherConfig, secret: string, scheduled: boolean) {
+  private async syncFleetMetrics(
+    connection: PublisherConfig,
+    secret: string,
+    scheduled: boolean,
+    catalog: CatalogProjection,
+  ) {
     const path = join(this.directory, 'fleet-metrics-status.json');
-    const previous = await readFile(path, 'utf8')
-      .then((raw) => JSON.parse(raw) as { checked_at?: number; state?: string })
-      .catch(() => null);
+    const previous = await this.metricsStatus(connection);
     const now = Date.now();
     const age = now - (previous?.checked_at ?? 0);
     const interval =
       (previous?.state === 'synchronized' || previous?.state === 'disabled' ? 15 : 2) * 60_000;
     if (scheduled && age >= 0 && age < interval) return;
-    const result = await publishFleetMetrics(connection, secret).catch(() => ({
+    const result = await publishFleetMetrics(connection, secret, catalog).catch(() => ({
       state: 'unavailable' as const,
     }));
-    await atomicJson(path, { ...result, checked_at: now });
+    await atomicJson(path, { ...result, checked_at: now, scope: metricsScope(connection) });
   }
 }
 

@@ -105,7 +105,13 @@ export async function handleCatalogPublisher(
     if (url.pathname === `${publisherPath}/fleet-metrics`) {
       if (publisher.fleet_metrics_enabled !== 1)
         return json(403, { error: 'Enable Fleet metrics for this publisher in App Health first' });
-      return await writeFleetMetrics(request, db, publisher.workspace_id, now, publisher);
+      const projectionHash = request.headers.get('if-match')?.match(/^"([0-9a-f]{64})"$/)?.[1];
+      if (!projectionHash) return json(400, { error: 'A confirmed catalog revision is required' });
+      return await writeFleetMetrics(request, db, publisher.workspace_id, now, {
+        id: publisher.id,
+        verifier_hash: publisher.verifier_hash,
+        projectionHash,
+      });
     }
     if (url.pathname === `${publisherPath}/error`) {
       const input = CatalogPublisherReportV1.safeParse(await readPublicJson(request, 512));
