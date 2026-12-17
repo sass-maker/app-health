@@ -294,6 +294,7 @@ export function createDashboardHandler({
   projectCollectionsProvider = () => [],
   clarityRegistryProvider = loadClarityRegistry,
   readinessObservationProvider = () => [],
+  registryIdentity,
   localMcpEnabled = true,
   readOnly = false,
   appStoreStore = null,
@@ -361,8 +362,12 @@ export function createDashboardHandler({
       const registry = clarityRegistryProvider();
       clarity = Object.fromEntries(projections.projects.map((project) => [project.id, readClarityProjection(store, project.id, registry)]));
     } catch { /* Missing Clarity configuration must not hide independent evidence. */ }
-    const currentEvidence = readinessObservations(projections.projects, cachedDashboardProjection(projections, observedAt), clarity);
-    return buildReadinessProjection({ ...projections, uiCoverage: readUiLibraryCoverage(), coverageProvider: uiLibraryCoverage, generatedAt: observedAt, observations: [...currentEvidence, ...readinessObservationProvider(projections.projects)] });
+    const dashboard = cachedDashboardProjection(projections, observedAt);
+    const currentEvidence = readinessObservations(projections.projects, dashboard, clarity);
+    const readiness = buildReadinessProjection({ ...projections, uiCoverage: readUiLibraryCoverage(), coverageProvider: uiLibraryCoverage, generatedAt: observedAt, observations: [...currentEvidence, ...readinessObservationProvider(projections.projects)] });
+    return dashboard.fleetCatalogRevision
+      ? { ...readiness, fleetCatalogRevision: dashboard.fleetCatalogRevision }
+      : readiness;
   };
   const handleLocalMcpReadInternal = (url, method, request, response) => {
     if (!localMcpEnabled) return json(response, 404, { error: 'route not found' });
@@ -518,6 +523,7 @@ export function createDashboardHandler({
       }) });
     }
     if (url.pathname === '/v1/readiness') {
+      if (registryIdentity) response.setHeader('x-app-health-fleet-registry', registryIdentity);
       return json(response, 200, readinessPayload(projections));
     }
     if (url.pathname === '/v1/projects') return json(response, 200, projections.projects);
@@ -666,6 +672,7 @@ export function startDashboardService({
   projectCollectionsProvider,
   clarityRegistryProvider,
   readinessObservationProvider,
+  registryIdentity,
   appStoreStore,
   brandEvidenceStore,
   brandEvidenceEnv,
@@ -678,6 +685,7 @@ export function startDashboardService({
       ownerToken,
       trustLoopback,
       readOnly,
+      registryIdentity,
       ...(visibilityPortfolio ? { visibilityPortfolio } : {}),
       ...(visibilityScheduleActivation ? { visibilityScheduleActivation } : {}),
       ...(projectionProvider ? { projectionProvider } : {}),

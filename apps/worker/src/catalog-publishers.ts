@@ -1,5 +1,6 @@
 import {
   CatalogPublisherApprovalV1,
+  CatalogPublisherFleetMetricsV1,
   CatalogPublisherReviewV1,
   CatalogPublisherError,
   CatalogPublisherEnrollmentV1,
@@ -10,6 +11,7 @@ import {
 import type { D1DatabaseLike } from './d1-adapter.js';
 import type { OwnerIdentity } from './identity.js';
 import { readPublicJson } from './public-body.js';
+import { writeFleetMetrics } from './fleet-metric-summary.js';
 import {
   CatalogSyncConflict,
   catalogSnapshotStatus,
@@ -31,6 +33,7 @@ type Publisher = {
   approved_at: number | null;
   revoked_at: number | null;
   outside_app_ids_json: string;
+  fleet_metrics_enabled: number;
 };
 async function hash(value: string) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -44,7 +47,14 @@ export async function handleCatalogPublisher(
   enrollmentSecret?: string,
 ): Promise<Response | null> {
   const url = new URL(request.url);
-  if (![publisherPath, `${publisherPath}/enroll`, `${publisherPath}/error`].includes(url.pathname))
+  if (
+    ![
+      publisherPath,
+      `${publisherPath}/enroll`,
+      `${publisherPath}/error`,
+      `${publisherPath}/fleet-metrics`,
+    ].includes(url.pathname)
+  )
     return null;
   if (request.headers.has('origin'))
     return json(403, { error: 'Publisher requests require the local service' });
@@ -84,9 +94,25 @@ export async function handleCatalogPublisher(
         project_count: snapshot?.project_count ?? null,
       });
     }
-    if (!publisher.workspace_id)
+    if (!publisher.workspace_id || publisher.approved_at === null)
       return json(403, { error: 'Approve this connection in the owner dashboard first' });
+    if (url.pathname === `${publisherPath}/fleet-metrics` && request.method === 'GET')
+      return json(200, {
+        publisher_id: publisher.id,
+        enabled: publisher.fleet_metrics_enabled === 1,
+      });
     if (request.method !== 'POST') return json(405, { error: 'method not allowed' });
+    if (url.pathname === `${publisherPath}/fleet-metrics`) {
+      if (publisher.fleet_metrics_enabled !== 1)
+        return json(403, { error: 'Enable Fleet metrics for this publisher in App Health first' });
+      const projectionHash = request.headers.get('if-match')?.match(/^"([0-9a-f]{64})"$/)?.[1];
+      if (!projectionHash) return json(400, { error: 'A confirmed catalog revision is required' });
+      return await writeFleetMetrics(request, db, publisher.workspace_id, now, {
+        id: publisher.id,
+        verifier_hash: publisher.verifier_hash,
+        projectionHash,
+      });
+    }
     if (url.pathname === `${publisherPath}/error`) {
       const input = CatalogPublisherReportV1.safeParse(await readPublicJson(request, 512));
       if (!input.success) return json(400, { error: 'Invalid publisher status' });
@@ -270,6 +296,7 @@ export async function handleCatalogPublisherOwner(
       `${ownerPath}/approve`,
       `${ownerPath}/revoke`,
       `${ownerPath}/review`,
+      `${ownerPath}/fleet-metrics`,
     ].includes(url.pathname)
   )
     return null;
@@ -287,12 +314,17 @@ export async function handleCatalogPublisherOwner(
     if (url.pathname === ownerPath && request.method === 'GET') {
       const publishers = await db
         .prepare(
-          `SELECT id, label, approved_at, revoked_at, last_attempt_at, last_success_at, last_error
+          `SELECT id, label, approved_at, revoked_at, last_attempt_at, last_success_at, last_error, fleet_metrics_enabled
         FROM catalog_publishers WHERE workspace_id = ? ORDER BY revoked_at IS NULL DESC, approved_at DESC LIMIT 10`,
         )
         .bind(owner.workspaceId)
-        .all();
-      return json(200, { publishers: publishers.results });
+        .all<{ fleet_metrics_enabled: number }>();
+      return json(200, {
+        publishers: publishers.results.map((row) => ({
+          ...row,
+          fleet_metrics_enabled: row.fleet_metrics_enabled === 1,
+        })),
+      });
     }
     if (url.pathname === `${ownerPath}/pairing` && request.method === 'GET') {
       const code = url.searchParams.get('code') ?? '';
@@ -310,6 +342,19 @@ export async function handleCatalogPublisherOwner(
         : json(404, { error: 'Connection code expired or unavailable. Start pairing again.' });
     }
     if (request.method !== 'POST') return json(405, { error: 'method not allowed' });
+    if (url.pathname === `${ownerPath}/fleet-metrics`) {
+      const input = CatalogPublisherFleetMetricsV1.safeParse(await readPublicJson(request, 512));
+      if (!input.success) return json(400, { error: 'Invalid Fleet metrics setting' });
+      const changed = await db
+        .prepare(
+          `UPDATE catalog_publishers SET fleet_metrics_enabled = ?
+          WHERE id = ? AND workspace_id = ? AND approved_at IS NOT NULL AND revoked_at IS NULL
+          RETURNING id`,
+        )
+        .bind(input.data.enabled ? 1 : 0, input.data.publisher_id, owner.workspaceId)
+        .first();
+      return changed ? json(200, { ok: true }) : json(404, { error: 'Publisher unavailable' });
+    }
     if (url.pathname === `${ownerPath}/review`)
       return await reviewOutside(request, db, owner.workspaceId, now);
     if (url.pathname === `${ownerPath}/approve`)

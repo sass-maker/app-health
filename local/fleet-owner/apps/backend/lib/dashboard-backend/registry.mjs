@@ -1,7 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateRootBrandCollections } from '../root-brand-contract.mjs';
+import { fleetRegistryIdentity } from '../../../../scripts/registry-identity.mjs';
 
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
 const defaultRegistryPath = process.env.SITE_HEALTH_OWNER_REPOSITORY
@@ -47,6 +48,21 @@ function collectionWebsiteLabel(project, policy, websiteUrl) {
   if (url.protocol !== 'https:' || url.hostname !== brand.rootDomain
     || url.port || url.username || url.password) return null;
   return `${url.hostname}${url.pathname.replace(/\/+$/, '')}`;
+}
+
+export function resolveDashboardRegistryPath(registryPath = defaultRegistryPath) {
+  return realpathSync(registryPath);
+}
+
+export function dashboardRegistryIdentity(registryPath = defaultRegistryPath) {
+  try {
+    const registry = realpathSync(registryPath);
+    const generated = dirname(registry);
+    if (basename(registry) !== 'operations.json' || basename(generated) !== 'generated') return null;
+    return fleetRegistryIdentity(join(generated, '..', 'projects.json'));
+  } catch {
+    return null;
+  }
 }
 
 export function loadProjectCollections(registryPath = defaultRegistryPath) {

@@ -635,16 +635,19 @@ export function buildDashboardProjection({
   home = process.env.HOME ?? '',
   now = new Date().toISOString(),
   aiVisibilityProjects = [],
+  registryPath,
 } = {}) {
   const configRoot = resolve(repositoryRoot, 'apps/backend/config');
   const dataRoot = resolve(repositoryRoot, 'apps/backend/data');
-  const catalog = readJson(resolve(configRoot, 'projects.json'), { projects: [] });
+  const catalog = readJson(registryPath ?? resolve(configRoot, 'projects.json'), { projects: [] });
   const publicProjects = visibilityProjects(catalog);
   const ai = aiProjection(catalog, aiVisibilityProjects);
   const externalPerformanceIds = new Set(externalPerformanceTargets(catalog.projects ?? [], catalog.publicDirectory?.projects).map(target => target.projectId));
   const performanceProjects = [...new Map([...publicProjects, ...(catalog.projects ?? []).filter(project => externalPerformanceIds.has(project.id))].map(project => [project.id, project])).values()];
   return {
     schemaVersion: 'dashboard.projection.v1',
+    ...(registryPath && /^[a-f0-9]{64}$/.test(catalog.catalogSourceSha256 ?? '')
+      ? { fleetCatalogRevision: catalog.catalogSourceSha256 } : {}),
     generatedAt: now,
     outcomes: {
       domains: drankProjection(workspaceRoot, catalog, home, now),

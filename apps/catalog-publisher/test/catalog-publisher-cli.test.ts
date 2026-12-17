@@ -5,6 +5,10 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { runCatalogPublisher } from '../src/catalog-publisher-cli.js';
+import {
+  fleetCatalogRevision,
+  fleetRegistryIdentity,
+} from '../../../local/fleet-owner/scripts/registry-identity.mjs';
 
 afterEach(() => vi.unstubAllGlobals());
 const id = '11111111-1111-4111-8111-111111111111';
@@ -24,7 +28,7 @@ const source = {
     },
   ],
 };
-async function fixture() {
+async function fixture(metricsEnabled = false, matchRegistry = true, matchRevision = true) {
   const home = await mkdtemp(join(tmpdir(), 'catalog-publisher-cli-'));
   const bundle = join(home, 'build');
   await mkdir(bundle);
@@ -68,6 +72,51 @@ async function fixture() {
           expires_at: Date.now() + 60000,
         });
       if (url.endsWith('/error')) return Response.json({ ok: true });
+      if (url.endsWith('/fleet-metrics')) {
+        if (init?.method === 'POST') {
+          const summary = JSON.parse(String(init.body));
+          return Response.json({ generated_at: summary.generated_at });
+        }
+        return Response.json({ publisher_id: id, enabled: metricsEnabled });
+      }
+      if (url === 'http://127.0.0.1:4187/v1/readiness') {
+        const now = Date.now();
+        return Response.json(
+          {
+            schemaVersion: 'readiness.two-category.v1',
+            fleetCatalogRevision: matchRevision ? fleetCatalogRevision(source) : 'stale',
+            generatedAt: new Date(now).toISOString(),
+            privateNotes: 'PRIVATE_CANARY',
+            projects: [
+              {
+                id: 'local',
+                evidence: [
+                  {
+                    id: 'domains:signal:1',
+                    projectId: 'local',
+                    source: 'domains',
+                    unit: 'DR /100',
+                    value: 30,
+                    qualification: 'proxy',
+                    observedAt: new Date(now - 10).toISOString(),
+                    measurement: {
+                      freshUntil: new Date(now + 60000).toISOString(),
+                      state: 'current',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            headers: {
+              'x-app-health-fleet-registry': matchRegistry
+                ? fleetRegistryIdentity(catalog)
+                : 'unrelated',
+            },
+          },
+        );
+      }
       if (init?.method === 'POST') {
         const input = JSON.parse(String(init.body));
         hash = createHash('sha256')
@@ -99,24 +148,24 @@ it('checks local changes each poll, limits idle remote requests, and always veri
     requests.mockClear();
     const poll = () => runCatalogPublisher(['run', '--scheduled'], f.host);
     await poll();
-    expect(requests).toHaveBeenCalledTimes(3);
+    expect(requests).toHaveBeenCalledTimes(4);
     now += 60_000;
     await poll();
-    expect(requests).toHaveBeenCalledTimes(3);
+    expect(requests).toHaveBeenCalledTimes(4);
     now += 60_000;
     await poll();
-    expect(requests).toHaveBeenCalledTimes(5);
+    expect(requests).toHaveBeenCalledTimes(6);
     await writeFile(
       f.catalog,
       JSON.stringify({ ...source, projects: [{ ...source.projects[0], name: 'Changed' }] }),
     );
     await poll();
-    expect(requests).toHaveBeenCalledTimes(8);
+    expect(requests).toHaveBeenCalledTimes(9);
     await runCatalogPublisher(['run'], f.host);
-    expect(requests).toHaveBeenCalledTimes(10);
+    expect(requests).toHaveBeenCalledTimes(12);
     now -= 1;
     await poll();
-    expect(requests).toHaveBeenCalledTimes(12);
+    expect(requests).toHaveBeenCalledTimes(15);
   } finally {
     time.mockRestore();
   }
@@ -295,3 +344,89 @@ it('replaces successful local status when current configuration or Keychain retr
   status = JSON.parse(await readFile(join(f.directory, 'status.json'), 'utf8'));
   expect(status).toMatchObject({ state: 'error', error: 'configuration_unavailable' });
 });
+
+it('sends a strict aggregate snapshot and spaces successful scheduled uploads', async () => {
+  const f = await fixture(true);
+  const requests = vi.mocked(fetch);
+  const time = vi.spyOn(Date, 'now');
+  let now = 1_800_000_000_000;
+  time.mockImplementation(() => now);
+  try {
+    await runCatalogPublisher(['pair', '--catalog', f.catalog], f.host);
+    const poll = () => runCatalogPublisher(['run', '--scheduled'], f.host);
+    const uploads = () =>
+      requests.mock.calls.filter(
+        ([url, init]) => String(url).endsWith('/fleet-metrics') && init?.method === 'POST',
+      );
+    await poll();
+    expect(uploads()).toHaveLength(1);
+    expect(uploads()[0]?.[1]?.headers).toMatchObject({
+      'if-match': expect.stringMatching(/^"[a-f0-9]{64}"$/),
+    });
+    const body = String(uploads()[0]?.[1]?.body);
+    expect(body).not.toContain('PRIVATE_CANARY');
+    expect(JSON.parse(body)).toMatchObject({
+      generated_at: now,
+      projects: [{ catalog_id: 'local', observations: [{ metric: 'domain_rating', value: 30 }] }],
+    });
+    now += 14 * 60_000;
+    await poll();
+    expect(uploads()).toHaveLength(1);
+    now += 60_000;
+    await poll();
+    expect(uploads()).toHaveLength(2);
+
+    // A newly paired connection must check consent and publish without inheriting
+    // the previous connection's last success or the rest of its interval.
+    await runCatalogPublisher(
+      ['pair', '--catalog', f.catalog, '--origin', 'https://new.example.test'],
+      f.host,
+    );
+    await runCatalogPublisher(['status'], f.host);
+    expect(f.output.at(-1)).not.toHaveProperty('fleet_metrics');
+    await poll();
+    expect(uploads()).toHaveLength(3);
+    expect(String(uploads().at(-1)?.[0])).toContain('https://new.example.test/');
+  } finally {
+    time.mockRestore();
+  }
+});
+
+it('keeps verified catalog status when the optional metrics status cannot be saved', async () => {
+  const f = await fixture();
+  await runCatalogPublisher(['pair', '--catalog', f.catalog], f.host);
+  await mkdir(join(f.directory, 'fleet-metrics-status.json'));
+  await runCatalogPublisher(['run'], f.host);
+  expect(f.output.at(-1)).toMatchObject({
+    state: 'synchronized',
+    count: 1,
+    fleet_metrics: { state: 'status_unavailable' },
+  });
+  expect(JSON.parse(await readFile(join(f.directory, 'status.json'), 'utf8'))).toMatchObject({
+    state: 'synchronized',
+    count: 1,
+  });
+});
+
+it.each([
+  { matchRegistry: false, matchRevision: true },
+  { matchRegistry: true, matchRevision: false },
+])(
+  'declines unrelated or stale local registry data (%o)',
+  async ({ matchRegistry, matchRevision }) => {
+    const f = await fixture(true, matchRegistry, matchRevision);
+    await runCatalogPublisher(['pair', '--catalog', f.catalog], f.host);
+    await runCatalogPublisher(['run'], f.host);
+    const requests = vi.mocked(fetch).mock.calls;
+    expect(
+      requests.some(
+        ([url, init]) => String(url).endsWith('/fleet-metrics') && init?.method === 'POST',
+      ),
+    ).toBe(false);
+    expect(
+      JSON.parse(await readFile(join(f.directory, 'fleet-metrics-status.json'), 'utf8')),
+    ).toMatchObject({
+      state: 'unavailable',
+    });
+  },
+);

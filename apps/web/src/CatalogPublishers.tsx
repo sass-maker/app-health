@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CatalogPublisherPairingV1,
   CatalogPublisherIdentityV1,
@@ -48,11 +48,24 @@ function usePublisherState() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const current = () => workspaceScope().epoch === scope.epoch;
-  const load = async () => {
-    const result = CatalogPublishersV1.parse(
-      await responseValue(await ownerFetch('/v1/catalog/publishers', '')),
+  const listRevision = useRef(0);
+  const confirmFleetMetrics = (id: string, enabled: boolean) => {
+    listRevision.current += 1;
+    setPublishers((rows) =>
+      rows.map((row) => (row.id === id ? { ...row, fleet_metrics_enabled: enabled } : row)),
     );
-    if (current()) setPublishers(result.publishers);
+  };
+  const load = async () => {
+    const revision = ++listRevision.current;
+    const isLatest = () => current() && revision === listRevision.current;
+    try {
+      const result = CatalogPublishersV1.parse(
+        await responseValue(await ownerFetch('/v1/catalog/publishers', '')),
+      );
+      if (isLatest()) setPublishers(result.publishers);
+    } catch (error) {
+      if (isLatest()) throw error;
+    }
   };
   useEffect(() => {
     setCode('');
@@ -97,6 +110,7 @@ function usePublisherState() {
     setMessage,
     current,
     load,
+    confirmFleetMetrics,
   };
 }
 type PublisherState = ReturnType<typeof usePublisherState>;
@@ -184,16 +198,32 @@ function publisherActions(state: PublisherState) {
       );
       await state.load();
     });
-  return { review, approve, revoke };
+  const setFleetMetrics = (publisher: CatalogPublisher) =>
+    publisherAction(state, async () => {
+      const enabled = !publisher.fleet_metrics_enabled;
+      await responseValue(
+        await ownerFetch('/v1/catalog/publishers/fleet-metrics', '', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ publisher_id: publisher.id, enabled }),
+        }),
+      );
+      if (!current()) return;
+      state.confirmFleetMetrics(publisher.id, enabled);
+      state.setMessage('Fleet metrics setting saved.');
+    });
+  return { review, approve, revoke, setFleetMetrics };
 }
 
 function PublisherConnections({
   state,
   revoke,
   review,
+  setFleetMetrics,
 }: {
   state: PublisherState;
   revoke: (id: string) => Promise<void>;
+  setFleetMetrics: (publisher: CatalogPublisher) => Promise<void>;
   review: (publisher?: CatalogPublisher) => Promise<void>;
 }) {
   const { publishers, busy } = state;
@@ -231,14 +261,32 @@ function PublisherConnections({
             </Button>
           ) : null}
           {!publisher.revoked_at ? (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void revoke(publisher.id)}
-            >
-              Disconnect publisher
-            </Button>
+            <p role="status" className="text-muted-foreground">
+              Fleet metrics sync is {publisher.fleet_metrics_enabled ? 'enabled' : 'disabled'}. The
+              current Mac publisher and dashboard are required.
+            </p>
+          ) : null}
+          {!publisher.revoked_at ? (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void setFleetMetrics(publisher)}
+              >
+                {publisher.fleet_metrics_enabled
+                  ? 'Disable Fleet metrics sync'
+                  : 'Enable Fleet metrics sync'}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void revoke(publisher.id)}
+              >
+                Disconnect publisher
+              </Button>
+            </div>
           ) : null}
         </div>
       ))}
@@ -357,7 +405,12 @@ export function CatalogPublishers() {
           project removals. Private notes stay on the Mac. Updates pause while the Mac is asleep or
           offline.
         </p>
-        <PublisherConnections state={state} revoke={actions.revoke} review={actions.review} />
+        <PublisherConnections
+          state={state}
+          revoke={actions.revoke}
+          review={actions.review}
+          setFleetMetrics={actions.setFleetMetrics}
+        />
         <PublisherCodeForm state={state} review={actions.review} />
         <PublisherGrant state={state} approve={actions.approve} />
         {message ? (

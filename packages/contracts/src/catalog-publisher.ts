@@ -16,6 +16,7 @@ export const CatalogPublisherV1 = z.object({
   last_attempt_at: timestamp.nullable(),
   last_success_at: timestamp.nullable(),
   last_error: CatalogPublisherError.nullable(),
+  fleet_metrics_enabled: z.boolean().optional(),
 });
 export type CatalogPublisher = z.infer<typeof CatalogPublisherV1>;
 export const CatalogPublishersV1 = z.object({ publishers: z.array(CatalogPublisherV1).max(10) });
@@ -41,6 +42,9 @@ export const CatalogPublisherReportV1 = z
   .object({ error: CatalogPublisherError.nullable() })
   .strict();
 export const CatalogPublisherIdentityV1 = z.object({ publisher_id: z.string().uuid() }).strict();
+export const CatalogPublisherFleetMetricsV1 = CatalogPublisherIdentityV1.extend({
+  enabled: z.boolean(),
+}).strict();
 export const CatalogPublisherPairingV1 = z.object({ label: z.string().min(1).max(80) }).strict();
 export const CatalogPublisherStatusV1 = z
   .object({

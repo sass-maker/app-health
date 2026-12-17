@@ -37,7 +37,11 @@ export async function handleFleetMetricSummary(
     return json(403, { error: 'Only the workspace account owner can access Fleet metrics' });
   if (!db) return json(503, { error: 'Fleet metrics storage is unavailable' });
   try {
-    return await fleetMetricResponse(request, url, db, workspaceId, now);
+    if (request.method === 'GET') return await readFleetMetrics(db, workspaceId);
+    if (request.method !== 'PUT') return json(405, { error: 'Method not allowed' });
+    if (request.headers.get('origin') !== url.origin)
+      return json(403, { error: 'Fleet metric imports must come from this dashboard origin' });
+    return await writeFleetMetrics(request, db, workspaceId, now);
   } catch {
     return json(503, { error: 'Fleet metrics storage is unavailable' });
   }
@@ -67,17 +71,24 @@ async function readFleetMetrics(db: D1DatabaseLike, workspaceId: string) {
   });
 }
 
-async function fleetMetricResponse(
+export async function writeFleetMetrics(
   request: Request,
-  url: URL,
   db: D1DatabaseLike,
   workspaceId: string,
   now: number,
+  publisher?: { id: string; verifier_hash: string; projectionHash: string },
 ) {
-  if (request.method === 'GET') return readFleetMetrics(db, workspaceId);
-  if (request.method !== 'PUT') return json(405, { error: 'Method not allowed' });
-  if (request.headers.get('origin') !== url.origin)
-    return json(403, { error: 'Fleet metric imports must come from this dashboard origin' });
+  // Check consent in the write itself, including renewals or revocations during the read.
+  const publisherFence = publisher
+    ? `AND EXISTS (SELECT 1 FROM catalog_publishers
+        WHERE id = ? AND verifier_hash = ? AND workspace_id = ?
+          AND approved_at IS NOT NULL AND revoked_at IS NULL AND fleet_metrics_enabled = 1)
+       AND EXISTS (SELECT 1 FROM workspace_portfolio_snapshots
+         WHERE workspace_id = ? AND projection_hash = ?)`
+    : '';
+  const publisherBindings = publisher
+    ? [publisher.id, publisher.verifier_hash, workspaceId, workspaceId, publisher.projectionHash]
+    : [];
   let body: unknown;
   try {
     body = await readPublicJson(request, 131_072);
@@ -107,23 +118,23 @@ async function fleetMetricResponse(
       `
     INSERT INTO workspace_fleet_metric_summaries (workspace_id, generated_at, projects_json)
     SELECT ?, ?, ?
-    WHERE ${projectsAreActive}
+    WHERE ${projectsAreActive} ${publisherFence}
     ON CONFLICT(workspace_id) DO UPDATE SET
       generated_at = excluded.generated_at, projects_json = excluded.projects_json
     WHERE excluded.generated_at > workspace_fleet_metric_summaries.generated_at
     RETURNING generated_at
   `,
     )
-    .bind(workspaceId, generatedAt, projectsJson, projectsJson, workspaceId)
+    .bind(workspaceId, generatedAt, projectsJson, projectsJson, workspaceId, ...publisherBindings)
     .first<{ generated_at: number }>();
   if (!saved) {
     const retry = await db
       .prepare(
         `SELECT generated_at FROM workspace_fleet_metric_summaries
          WHERE workspace_id = ? AND generated_at = ? AND projects_json = ?
-         AND ${projectsAreActive}`,
+         AND ${projectsAreActive} ${publisherFence}`,
       )
-      .bind(workspaceId, generatedAt, projectsJson, projectsJson, workspaceId)
+      .bind(workspaceId, generatedAt, projectsJson, projectsJson, workspaceId, ...publisherBindings)
       .first<{ generated_at: number }>();
     if (retry) return json(200, { generated_at: generatedAt });
     return json(409, {

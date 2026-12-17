@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  fleetCatalogRevision,
+  resolveFleetIdentity,
+} from '../../../local/fleet-owner/scripts/registry-identity.mjs';
+import {
   CatalogPublisherEnrollmentResponseV1,
   CatalogPublisherStatusV1,
   projectCanonicalCatalogWithRevisions,
@@ -44,11 +48,11 @@ function validateTarget(origin: string, path: string) {
     endpoint.origin !== origin ||
     endpoint.username ||
     endpoint.password ||
-    !/^\/v1\/catalog\/publisher(?:\/(?:enroll|error))?$/.test(path)
+    !/^\/v1\/catalog\/publisher(?:\/(?:enroll|error|fleet-metrics))?$/.test(path)
   )
     throw new PublisherFailure('service_unavailable');
 }
-async function readResponseJson(response: Response) {
+export async function readResponseJson(response: Response, maximum = 256 * 1024) {
   try {
     const reader = response.body?.getReader();
     if (!reader) throw new Error('empty response');
@@ -58,7 +62,7 @@ async function readResponseJson(response: Response) {
       const next = await reader.read();
       if (next.done) break;
       size += next.value.byteLength;
-      if (size > 256 * 1024) {
+      if (size > maximum) {
         await reader.cancel();
         throw new Error('response limit');
       }
@@ -87,6 +91,7 @@ export async function publisherRequest(
   path: string,
   secret: string | null,
   body?: unknown,
+  projectionHash?: string,
 ) {
   validateTarget(origin, path);
   let response: Response;
@@ -94,6 +99,7 @@ export async function publisherRequest(
     response = await fetch(`${origin}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
+        ...(projectionHash ? { 'if-match': `"${projectionHash}"` } : {}),
         ...(secret ? { authorization: `Bearer ${secret}` } : {}),
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
@@ -141,37 +147,55 @@ async function readBoundedCatalog(path: string) {
 async function sourceProjection(path: string, stableDelay: number) {
   let first: Buffer;
   let second: Buffer;
+  let source: ReturnType<typeof resolveFleetIdentity>;
   try {
-    first = await readBoundedCatalog(path);
+    source = resolveFleetIdentity(path);
+    first = await readBoundedCatalog(source.path);
     if (first.length > 8 * 1024 * 1024) throw new PublisherFailure('invalid_catalog');
     await delay(stableDelay);
-    second = await readBoundedCatalog(path);
+    second = await readBoundedCatalog(source.path);
   } catch (error) {
     if (error instanceof PublisherFailure) throw error;
     throw new PublisherFailure('source_unavailable');
   }
   if (!first.equals(second)) throw new PublisherFailure('source_unavailable');
   try {
-    return await projectCanonicalCatalogWithRevisions(JSON.parse(second.toString('utf8')), null);
+    const catalog = JSON.parse(second.toString('utf8')) as { projects: unknown[] };
+    return {
+      projection: await projectCanonicalCatalogWithRevisions(catalog, null),
+      identity: source.identity,
+      revision: fleetCatalogRevision(catalog),
+    };
   } catch {
     throw new PublisherFailure('invalid_catalog');
   }
 }
 
 export async function checkCatalogSource(path: string) {
-  const projection = await sourceProjection(path, 500);
+  const { projection } = await sourceProjection(path, 500);
   return { state: 'source_readable', count: projection.projects.length };
 }
+
+export type CatalogProjection = {
+  hash: string;
+  identity: string;
+  revision: string;
+  ids: string[];
+};
 
 export async function publishOnce(
   config: PublisherConfig,
   secret: string,
   stableDelay = 500,
-  confirmation?: { recent?: string; verified: (key: string) => void },
+  confirmation?: {
+    recent?: string;
+    verified: (key: string) => void;
+    projected?: (catalog: CatalogProjection) => void;
+  },
 ) {
-  let projection: Awaited<ReturnType<typeof projectCanonicalCatalogWithRevisions>>;
+  let source: Awaited<ReturnType<typeof sourceProjection>>;
   try {
-    projection = await sourceProjection(config.catalog, stableDelay);
+    source = await sourceProjection(config.catalog, stableDelay);
   } catch (error) {
     const failure =
       error instanceof PublisherFailure ? error : new PublisherFailure('invalid_catalog');
@@ -181,9 +205,16 @@ export async function publishOnce(
     throw failure;
   }
   for (let retry = 0; retry < 2; retry += 1) {
+    const { projection, identity, revision } = source;
     const projectedHash = createHash('sha256')
       .update(JSON.stringify({ projects: projection.projects, monitoring: projection.monitoring }))
       .digest('hex');
+    confirmation?.projected?.({
+      hash: projectedHash,
+      identity,
+      revision,
+      ids: projection.projects.map((project) => project.catalog_id),
+    });
     const scopeHash = createHash('sha256')
       .update(JSON.stringify([config.origin, config.publisherId, projectedHash]))
       .digest('hex');
@@ -209,7 +240,7 @@ export async function publishOnce(
       return { state: 'synchronized' as const, count: projection.projects.length };
     } catch (error) {
       if (!(error instanceof PublisherFailure) || error.code !== 'conflict' || retry) throw error;
-      projection = await sourceProjection(config.catalog, stableDelay);
+      source = await sourceProjection(config.catalog, stableDelay);
     }
   }
   throw new PublisherFailure('conflict');

@@ -37,7 +37,25 @@ collection, gateway credential resolution or startup prefill.
 
 ## Hosted metrics
 
-Export from the running local dashboard with
+In hosted App Health, open **Catalog sync → Automatic catalog updates** and
+select **Enable Fleet metrics sync** for the connected Mac. An existing catalog
+publisher needs the current build to send metrics. Build with
+`pnpm catalog:publisher:build` and run
+`node dist/catalog-publisher/catalog-publisher.mjs install` from the paired Mac to
+refresh its installed service. Restart the local App Health dashboard after
+upgrading App Health. Refresh the local catalog with SaaS Maker’s
+`pnpm catalog:sync` so the generated registry carries its canonical revision.
+The existing pairing is reused.
+
+The current publisher sends a
+validated snapshot about every 15 minutes while the local dashboard is running.
+The last accepted snapshot stays available while the Mac sleeps or collection
+is unavailable. A scheduled check can take up to 15 minutes after enabling
+sync. For an immediate check, run the installed publisher with the `run`
+command. Keep the
+publisher installed for the same local catalog and workspace.
+
+For a manual refresh, export from the running local dashboard with
 `pnpm fleet:export-metrics <new-json-path-under-~/.fleet>`. In hosted App Health,
 open **Operations → Fleet metrics** to import that file as the workspace account
 owner. The hosted snapshot stores fixed Domain Rating, desktop and mobile PSI

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { startDashboardService } from '../lib/dashboard-backend/service.mjs';
+import { dashboardRegistryIdentity } from '../lib/dashboard-backend/registry.mjs';
+import { fleetRegistryIdentity } from '../../../scripts/registry-identity.mjs';
 import { DashboardStore } from '../lib/dashboard-backend/store.mjs';
 import { claritySnapshotKey } from '../lib/dashboard-backend/clarity.mjs';
 import { PERFORMANCE_TARGET } from '../lib/dashboard-backend/performance-policy.mjs';
@@ -25,6 +27,20 @@ const projection = {
 
 test('serves Dashboard evidence, capabilities, and four outcome families', async (context) => {
   let currentProjects = [];
+  const catalogRoot = mkdtempSync(join(tmpdir(), 'dashboard-catalog-'));
+  const canonical = join(catalogRoot, 'projects.json');
+  const generated = join(catalogRoot, 'generated');
+  const registry = join(generated, 'operations.json');
+  const alias = join(catalogRoot, 'registry-link.json');
+  const revision = 'a'.repeat(64);
+  mkdirSync(generated);
+  writeFileSync(registry, '{}');
+  writeFileSync(canonical, '{}');
+  symlinkSync(registry, alias);
+  const identity = dashboardRegistryIdentity(alias);
+  assert.equal(identity, fleetRegistryIdentity(canonical));
+  assert.notEqual(identity, fleetRegistryIdentity(registry));
+  assert.equal(dashboardRegistryIdentity(canonical), null);
   const store = new DashboardStore({
     databasePath: join(mkdtempSync(join(tmpdir(), 'dashboard-service-')), 'dashboard.sqlite'),
     projects: [],
@@ -33,7 +49,8 @@ test('serves Dashboard evidence, capabilities, and four outcome families', async
     store,
     port: 0,
     trustLoopback: true,
-    projectionProvider: () => projection,
+    registryIdentity: identity,
+    projectionProvider: () => ({ ...projection, fleetCatalogRevision: revision }),
     visibilityPortfolio: { eligible: [], scheduleIntent: { enabled: false } },
     prefillEvidence: () => ({ schemaVersion: 'site-health.prefill.v1', sources: [] }),
     projectsProvider: () => currentProjects,
@@ -56,7 +73,10 @@ test('serves Dashboard evidence, capabilities, and four outcome families', async
   assert.deepEqual(await (await fetch(`${base}/v1/project-collections`)).json(), [{ id: 'family', name: 'Family', projectIds: ['first', 'second'], priority: 'P1' }]);
   currentProjects = [{ id: 'retained', name: 'Retained', status: 'live', lifecycle: { status: 'inactive', shareable: false, resumeCondition: null } }];
   assert.equal((await (await fetch(`${base}/v1/projects`)).json())[0].id, 'retained');
-  assert.equal((await fetch(`${base}/v1/readiness`)).status, 200);
+  const readiness = await fetch(`${base}/v1/readiness`);
+  assert.equal(readiness.status, 200);
+  assert.equal(readiness.headers.get('x-app-health-fleet-registry'), identity);
+  assert.equal((await readiness.json()).fleetCatalogRevision, revision);
   assert.equal((await fetch(`${base}/v1/ui-library`)).status, 200);
   const uiSummary=await (await fetch(`${base}/v1/ui-library?summary=1`)).json();
   assert.deepEqual(Object.keys(uiSummary),['siteHealth']);
