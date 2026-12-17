@@ -1,0 +1,41 @@
+# Local/system noise.
+.DS_Store
+__pycache__/
+*.pyc
+.env*
+.omx/
+.wrangler/
+.claude/
+.husky/
+node_modules/
+dist/
+.astro/
+
+# Infisical project link (workspaceId pointer — keep local).
+.infisical.json
+
+# Local Site Health state.
+apps/backend/*.sqlite
+apps/backend/*.sqlite-*
+.*.interrupted-*.json
+
+# Fleet owner-local receipts and private assets (Fleet convention).
+.fleet-local/
+
+# Owner-private catalog and generated compatibility data.
+/catalog/projects.json
+/catalog/generated/
+/catalog/backups/
+
+# Disposable bundled Worker used by workerd tests
+apps/backend/cloudflare/.build/
+
+# Machine-local evidence, policy projections, and owner records.
+/apps/backend/data/
+/apps/backend/config/*
+!/apps/backend/config/projects.json
+/docs/project-dossiers/
+/docs/portfolio-condensed-*.md
+/docs/portfolio-owner-narratives-*.md
+/apps/web/.openai/
+/apps/backend/docs/*-latest.md

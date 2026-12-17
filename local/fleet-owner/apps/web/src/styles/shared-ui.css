@@ -1,0 +1,39 @@
+@import "@saas-maker/ui/theme.css";
+@import "tailwindcss/utilities.css" layer(utilities);
+/* Scan the shared primitives and the complete page-header block used by readiness. */
+@source "../../node_modules/@saas-maker/ui/src/components";
+@source "../../node_modules/@saas-maker/ui/src/blocks/app.tsx";
+@source "../../node_modules/@saas-maker/ui/src/lib";
+@source "../";
+
+/* Use the library's neutral base surfaces in both modes. Legacy dashboard
+   roles are aliases, not a second palette. Status meaning remains in labels. */
+html[data-theme="base"][data-mode] {
+  --brand: var(--primary);
+  --brand-foreground: var(--primary-foreground);
+  --brand-soft: var(--secondary);
+  --ring: var(--primary);
+  --primary-hover: color-mix(in srgb, var(--primary) 88%, var(--background));
+  --border-strong: var(--input);
+  --overlay: var(--scrim);
+  --shadow: color-mix(in srgb, var(--foreground) 14%, transparent);
+  --success: var(--foreground);
+  --warning: var(--foreground);
+  --critical: var(--foreground);
+  --info: var(--foreground);
+  --destructive: var(--foreground);
+  --ui-case: none;
+  --display-case: none;
+}
+
+/* Keep the shared rail control beside the brand when there is room for both. */
+body[data-dashboard-view] [data-slot="app-sidebar"][data-collapsed="false"] > div:first-child {
+  flex-shrink: 0;
+  padding-right: 3.5rem;
+}
+body[data-dashboard-view] [data-slot="app-sidebar"][data-collapsed="false"] > button[aria-controls] {
+  position: absolute;
+  top: .75rem;
+  right: .75rem;
+  margin: 0;
+}

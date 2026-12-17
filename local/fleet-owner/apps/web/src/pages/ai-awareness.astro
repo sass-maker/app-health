@@ -1,0 +1,54 @@
+---
+import { BrandEvidenceControls } from "../components/DashboardControls";
+import DashboardLayout from "../components/DashboardLayout.astro";
+const preview = process.env.APP_HEALTH_OWNER_PREVIEW === "1";
+---
+
+<DashboardLayout
+  title="AI awareness"
+  description="Understand your product’s AI visibility, find relevant communities, and prepare useful contributions."
+  active="ai-awareness"
+  view="ai-awareness"
+>
+  <div slot="meta" class="page-head__meta">
+    <span class="measurement-boundary-note">{preview ? "Saved evidence and drafts" : "Private owner workspace · original evidence and editable drafts"}</span>
+  </div>
+  <nav class="section-jumps" aria-label="Evidence sections"><a href="#brand-evidence-title">Brand awareness</a><a href="#ai-awareness-title">Core awareness</a><a href="#geo-awareness-title">Organic ranking</a></nav>
+  <section class="owner-section owner-section--directory" aria-labelledby="brand-evidence-title">
+    <div class="section-head brand-evidence-head">
+      <div>
+        <h2 id="brand-evidence-title">Brand awareness</h2>
+        <p>Monitor a brand, find relevant communities, and inspect original evidence.</p>
+        <p class="measurement-boundary-note">API answers and consumer captures stay separate. Provider failures are never counted as missing mentions.</p>
+      </div>
+      <BrandEvidenceControls />
+
+    </div>
+    <div class="loading-state" data-dashboard-slot="brand-evidence">Reading private brand evidence…</div>
+  </section>
+  <section class="owner-section owner-section--directory" aria-labelledby="ai-awareness-title">
+    <div class="section-head">
+      <div>
+        <h2 id="ai-awareness-title">Core product awareness</h2>
+        <p>Model outcomes first. Crawl and referral activity remain supporting discovery evidence.</p>
+        <span class="state none" data-ai-awareness-state>Loading saved evidence</span>
+        <p class="measurement-boundary-note" data-ai-awareness-boundary>Consumer-assistant panel · provider-backed Codex and Claude observations</p>
+        <span class="snapshot-time" data-outcome-time>Reading provider evidence</span>
+        <p class="measurement-boundary-note" data-dashboard-coverage="ai-awareness">Reading provider coverage</p>
+      </div>
+
+    </div>
+    <div class="loading-state" data-dashboard-slot="ai-awareness">Building AI awareness view…</div>
+  </section>
+  <section class="owner-section owner-section--directory" aria-labelledby="geo-awareness-title">
+    <div class="section-head">
+      <div>
+        <h2 id="geo-awareness-title">GEO Observatory — organic ranking</h2>
+        <p>Every configured query classed against the live SERP. <strong>A</strong> = own domain in the top three organic results, <strong>B</strong> = partial page-one visibility, <strong>C</strong> = absent from page one. Class C is a measured absence; a product with no panel is an unmeasured one.</p>
+        <p class="measurement-boundary-note" data-dashboard-coverage="geo-awareness">Reading GEO coverage</p>
+      </div>
+
+    </div>
+    <div class="loading-state" data-dashboard-slot="geo-awareness">Building GEO ledger…</div>
+  </section>
+</DashboardLayout>

@@ -17,6 +17,7 @@ export default tseslint.config(
       'apps/web/public/footer.js',
       'apps/web/public/tracker.js',
       'packages/go/**',
+      'local/fleet-owner/**',
       'openspec/**',
       '.codex/**',
       '.github/**',

@@ -1,0 +1,42 @@
+---
+import { Button } from "@saas-maker/ui/components/button";
+import DashboardLayout from "../components/DashboardLayout.astro";
+import SeoNav from "../components/SeoNav.astro";
+---
+
+<DashboardLayout
+  title="Google Search"
+  description="Are people finding our products through Google?"
+  active="search"
+  view="search"
+>
+  <div slot="meta" class="page-head__meta">
+    <Button variant="outline" type="button" className="secondary-action" data-portfolio-refresh="search" data-usage-event="refresh">Refresh search</Button>
+    <Button variant="outline" asChild><a href="https://search.google.com/search-console" target="_blank" rel="noreferrer">Open Search Console ↗</a></Button>
+    <span class="portfolio-refresh-status" role="status" aria-live="polite" data-portfolio-refresh-status="search"></span>
+    <strong class="search-reporting-period" data-search-period>Reading reporting period</strong>
+    <span class="snapshot-time" data-outcome-time>Reading Search Console evidence</span>
+  </div>
+  <SeoNav active="web" />
+  <nav class="section-jumps" aria-label="Evidence sections"><a href="#search-results">Google Search</a><a href="#seo-audit-title">On-page audit</a></nav>
+  <section class="owner-section owner-section--directory" aria-labelledby="index-coverage-title">
+    <div class="section-head"><div><h2 id="index-coverage-title">Google indexing coverage</h2>
+    <p>Indexed counts use Google’s named-sitemap report. Inventory shows URLs in the current sitemap. Open a row for scope and inspection details.</p></div></div>
+    <div class="loading-state" data-dashboard-slot="index-coverage">Reading sitemap indexing coverage…</div>
+  </section>
+  <section class="owner-section owner-section--directory" id="search-results" aria-label="Google Search results by project">
+    <p class="measurement-boundary-note" data-search-scope-note></p>
+    <div class="loading-state" data-dashboard-slot="search">Building Google Search ledger…</div>
+  </section>
+  <section class="owner-section owner-section--directory" aria-labelledby="seo-audit-title">
+    <div class="section-head">
+      <div>
+        <h2 id="seo-audit-title">On-page SEO audit</h2>
+        <p>What Google can read on the page itself, independent of whether anyone has searched for it yet. A surface with zero failures was audited and passed; a surface with no audit reports no counts at all.</p>
+        <p class="measurement-boundary-note" data-dashboard-coverage="seo-audit">Reading audit coverage</p>
+      </div>
+
+    </div>
+    <div class="loading-state" data-dashboard-slot="seo-audit">Building on-page SEO ledger…</div>
+  </section>
+</DashboardLayout>

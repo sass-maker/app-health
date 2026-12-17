@@ -1,0 +1,13 @@
+---
+import DashboardLayout from "../../components/DashboardLayout.astro";
+import SeoNav from "../../components/SeoNav.astro";
+import ResearchApp from "../../features/app-store/App.tsx";
+import "../../features/app-store/style.css";
+const preview = process.env.APP_HEALTH_OWNER_PREVIEW === "1";
+---
+<DashboardLayout title="App Store SEO" description="Compare keywords across Apple storefronts, inspect competitors and prepare localized listing drafts." active="search" view="app-store" showProjectScope={false} loadDashboardEvidence={false}>
+  <SeoNav active="app-store" />
+  {preview
+    ? <p class="measurement-boundary-note">App Store research uses the live Fleet workspace. <a href="http://127.0.0.1:4321/search/app-store">Open App Store SEO</a></p>
+    : <ResearchApp client:only="react"><p slot="fallback">Opening your local App Store SEO workspace…</p></ResearchApp>}
+</DashboardLayout>

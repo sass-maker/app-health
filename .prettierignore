@@ -29,3 +29,6 @@ apps/worker/src/agent-surfaces
 apps/web/public/index.md
 apps/web/public/changelog.md
 apps/web/public/privacy.md
+
+# Fleet owner runtime is independently locked and checked.
+/local/fleet-owner/

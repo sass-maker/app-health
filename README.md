@@ -3,7 +3,7 @@
 App Health brings endpoint health, intentional logs, and product analytics into
 one workspace. Sign in with Google, create a project and its environments, and
 connect only the capabilities you need. Each capability shows setup until traffic
-arrives. Fleet's internal Site Health dashboard is a separate product.
+arrives. The Fleet owner workspace keeps private portfolio operations on the owner machine.
 
 - **API health:** batched route measurements from Cloudflare Workers, Hono, Pages,
   Node, Go, or OTLP.
@@ -18,6 +18,14 @@ capabilities. See [integration readiness](docs/integration-readiness.md),
 [Google accounts](docs/accounts.md), and [efficiency](docs/efficiency.md) for exact
 verification status and limits. Source support does not imply every SDK module is
 already published to a package registry.
+
+## Fleet owner workspace
+
+The existing readiness, web and App Store SEO, performance, domains and AI
+evidence surfaces live in `local/fleet-owner`. The runtime is loopback-only,
+keeps the established `127.0.0.1:4321` origin, and gets its own dependency
+install. The owner catalog, databases, policy projections, evidence and histories
+are machine-local. See [Fleet owner setup](docs/fleet-owner.md).
 
 ## Repository layout
 
