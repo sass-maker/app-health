@@ -233,3 +233,22 @@ test('a valid escaped-text cloud envelope near its limit pauses safely when clai
     assert.equal((await f.read()).revision,1);assert.equal(f.requests.length,0);
   }finally{await f.close();}
 });
+
+test('a conflicting observation removed during a CAS retry does not discard the genuine pending capture',async()=>{
+  const f=await harness();
+  try{
+    const manual=await f.request('/v1/seo/app-store/search?term=notes&country=us&platform=ios&limit=20',{method:'POST',headers:{origin,'content-type':'application/json'},body:'{}'});
+    const {observation}=await manual.json(),key={...observation.key,term:'other'};
+    const conflict=workspace(f.clock,true);conflict.observations=[{...observation,key,sourceUrl:appleSearchUrl(key)}];
+    await f.write(conflict,0);await f.rpc('APP_STORE','runCadenceStep');
+    const claimed=await f.read();claimed.data.observations=[];
+    await f.rpc('APP_STORE','raceCadencePublication',claimed.data);
+    await f.rpc('APP_STORE','runCadenceStep');
+    assert.equal((await f.rpc('APP_STORE','cadenceState')).job.pending.attempt.status,'success');
+    assert.equal((await f.read()).data.attempts.length,0);
+    await f.rpc('APP_STORE','runCadenceStep');
+    const recovered=await f.read();
+    assert.equal(recovered.data.attempts[0].status,'success');assert.equal(recovered.data.observations[0].id,observation.id);
+    assert.deepEqual(f.requests,['notes']);
+  }finally{await f.close();}
+});

@@ -14,7 +14,7 @@ import {
   appendCapturedObservation,
   reconcileHostedImportConsent,
   reconcileProjectEdit,
-  sameProjectCollection,
+  claimProjectCollection,
   sameProjectIdentity,
   latestSuccessfulCapture,
   collectionDue,
@@ -292,7 +292,8 @@ export default function ResearchApp() {
   const updateProject = (patch: Partial<Project>) => {
     if (!active) return;
     void change(data=>{
-      if(!data.projects.some(p=>p.id===active.id))throw new Error('This project was deleted. Review the latest workspace.');
+      const current=data.projects.find(p=>p.id===active.id);
+      if(!current||!sameProjectIdentity(current,active))throw new Error('This project was deleted or replaced. Review the latest workspace.');
       return {...data,projects:data.projects.map(p=>p.id===active.id?{...(ownerWorkspaceHosted()?reconcileProjectEdit(p,active,patch):{...p,...patch}),updatedAt:new Date().toISOString()}:p)};
     }).catch(e=>setError(message(e)));
   };
@@ -389,7 +390,7 @@ export default function ResearchApp() {
       setError(message(e));
     }
   }
-  async function collect(only?: SearchKey[],latestProject?:Project) {
+  async function collect(only?: SearchKey[],latestProject?:Project,automatic=false) {
     if(ownerWorkspaceReadOnly()){setError('Production preview is read-only until activation.');return;}
     const p=latestProject??active;
     if (!p || busy || saveRecoveryRef.current || extraRecovery || invalidBrowser || cloudPending) return;
@@ -422,11 +423,7 @@ export default function ResearchApp() {
       label: 'Starting public Apple collection…',
     });
     try {
-      await change(data=>{
-        const current=data.projects.find(item=>item.id===p.id);
-        if(!current||!sameProjectCollection(p,current))throw new Error('This project or its search settings changed. Review the latest workspace before collecting.');
-        return {...data,projects:data.projects.map(item=>item.id===p.id?{...item,lastRunAt:new Date().toISOString()}:item)};
-      });
+      await change(data=>claimProjectCollection(data,p,automatic));
     } catch (e) {
       setError(message(e));
       setRun(null);
@@ -478,7 +475,7 @@ export default function ResearchApp() {
           await change(data=>{const current=data.projects.find(project=>project.id===p.id);if(!current||!sameProjectIdentity(current,p))throw new Error('Project was deleted or replaced during collection.');return {...data,attempts:[...data.attempts,attempt]};});
         } catch (saveError) {
           setError(
-            `Provider attempt could not be saved. ${message(saveError)} Recovery is available below.`,
+            `Provider attempt could not be saved. ${message(saveError)}${saveRecoveryRef.current?' Recovery is available below.':''}`,
           );
           controller.abort();
           break;
@@ -620,12 +617,9 @@ export default function ResearchApp() {
           try{latest=await store.current!.read();}catch(error){setError(message(error));return;}
           if (disposed||saveRecoveryRef.current||before!==saved.current.revision) return;
           const current = latest.data.projects.find((p) => p.id === active.id);
-          if (
-            !current?.autoRefresh || !collectionDue(latest.data,current)
-          )
-            return;
-          if(latest.revision>saved.current.revision){saved.current=latest;setWorkspace(latest.data);}
-          await collect(undefined,current);
+          if(latest.revision>saved.current.revision){preserveListingRecovery(latest.data);saved.current=latest;setWorkspace(latest.data);}
+          if(!current?.autoRefresh||!sameProjectIdentity(current,active)||!collectionDue(latest.data,current))return;
+          await collect(undefined,current,true);
         },
       );
     }, 1500);
@@ -633,7 +627,7 @@ export default function ResearchApp() {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [ready, active?.id, active?.autoRefresh, active?.cadenceHours, active?.lastRunAt, busy, due, saveRecovery, cloudPending, invalidBrowser,extraRecovery]);
+  }, [ready, active?.id, active?.createdAt, active?.app.id, active?.autoRefresh, active?.cadenceHours, active?.lastRunAt, busy, due, saveRecovery, cloudPending, invalidBrowser,extraRecovery]);
   return (
     <div className="app-store-seo">
       <header className="feature-toolbar">

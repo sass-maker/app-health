@@ -180,6 +180,13 @@ export function collectionDue(workspace:Workspace,project?:Project,now=Date.now(
   return !cadenceFrom||now-Date.parse(cadenceFrom)>project.cadenceHours*3600000;
 }
 
+export function claimProjectCollection(data:Workspace,expected:Project,automatic=false,now=Date.now()):Workspace{
+  const current=data.projects.find(project=>project.id===expected.id);
+  if(!current||!sameProjectCollection(expected,current))throw new Error('This project or its search settings changed. Review the latest workspace before collecting.');
+  if(automatic&&(!current.autoRefresh||current.cadenceHours!==expected.cadenceHours||!collectionDue(data,current,now)))throw new Error('Automatic collection is no longer due or enabled.');
+  return {...data,projects:data.projects.map(project=>project.id===expected.id?{...project,lastRunAt:new Date(now).toISOString()}:project)};
+}
+
 export const emptyWorkspace = (): Workspace => ({
   version: 1,
   projects: [],
@@ -390,7 +397,7 @@ export function validateWorkspace(input: unknown): Workspace {
     unique(keywords);
     const cadence = p.cadenceHours;
     if (typeof cadence !== 'number' || ![0, 24, 72, 168].includes(cadence)) throw new Error('Invalid cadence.');
-    if (typeof p.autoRefresh !== 'boolean' || (p.hostedAutoRefresh !== undefined && typeof p.hostedAutoRefresh !== 'boolean')) throw new Error('Invalid automatic collection setting.');
+    if ((p.autoRefresh !== undefined && typeof p.autoRefresh !== 'boolean') || (p.hostedAutoRefresh !== undefined && typeof p.hostedAutoRefresh !== 'boolean')) throw new Error('Invalid automatic collection setting.');
     if (p.appSourceUrl !== undefined) {
       const source = new URL(str(p.appSourceUrl, 2000));
       if (

@@ -2,6 +2,7 @@ import worker, { DashboardState as Dashboard, BrandState as Brand, AppStoreState
 import { durableSqlDatabase, durableTransaction } from '../../../cloudflare/sql-adapter.mjs';
 import { DurableJobs } from '../../../cloudflare/jobs.mjs';
 import { emptyReadinessState } from '../../../lib/dashboard-backend/readiness-model.mjs';
+import { commitOwnerWorkspaceRecord } from '../../../cloudflare/owner-workspaces.mjs';
 import { DurableObject } from 'cloudflare:workers';
 export class DashboardState extends Dashboard {
   activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
@@ -45,6 +46,15 @@ export class AppStoreState extends AppStore {
   runCadenceAlarm(){return this.alarm();}
   cadenceState(){return this.cadence.state();}
   restoreCadenceState(value){this.cadence.save(value);return true;}
+  raceCadencePublication(value){
+    const original=this.cadence.write.bind(this.cadence);
+    this.cadence.write=async(state,record,workspace)=>{
+      this.cadence.write=original;
+      if(await commitOwnerWorkspaceRecord(this.env,'app-store',record,JSON.stringify(value))===null)throw new Error('Synthetic owner race failed');
+      return original(state,record,workspace);
+    };
+    return true;
+  }
   async cadenceAlarm(){const at=await this.ctx.storage.getAlarm();await this.ctx.storage.deleteAlarm();return at;}
 }
 export class JobState extends DurableObject {

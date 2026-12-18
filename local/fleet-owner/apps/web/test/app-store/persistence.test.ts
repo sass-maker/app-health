@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   emptyWorkspace,
   collectionDue,
+  claimProjectCollection,
   captureRecovery,
   appendCapturedObservation,
   reconcileProjectEdit,
@@ -443,4 +444,25 @@ test('listing rebases compare complete draft contents and original project ident
   const replacement={...project,app:{...project.app,id:'2'}};
   assert.throws(()=>replaceDraft({...base(),projects:[replacement]},mine,draft,project),/replaced/);
   assert.throws(()=>reconcileProjectEdit(replacement,project,{keywords:['new']}),/replaced/);
+});
+
+test('local automatic claim rechecks original identity, current opt-in, cadence and due time on conflict replay',async()=>{
+  const scheduled={...project,cadenceHours:24,autoRefresh:true};
+  const initial={revision:1,data:{...base(),projects:[scheduled]}},latest={revision:2,data:{...base(),projects:[{...scheduled,autoRefresh:false}]}};
+  let writes=0;
+  const io={read:async()=>latest,write:async()=>{writes++;throw new ConflictError();}};
+  await assert.rejects(commitWorkspace(io,initial,data=>claimProjectCollection(data,scheduled,true)),/no longer due or enabled/);
+  assert.equal(writes,1);
+  for(const changed of [{...scheduled,cadenceHours:0},{...scheduled,lastRunAt:now},{...scheduled,app:{...scheduled.app,id:'2'}}]){
+    assert.throws(()=>claimProjectCollection({...base(),projects:[changed]},scheduled,true,Date.parse(now)));
+  }
+});
+
+test('local project edit replay rejects a same-ID replacement before writing again',async()=>{
+  const replacement={...project,app:{...project.app,id:'2'},keywords:['other']};
+  const initial={revision:1,data:base()},latest={revision:2,data:{...base(),projects:[replacement]}};
+  let writes=0;
+  const io={read:async()=>latest,write:async()=>{writes++;throw new ConflictError();}};
+  await assert.rejects(commitWorkspace(io,initial,data=>({...data,projects:data.projects.map(current=>current.id===project.id?reconcileProjectEdit(current,project,{keywords:['mine']}):current)})),/replaced/);
+  assert.equal(writes,1);assert.deepEqual(latest.data.projects[0].keywords,['other']);
 });

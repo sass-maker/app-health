@@ -75,7 +75,8 @@ export class HostedAppStoreCadence {
     const existingAttempt=workspace.attempts.find(item=>item.id===attempt.id);
     const existingObservation=observation&&workspace.observations.find(item=>item.id===observation.id);
     const matchingObservation=!observation||existingObservation&&sameRecord(compactObservation(existingObservation),observation);
-    if(!existingAttempt||!sameRecord(existingAttempt,attempt)||!matchingObservation){
+    const publishedFallback=existingAttempt&&job.fallbackAttempt&&sameRecord(existingAttempt,job.fallbackAttempt);
+    if(!publishedFallback&&(!existingAttempt||!sameRecord(existingAttempt,attempt)||!matchingObservation)){
       // Imported records can reuse public observation IDs. Never attach an
       // attempt to different evidence or silently discard a completed capture.
       let next=null;
@@ -92,12 +93,12 @@ export class HostedAppStoreCadence {
         if(!existingAttempt){try{next=retain({...workspace,attempts:[...workspace.attempts,failed]});}catch{/* Keep the failure as a project notice when retention is exhausted. */}}
         // If even the bounded failure attempt is excluded by retention (or an
         // ID collision), retain the explanation on the project instead.
-        if(!existingAttempt&&next.attempts.some(item=>item.id===failed.id)){job.pending={attempt:failed};this.save(state);}
+        if(!existingAttempt&&next.attempts.some(item=>item.id===failed.id)){job.fallbackAttempt=failed;this.save(state);}
         else next={...workspace,projects:workspace.projects.map(item=>item.id===project.id?{...item,hostedResearchNotice:failure}:item)};
       }
       if(!await this.write(state,record,next))return this.now()+retryDelay;
     }
-    job.index++;job.pending=null;job.tries=0;job.retryAt=null;
+    job.index++;job.pending=null;job.fallbackAttempt=null;job.tries=0;job.retryAt=null;
     if(job.index>=job.keys.length)return this.clear(state);
     this.save(state);return this.now()+3334;
   }
