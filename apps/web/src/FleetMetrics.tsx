@@ -41,7 +41,7 @@ export function FleetMetrics({ ownerToken }: { ownerToken: string }) {
   if (scope.role !== 'owner') return null;
   return (
     <FleetMetricsPanel
-      key={`${scope.id}:${scope.epoch}:${scope.sessionEpoch}`}
+      key={`${scope.id}:${scope.epoch}:${scope.sessionEpoch}:${ownerToken}`}
       ownerToken={ownerToken}
     />
   );

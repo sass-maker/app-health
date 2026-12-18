@@ -38,9 +38,10 @@ export function ownerFetch(
       if (captured.epoch !== workspaceScope().epoch)
         throw new DOMException('Workspace changed', 'AbortError');
       if (
-        response.status === 401 ||
-        (response.status === 403 &&
-          ['/v1/workspace/operations', '/v1/workspace/fleet-metrics'].includes(target.pathname))
+        captured.role !== 'unknown' &&
+        (response.status === 401 ||
+          (response.status === 403 &&
+            ['/v1/workspace/operations', '/v1/workspace/fleet-metrics'].includes(target.pathname)))
       ) {
         invalidateWorkspaceAuthorization(captured.epoch);
         return response;
