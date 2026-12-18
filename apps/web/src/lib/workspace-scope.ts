@@ -7,6 +7,7 @@ type Scope = {
   epoch: number;
   sessionEpoch: number;
   operationsDenied: boolean;
+  fleetMembershipRevision: string;
 };
 function storedWorkspace() {
   try {
@@ -21,6 +22,7 @@ let scope: Scope = {
   epoch: 0,
   sessionEpoch: 0,
   operationsDenied: false,
+  fleetMembershipRevision: '',
 };
 const listeners = new Set<() => void>();
 const requests = new Set<AbortController>();
@@ -40,6 +42,7 @@ export function selectWorkspace(id: string) {
     epoch: scope.epoch + 1,
     sessionEpoch: scope.sessionEpoch + 1,
     operationsDenied: false,
+    fleetMembershipRevision: '',
   };
   try {
     if (id) sessionStorage.setItem(STORAGE, id);
@@ -60,10 +63,16 @@ export function invalidateWorkspaceAuthorization(epoch: number, operationsDenied
   scope = {
     ...scope,
     role: 'unknown',
+    fleetMembershipRevision: '',
     operationsDenied: scope.operationsDenied || operationsDenied,
     epoch: scope.epoch + 1,
     sessionEpoch: scope.sessionEpoch + 1,
   };
+  for (const listener of listeners) listener();
+}
+export function rememberFleetMembership(revision: string, epoch: number) {
+  if (epoch !== scope.epoch || scope.fleetMembershipRevision === revision) return;
+  scope = { ...scope, fleetMembershipRevision: revision };
   for (const listener of listeners) listener();
 }
 export function retryOperations() {
@@ -73,7 +82,7 @@ export function retryOperations() {
 export function refreshWorkspace() {
   for (const request of requests) request.abort();
   requests.clear();
-  scope = { ...scope, epoch: scope.epoch + 1 };
+  scope = { ...scope, fleetMembershipRevision: '', epoch: scope.epoch + 1 };
   for (const listener of listeners) listener();
 }
 export function updateWorkspaceRole(role: string | null, epoch: number) {

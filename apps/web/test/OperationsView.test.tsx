@@ -340,3 +340,54 @@ it('stops automatic Operations reads after a denial even when account bootstrap 
   await screen.findByText('Operations sources are unavailable');
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it.each(['operations', 'fleet'])(
+  'retains only membership-qualified failed reads and clears both panels if continuity is lost (%s)',
+  async (panel) => {
+    const revision = 'a'.repeat(64),
+      headers = { 'x-app-health-fleet-membership': revision },
+      now = Date.now();
+    const snapshot = {
+      schema_version: 1,
+      source: 'fleet-cloud',
+      generated_at: now,
+      projects: [
+        {
+          catalog_id: 'private-fixture',
+          observations: [
+            {
+              metric: 'domain_rating',
+              value: 42,
+              observed_at: now - 100,
+              fresh_until: now + 1000,
+              state: 'current',
+            },
+          ],
+        },
+      ],
+    };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(operationsFixture(), { headers }))
+      .mockResolvedValueOnce(Response.json({ snapshot }, { headers }))
+      .mockResolvedValueOnce(Response.json({ error: 'Unavailable' }, { status: 503, headers }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetch);
+    render(<OperationsView ownerToken="owner" />);
+    await screen.findByText('Current build failed');
+    fireEvent.click(screen.getByRole('button', { name: 'Open Fleet metrics' }));
+    await screen.findByText('private-fixture');
+    const button = panel === 'operations' ? 'reload snapshot' : 'Refresh';
+    fireEvent.click(screen.getByRole('button', { name: button }));
+    await screen.findByRole('alert');
+    expect(screen.getByText('private-fixture')).toBeTruthy();
+    expect(screen.getByText('Current build failed')).toBeTruthy();
+    expect(new Headers(fetch.mock.calls[2][1].headers).get('x-app-health-fleet-membership')).toBe(
+      revision,
+    );
+    fireEvent.click(screen.getByRole('button', { name: button }));
+    await screen.findByText('Fleet owner workspace required');
+    expect(screen.queryByText('private-fixture')).toBeNull();
+    expect(screen.queryByText('Current build failed')).toBeNull();
+  },
+);

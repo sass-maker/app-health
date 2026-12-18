@@ -446,7 +446,10 @@ function useOperationsSnapshot(ownerToken: string) {
       loading: true,
       unavailable: false,
     }));
-    const timer = window.setTimeout(() => controller.abort(), 10_000);
+    const timer = window.setTimeout(
+      () => controller.abort(new DOMException('Operations read timed out', 'TimeoutError')),
+      10_000,
+    );
     void ownerFetch('/v1/workspace/operations', ownerToken, { signal: controller.signal })
       .then(async (response) => {
         if ([401, 403].includes(response.status)) {

@@ -12,6 +12,8 @@ import type { OwnerIdentity } from './identity.js';
 import {
   assertFleetMembershipUnchanged,
   readFleetWorkspaceMembership,
+  qualifyFleetMembershipRevision,
+  withFleetMembership,
   type FleetCatalogMember as CatalogMember,
   FleetWorkspaceOwnerChanged,
   type FleetProductionMetricBindings,
@@ -296,8 +298,10 @@ export async function handleFleetOperations(
   if (!db) return json(503, { error: 'Production operations unavailable' });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let members: CatalogMember[] | undefined;
+  let revision: string | undefined;
   try {
     members = await readFleetWorkspaceMembership(db, owner);
+    revision = await qualifyFleetMembershipRevision(request, owner, members);
     if (typeof service?.fleetOperations !== 'function')
       throw Error('Production Fleet operations unavailable');
     const timeout = new Promise<never>((_, reject) => {
@@ -341,7 +345,10 @@ export async function handleFleetOperations(
     )
       throw Error('Operations catalog mismatch');
     await assertFleetMembershipUnchanged(db, owner, members);
-    return json(200, appendOperationsSources(snapshot, members, runtime, monitoring, now));
+    return withFleetMembership(
+      json(200, appendOperationsSources(snapshot, members, runtime, monitoring, now)),
+      revision,
+    );
   } catch (error) {
     let failure = error;
     if (members && !(error instanceof FleetWorkspaceOwnerChanged)) {
@@ -349,11 +356,12 @@ export async function handleFleetOperations(
         await assertFleetMembershipUnchanged(db, owner, members);
       } catch (authorizationError) {
         failure = authorizationError;
+        revision = undefined;
       }
     }
     if (failure instanceof FleetWorkspaceOwnerChanged)
       return json(403, { error: 'Fleet workspace membership or ownership changed' });
-    return json(503, { error: 'Production operations unavailable' });
+    return withFleetMembership(json(503, { error: 'Production operations unavailable' }), revision);
   } finally {
     clearTimeout(timer);
   }

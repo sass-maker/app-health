@@ -245,15 +245,21 @@ test('production Fleet read is exact-account and workspace scoped, readonly and 
       },
     },
   };
-  const get = (who: OwnerIdentity = owner, method = 'GET') =>
+  const get = (who: OwnerIdentity = owner, method = 'GET', revision?: string) =>
     handleFleetMetricSummary(
-      new Request('https://app.example.com/v1/workspace/fleet-metrics', { method }),
+      new Request('https://app.example.com/v1/workspace/fleet-metrics', {
+        method,
+        headers: revision ? { 'x-app-health-fleet-membership': revision } : {},
+      }),
       db,
       who,
       now,
       env,
     );
-  expect(await (await get())?.json()).toEqual({ snapshot: cloud });
+  const initial = await get();
+  expect(await initial?.json()).toEqual({ snapshot: cloud });
+  const revision = initial?.headers.get('x-app-health-fleet-membership') ?? '';
+  expect(revision).toMatch(/^[a-f0-9]{64}$/);
   expect(calls).toBe(1);
   const other = await get({ ...owner, id: 'other-account', workspaceId: 'other' });
   expect(await other?.json()).toEqual({ snapshot: null });
@@ -277,7 +283,14 @@ test('production Fleet read is exact-account and workspace scoped, readonly and 
   expect((await get())?.status).toBe(403);
   ownerDuringRead = false;
   await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
-  expect((await get())?.status).toBe(503);
+  const retained = await get(owner, 'GET', revision);
+  expect(retained?.status).toBe(503);
+  expect(retained?.headers.get('x-app-health-fleet-membership')).toBe(revision);
+  await db.prepare("UPDATE apps SET archived_at=1 WHERE id='a'").run();
+  const before = calls;
+  expect((await get(owner, 'GET', revision))?.status).toBe(403);
+  expect(calls).toBe(before);
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
   archiveDuringRead = true;
   expect((await get())?.status).toBe(403);
   archiveDuringRead = false;
@@ -420,9 +433,11 @@ test('production Operations includes scoped runtime and latest actual journey re
     ],
   };
   const reads = { runtime: async () => runtime, monitoring: async () => monitoring };
-  const get = (who = owner) =>
+  const get = (who = owner, revision?: string) =>
     handleFleetOperations(
-      new Request('https://app.example.com/v1/workspace/operations'),
+      new Request('https://app.example.com/v1/workspace/operations', {
+        headers: revision ? { 'x-app-health-fleet-membership': revision } : {},
+      }),
       db,
       who,
       env,
@@ -431,6 +446,8 @@ test('production Operations includes scoped runtime and latest actual journey re
     );
   const response = await get();
   expect(response?.status).toBe(200);
+  const revision = response?.headers.get('x-app-health-fleet-membership') ?? '';
+  expect(revision).toMatch(/^[a-f0-9]{64}$/);
   const report = (await response?.json()) as {
     feeds: { id: string; health: string; observedAt: string }[];
   };
@@ -453,7 +470,14 @@ test('production Operations includes scoped runtime and latest actual journey re
   expect((await get())?.status).toBe(403);
   await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
   ownerDuringOperations = false;
-  expect((await get())?.status).toBe(503);
+  const retained = await get(owner, revision);
+  expect(retained?.status).toBe(503);
+  expect(retained?.headers.get('x-app-health-fleet-membership')).toBe(revision);
+  await db.prepare("UPDATE apps SET archived_at=1 WHERE id='a'").run();
+  const before = calls;
+  expect((await get(owner, revision))?.status).toBe(403);
+  expect(calls).toBe(before);
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
   archiveDuringOperations = true;
   expect((await get())?.status).toBe(403);
   await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();

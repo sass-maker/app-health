@@ -5,6 +5,7 @@ import {
 } from '@app-health/contracts';
 import type { D1DatabaseLike } from './d1-adapter.js';
 import type { OwnerIdentity } from './identity.js';
+import { hashKey } from './crypto.js';
 import { readPublicJson } from './public-body.js';
 
 const route = '/v1/workspace/fleet-metrics';
@@ -83,7 +84,7 @@ export async function handleFleetMetricSummary(
         source: 'fleet-cloud',
       });
     try {
-      return await readCloudFleetMetrics(db, owner, env, now);
+      return await readCloudFleetMetrics(request, db, owner, env, now);
     } catch (error) {
       if (error instanceof FleetWorkspaceOwnerChanged)
         return json(403, { error: 'Fleet workspace ownership changed' });
@@ -148,6 +149,26 @@ export async function readFleetWorkspaceMembership(db: D1DatabaseLike, owner: Ow
   return members.map(({ catalog_id, app_id, kind }) => ({ catalog_id, app_id, kind }));
 }
 
+const membershipHeader = 'x-app-health-fleet-membership';
+export async function qualifyFleetMembershipRevision(
+  request: Request,
+  owner: OwnerIdentity,
+  members: FleetCatalogMember[],
+) {
+  const revision = await hashKey(
+    JSON.stringify([owner.id, owner.workspaceId, fleetMembershipKey(members)]),
+  );
+  const expected = request.headers.get(membershipHeader);
+  if (expected !== null && expected !== revision)
+    throw new FleetWorkspaceOwnerChanged('Fleet workspace membership changed since previous read');
+  return revision;
+}
+
+export function withFleetMembership(response: Response, revision?: string) {
+  if (revision) response.headers.set(membershipHeader, revision);
+  return response;
+}
+
 export async function assertFleetMembershipUnchanged(
   db: D1DatabaseLike,
   owner: OwnerIdentity,
@@ -160,6 +181,7 @@ export async function assertFleetMembershipUnchanged(
 }
 
 async function readCloudFleetMetrics(
+  request: Request,
   db: D1DatabaseLike,
   owner: OwnerIdentity,
   env: FleetProductionMetricBindings,
@@ -167,6 +189,7 @@ async function readCloudFleetMetrics(
 ) {
   const service = env.FLEET_PRODUCTION_READ;
   const members = await readFleetWorkspaceMembership(db, owner);
+  const revision = await qualifyFleetMembershipRevision(request, owner, members);
   const ids = members.map((row) => row.catalog_id);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
@@ -195,16 +218,24 @@ async function readCloudFleetMetrics(
     )
       throw new Error('Invalid production Fleet metric response');
     const current = await readFleetWorkspaceMembership(db, owner);
+    const currentRevision = await qualifyFleetMembershipRevision(request, owner, current);
     const allowed = new Set(current.map((row) => row.catalog_id));
-    return json(200, {
-      snapshot: {
-        ...snapshot,
-        projects: snapshot.projects.filter((project) => allowed.has(project.catalog_id)),
-      },
-    });
+    return withFleetMembership(
+      json(200, {
+        snapshot: {
+          ...snapshot,
+          projects: snapshot.projects.filter((project) => allowed.has(project.catalog_id)),
+        },
+      }),
+      currentRevision,
+    );
   } catch (error) {
+    if (error instanceof FleetWorkspaceOwnerChanged) throw error;
     await assertFleetMembershipUnchanged(db, owner, members);
-    throw error;
+    return withFleetMembership(
+      json(503, { error: 'Production Fleet metrics unavailable', source: 'fleet-cloud' }),
+      revision,
+    );
   } finally {
     clearTimeout(timer);
   }
