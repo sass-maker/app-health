@@ -8,6 +8,7 @@ import { productAiLabel, productAiEvidenceLabel } from "../lib/product-ai.mjs";
 import { evidenceStateLabel, refreshAttemptLabel } from "../lib/evidence-labels.mjs";
 import { downloadLocalUsageBundle, startLocalUsageTracking } from "../lib/local-usage.mjs";
 import { dashboardApi } from "../lib/dashboard-api.mjs";
+import { ownerWorkspaceHosted } from "../lib/owner-workspace";
 import { createOutcomeScope, searchPeriodSummary } from "../lib/cohort-scope.mjs";
 import { bindProjectDisclosureCount, updateProjectResultCount } from "../lib/project-disclosure.mjs";
 import {
@@ -605,6 +606,7 @@ async function renderProjects() {
     observedAt: latestTime(domains.generatedAt, performance.generatedAt, search.generatedAt, awareness.generatedAt),
     selectedSearch,
     onRefresh: async (status) => {
+      if(ownerWorkspaceHosted()){await reloadHostedEvidence(renderProjects,status);return;}
       await runRefreshPlans([{ family: 'drank', scope: 'portfolio' }, { family: 'psi', scope: 'portfolio' }, { family: 'search', scope: 'portfolio' }], status);
       await renderProjects();
     },
@@ -1702,6 +1704,12 @@ async function completeMetricRun(run: JsonRecord) {
   return current;
 }
 
+async function reloadHostedEvidence(render:()=>Promise<void>,status:HTMLElement|null){
+  if(status)status.textContent="Loading latest cloud evidence…";
+  await render();
+  if(status)status.textContent="Latest accepted cloud evidence loaded.";
+}
+
 async function runRefreshPlans(
   plans: Array<{ family: string; projectId?: string; scope: "project" | "portfolio" }>,
   status: HTMLElement | null,
@@ -1757,7 +1765,11 @@ function bindProjectRefresh(project: JsonRecord) {
     return;
   }
   button.disabled = false;
-  if (status) status.textContent = project.domains?.length
+  const hosted=ownerWorkspaceHosted();
+  if(hosted){
+    const label=button.querySelector("span");if(label)label.textContent="Reload evidence";
+    if(status)status.textContent="Reload the latest accepted cloud observations";
+  }else if (status) status.textContent = project.domains?.length
     ? "Product Domain Rating + Performance · portfolio Search"
     : "Portfolio Search · no product domain configured";
   button?.addEventListener("click", async () => {
@@ -1774,10 +1786,10 @@ function bindProjectRefresh(project: JsonRecord) {
     ];
     button.disabled = true;
     button.classList.add("running");
-    if (status) status.textContent = "Refreshing product Domain Rating and Performance; Search is portfolio-wide…";
+    if (!hosted && status) status.textContent = "Refreshing product Domain Rating and Performance; Search is portfolio-wide…";
     try {
-      await runRefreshPlans(plans, status);
-      await renderProject();
+      if(hosted)await reloadHostedEvidence(renderProject,status);
+      else{await runRefreshPlans(plans,status);await renderProject();}
     } catch (error) {
       if (status) status.textContent = error instanceof Error ? error.message : "Refresh unavailable";
     } finally {
@@ -1796,6 +1808,11 @@ function bindProjectRefreshAll() {
     if (button.disabled) return;
     button.disabled = true;
     button.classList.add("running");
+    if(ownerWorkspaceHosted()){
+      try{await reloadHostedEvidence(renderProjects,status);}catch(error){if(status)status.textContent=error instanceof Error?error.message:"Evidence unavailable";}
+      finally{button.disabled=false;button.classList.remove("running");}
+      return;
+    }
     if (status) status.textContent = "Refreshing Domain Rating, Performance, and Search…";
     try {
       await runRefreshPlans([
@@ -1813,13 +1830,21 @@ function bindProjectRefreshAll() {
 
 function bindPortfolioRefresh() {
   document.querySelectorAll<HTMLButtonElement>("[data-portfolio-refresh]").forEach((button) => {
+    const hosted=ownerWorkspaceHosted();
+    if(hosted){
+      const labels:Record<string,string>={drank:"Reload ratings",search:"Reload search evidence",psi:"Reload performance evidence"};
+      button.textContent=labels[button.dataset.portfolioRefresh??""]??"Reload evidence";
+    }
     button.addEventListener("click", async () => {
       const family = button.dataset.portfolioRefresh;
       if (!family) return;
       const status = document.querySelector<HTMLElement>(`[data-portfolio-refresh-status="${family}"]`);
       button.disabled = true;
-      if (status) status.textContent = "Starting…";
+      if (!hosted && status) status.textContent = "Starting…";
       try {
+        const view=document.body.dataset.dashboardView;
+        const render=view==="domains"?renderDomains:view==="search"?renderSearch:view==="performance"?renderPerformance:null;
+        if(hosted){if(render)await reloadHostedEvidence(render,status);return;}
         const run = await api("/v1/metric-runs", {
           method: "POST",
           body: JSON.stringify({ family, scope: "portfolio" }),
@@ -1828,10 +1853,7 @@ function bindPortfolioRefresh() {
         if (status) status.textContent = completed.state === "succeeded"
           ? "Refreshed"
           : completed.summary ?? completed.state ?? "Unavailable";
-        const view = document.body.dataset.dashboardView;
-        if (view === "domains") await renderDomains();
-        if (view === "search") await renderSearch();
-        if (view === "performance") await renderPerformance();
+        if(render)await render();
       } catch (error) {
         if (status) status.textContent = error instanceof Error ? error.message : "Unavailable";
       } finally {
