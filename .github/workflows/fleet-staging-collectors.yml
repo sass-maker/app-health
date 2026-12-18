@@ -18,7 +18,15 @@ on:
 
 jobs:
   collect:
-    if: github.repository == 'sass-maker/app-health' && github.ref == 'refs/heads/main' && vars.FLEET_STAGING_COLLECTIONS == 'enabled'
+    if: >-
+      github.repository == 'sass-maker/app-health' && github.ref == 'refs/heads/main' && vars.FLEET_STAGING_COLLECTIONS == 'enabled' &&
+      ((github.event_name == 'workflow_dispatch' &&
+        ((inputs.family == 'performance' && vars.FLEET_STAGING_PERFORMANCE != 'disabled') ||
+         (inputs.family == 'domains' && vars.FLEET_STAGING_DOMAINS == 'enabled') ||
+         (inputs.family == 'search' && vars.FLEET_STAGING_SEARCH == 'enabled'))) ||
+       (github.event_name == 'schedule' &&
+        ((github.event.schedule == '23 5 * * 0' && vars.FLEET_STAGING_PERFORMANCE != 'disabled') ||
+         (github.event.schedule == '41 3 * * *' && (vars.FLEET_STAGING_DOMAINS == 'enabled' || vars.FLEET_STAGING_SEARCH == 'enabled')))))
     runs-on: ubuntu-24.04
     environment: fleet-staging
     timeout-minutes: 330
@@ -28,18 +36,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        family: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.family) || github.event.schedule == '23 5 * * 0' && '["performance"]' || '["domains","search"]') }}
+        family: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.family) || github.event.schedule == '23 5 * * 0' && '["performance"]' || vars.FLEET_STAGING_DOMAINS == 'enabled' && vars.FLEET_STAGING_SEARCH == 'enabled' && '["domains","search"]' || vars.FLEET_STAGING_DOMAINS == 'enabled' && '["domains"]' || '["search"]') }}
     concurrency:
       group: fleet-staging-collector-${{ matrix.family }}
       cancel-in-progress: false
     env:
       FLEET_STAGE_ID: ${{ vars.FLEET_STAGE_ID }}
-      EXCHANGE_ACCOUNT: ${{ vars.FLEET_STAGING_R2_ACCOUNT }}
-      EXCHANGE_BUCKET: app-health-fleet-staging-exchange
-      TARGETS_BUCKET: app-health-fleet-staging-targets
-      AWS_DEFAULT_REGION: auto
-      AWS_EC2_METADATA_DISABLED: 'true'
-      AWS_PAGER: ''
+      FLEET_COLLECTOR_ORIGIN: ${{ vars.FLEET_STAGING_COLLECTOR_ORIGIN }}
+      FLEET_COLLECTOR_FAMILY: ${{ matrix.family }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,24 +51,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.20.0'
-      - name: Fetch the staging target manifest
-        if: matrix.family != 'performance'
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.FLEET_STAGING_TARGETS_R2_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.FLEET_STAGING_TARGETS_R2_KEY_SECRET }}
-        run: |
-          set -euo pipefail
-          [[ "$FLEET_STAGE_ID" =~ ^staging-[a-z0-9-]{1,100}$ && "$EXCHANGE_ACCOUNT" =~ ^[a-f0-9]{32}$ ]]
-          endpoint="https://${EXCHANGE_ACCOUNT}.r2.cloudflarestorage.com"
-          key="collectors/${FLEET_STAGE_ID}/targets.json"
-          size=$(aws s3api head-object --endpoint-url "$endpoint" --bucket "$TARGETS_BUCKET" --key "$key" --query ContentLength --output text 2>/dev/null)
-          [[ "$size" =~ ^[0-9]+$ && "$size" -le 262144 ]]
-          umask 077
-          aws s3api get-object --endpoint-url "$endpoint" --bucket "$TARGETS_BUCKET" --key "$key" "$RUNNER_TEMP/fleet-staging-targets.json" >/dev/null 2>&1
-      - name: Fetch Lighthouse targets with GitHub OIDC
-        if: matrix.family == 'performance'
-        env:
-          FLEET_COLLECTOR_ORIGIN: ${{ vars.FLEET_STAGING_COLLECTOR_ORIGIN }}
+      - name: Fetch the staging family targets with GitHub OIDC
         run: node local/fleet-owner/scripts/github-performance-exchange.mjs targets "$RUNNER_TEMP/fleet-staging-targets.json"
       - uses: actions/checkout@v4
         if: matrix.family == 'performance'
@@ -109,25 +96,8 @@ jobs:
             "$CHROME_PATH" --version
           fi
           node local/fleet-owner/scripts/run-staging-collector.mjs "$COLLECTOR_FAMILY" "$RUNNER_TEMP/fleet-staging-targets.json" "$RUNNER_TEMP/fleet-staging-observations.json"
-      - name: Publish observations to the private staging exchange
-        if: ${{ matrix.family != 'performance' && !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.FLEET_STAGING_R2_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.FLEET_STAGING_R2_KEY_SECRET }}
-          COLLECTOR_FAMILY: ${{ matrix.family }}
-        run: |
-          set -euo pipefail
-          file="$RUNNER_TEMP/fleet-staging-observations.json"
-          [[ -f "$file" ]] || exit 0
-          digest=$(jq -er .seedDigest "$file" 2>/dev/null)
-          [[ "$digest" =~ ^[a-f0-9]{64}$ && "$COLLECTOR_FAMILY" =~ ^(domains|search|performance)$ ]]
-          key="collectors/${FLEET_STAGE_ID}/${digest}/${COLLECTOR_FAMILY}.json"
-          aws s3api put-object --endpoint-url "https://${EXCHANGE_ACCOUNT}.r2.cloudflarestorage.com" --bucket "$EXCHANGE_BUCKET" --key "$key" --body "$file" >/dev/null 2>&1
-
-      - name: Publish Lighthouse observations with GitHub OIDC
-        if: ${{ matrix.family == 'performance' && !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
-        env:
-          FLEET_COLLECTOR_ORIGIN: ${{ vars.FLEET_STAGING_COLLECTOR_ORIGIN }}
+      - name: Publish staging observations with GitHub OIDC
+        if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
         run: |
           set -euo pipefail
           file="$RUNNER_TEMP/fleet-staging-observations.json"

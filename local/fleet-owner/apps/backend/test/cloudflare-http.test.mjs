@@ -323,7 +323,15 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await machineRequest(stage,performanceTargetsPath+'/extra',lighthouseGet)).status,404);
    assert.equal((await machineRequest(stage,performanceTargetsPath+'?other=1',lighthouseGet)).status,404);
    assert.equal((await machineRequest(stage,performanceTargetsPath,lighthousePost)).status,401);
-   assert.equal((await machineRequest(stage,'/_internal/fleet-collectors/domains/targets',lighthouseGet)).status,404);
+   assert.equal((await machineRequest(stage,'/_internal/fleet-collectors/domains/targets',lighthouseGet)).status,401);
+   for(const family of ['domains','search']){
+     const path=`/_internal/fleet-collectors/${family}/targets`;
+     const response=await machineRequest(stage,path,await githubToken('staging','GET',path));
+     assert.equal(response.status,200);
+     const received=(await response.json()).targets;
+     assert.deepEqual(received[family],targets.targets[family]);
+     assert.deepEqual(received.performance,[]);
+   }
    assert.equal((await machineRequest(stage,performanceTargetsPath,await githubToken('production','GET',performanceTargetsPath))).status,401);
    for(const claims of [
      {repository_id:'123'},{repository_owner_id:'123'},{repository:'other/app-health'},

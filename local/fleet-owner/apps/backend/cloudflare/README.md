@@ -134,9 +134,7 @@ resource limits and a deployment with actual owner data require hosted verificat
 
 The staging Worker prepares a bounded target manifest after a seed has verified.
 Use the private `COLLECTOR_TARGETS` bucket for the manifest and
-`COLLECTOR_EXCHANGE` for fresh observations. The domains and Search Console runners download targets with
-a read-only credential and upload observations with a separate credential
-scoped to the exchange. Lighthouse uses the GitHub OIDC exchange below. SQLite snapshots and the original evidence stay in
+`COLLECTOR_EXCHANGE` for fresh observations. All three hosted runners use the GitHub OIDC exchange below. SQLite snapshots and the original evidence stay in
 the owner-only evidence bucket.
 
 Set `SITE_HEALTH_STAGING_COLLECTIONS=1` in staging and configure a staging cron.
@@ -149,12 +147,11 @@ configured project every three days. Bind each staging Clarity token in the
 Worker. Browser application writes stay disabled.
 
 The GitHub workflow uses the `fleet-staging` environment. Set the repository
-variable `FLEET_STAGING_COLLECTIONS=enabled` when the stage is ready. Configure
-`FLEET_STAGE_ID` and `FLEET_STAGING_R2_ACCOUNT` as environment variables and
-`FLEET_STAGING_R2_KEY_ID`, `FLEET_STAGING_R2_KEY_SECRET`, and
-`FLEET_STAGING_AHREFS_PUBLIC_API_KEY` as scoped environment secrets.
-Use `FLEET_STAGING_TARGETS_R2_KEY_ID` and `FLEET_STAGING_TARGETS_R2_KEY_SECRET`
-for the read-only targets credential.
+variable `FLEET_STAGING_COLLECTIONS=enabled` when the stage is ready. Configure `FLEET_STAGE_ID` and `FLEET_STAGING_COLLECTOR_ORIGIN` as environment variables.
+Enable repository variables `FLEET_STAGING_DOMAINS` and `FLEET_STAGING_SEARCH`
+independently once their providers are ready. Lighthouse runs when the master
+flag is enabled unless `FLEET_STAGING_PERFORMANCE=disabled`. Domain Rating needs
+`FLEET_STAGING_AHREFS_PUBLIC_API_KEY` as an environment secret.
 The Google lane uses `FLEET_STAGING_GOOGLE_WIF_PROVIDER`,
 `FLEET_STAGING_GOOGLE_SERVICE_ACCOUNT`, and `FLEET_STAGING_GOOGLE_QUOTA_PROJECT`.
 Restrict that identity federation to this repository's default branch and
@@ -228,7 +225,7 @@ validated and written conditionally at the verified seed's performance key.
 The existing cron imports accepted measurements; retries preserve the last
 accepted dashboard readings.
 
-Production Domain Rating and Search Console use the same exact family/method OIDC
+Staging and production Domain Rating and Search Console use the same exact family/method OIDC
 contract at `/_internal/fleet-collectors/domains/targets` and
 `/_internal/fleet-collectors/search/targets`, with matching
 `observations` POST paths. `fleet-production-domain-rating.yml` and `fleet-production-search-console.yml`
