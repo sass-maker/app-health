@@ -23,6 +23,7 @@ export const collectorAudience = (origin, method, pathname) => `${origin}${pathn
 
 function lane(identity,family) {
   const tier = ownerEnvironment(identity);
+  if(family==='index-followups')return tier==='production'?{environment:'fleet-production',workflow:`${repository}/.github/workflows/fleet-production-search-console.yml@${ref}`}:null;
   if(family==='ui-source')return tier==='production'?{environment:'fleet-production',workflow:`${repository}/.github/workflows/fleet-production-ui-source.yml@${ref}`}:null;
   if (!tier||!collectorFamilies.includes(family)) return null;
   const file=family==='performance'?(tier==='staging'?'fleet-staging-collectors.yml':'fleet-production-performance.yml'):
@@ -51,6 +52,7 @@ export async function verifyCollectorToken(token, { origin, method, pathname, id
       && Number.isSafeInteger(payload.iat) && Number.isSafeInteger(payload.nbf) && Number.isSafeInteger(payload.exp)
       && payload.iat >= now - tokenLifetime - clockTolerance && payload.iat <= now + clockTolerance
       && payload.nbf <= payload.exp && payload.exp > payload.iat && payload.exp - payload.iat <= tokenLifetime;
+    if(family==='index-followups')return verified&&/^[1-9][0-9]{0,19}$/u.test(payload.run_id??'')&&typeof payload.run_id==='string'&&/^[1-9][0-9]{0,5}$/u.test(payload.run_attempt??'')&&typeof payload.run_attempt==='string'?`${payload.run_id}:${payload.run_attempt}`:false;
     if(family==='ui-source')return verified&&typeof payload.sha==='string'&&/^[a-f0-9]{40}$/.test(payload.sha)?payload.sha:false;
     return verified;
   } catch (error) {
@@ -63,7 +65,8 @@ export async function verifyCollectorToken(token, { origin, method, pathname, id
 
 export async function collectorExchange(request, env, origin) {
   const { pathname, search } = new URL(request.url);
-  const route=pathname.match(/^\/_internal\/fleet-collectors\/(performance|domains|search|seo-audit|sitemap-inventory|ui-source)\/(targets|observations|artifacts)$/);
+  const followup=pathname.match(/^\/_internal\/fleet-collectors\/(index-followups)\/(due|admit-surface|reserve|observations)$/);
+  const route=followup??pathname.match(/^\/_internal\/fleet-collectors\/(performance|domains|search|seo-audit|sitemap-inventory|ui-source)\/(targets|observations|artifacts)$/);
   if(!route||search||(route[2]==='targets'?request.method!=='GET':request.method!=='POST'))return jsonResponse(404,{error:'route not found'});
   const family=route[1];
   if(route[2]==='artifacts'&&family!=='sitemap-inventory')return jsonResponse(404,{error:'route not found'});
@@ -82,6 +85,13 @@ export async function collectorExchange(request, env, origin) {
   const runtime=await dashboard.runtime();
   const digest = hostedCollectorSeed(env, runtime);
   if (!digest || !env.COLLECTOR_TARGETS || !env.COLLECTOR_EXCHANGE) return jsonResponse(503, { error: 'Collector exchange unavailable' });
+  if(family==='index-followups'){
+    if(env.SITE_HEALTH_PRODUCTION_INDEX_FOLLOWUPS!=='1')return jsonResponse(503,{error:'Fixed cohort collection unavailable'});
+    if(request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return jsonResponse(415,{error:'Fixed cohort operations require JSON'});
+    const input=await readJson(request,48*1024);
+    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).sort().join(',')!==(route[2]==='observations'?'reservationId,result':''))return jsonResponse(400,{error:'Invalid fixed cohort request'});
+    return jsonResponse(200,await dashboard.indexFollowupExchange(digest,verified,route[2],input));
+  }
   if(family==='ui-source')return uiSourceExchange(request,env,runtime,verified);
   const targetObject = await env.COLLECTOR_TARGETS.get(`collectors/${identity}/targets.json`);
   if (!targetObject || targetObject.size > collectorManifestLimit) return jsonResponse(503, { error: 'Collector targets unavailable' });

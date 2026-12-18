@@ -1,3 +1,4 @@
+import { admitSurfaceRun,prepareCohort,enrollCohort,dueFollowups,reserveFollowup,commitFollowup,hostedCohortSummaries,cohortDetails,overlayHostedCohorts } from './index-followups.mjs';
 import { buildOperationsSnapshot } from '../../../../../scripts/lib/operations-normalize.mjs';
 import { projectFleetMetricSummary } from '../../../scripts/readiness-summary.mjs';
 import { isCurrentPortfolioProject as isCurrentBrandProject } from '../lib/dashboard-backend/domain-scope.mjs';
@@ -59,6 +60,7 @@ export class DashboardState extends StoreState {
   #startup;
   #rawTransaction;
   #derivedPending;
+  #indexCatalog;
   constructor(ctx, env) {
     super(ctx, env); this.kind='dashboard';
     this.#rawTransaction=this.transaction;
@@ -319,6 +321,36 @@ export class DashboardState extends StoreState {
       store.setMetadata(sequenceKey,revision);return revision;
     });
   }
+  indexFollowupsEnabled(runtime=this.runtime()){
+    return ownerEnvironment(this.env.OWNER_STORE_ID)==='production'&&this.env.SITE_HEALTH_PRODUCTION_INDEX_FOLLOWUPS==='1'&&!!hostedCollectorSeed(this.env,runtime);
+  }
+  async indexCatalog(runtime){
+    const digest=runtime.catalog?.digest;
+    if(this.#indexCatalog?.digest!==digest){const value=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload;this.#indexCatalog={digest,value};}
+    return this.#indexCatalog.value;
+  }
+  async indexFollowupExchange(seed,run,action,input){
+    const runtime=this.runtime();if(!this.indexFollowupsEnabled(runtime)||runtime.productionSeedDigest!==seed||typeof run!=='string'||!/^\d{1,20}:\d{1,6}$/u.test(run))unavailable('Fixed cohort collection unavailable');
+    const catalog=await this.indexCatalog(runtime);
+    return this.transaction(()=>{
+      if(!this.indexFollowupsEnabled()||this.runtime().productionSeedDigest!==seed)unavailable('Fixed cohort authorization changed');
+      const store=this.dashboardStore(),now=Date.parse(this.now());
+      if(action==='due')return dueFollowups(store,catalog,now);
+      if(action==='admit-surface')return admitSurfaceRun(store,catalog,run,now);
+      if(action==='reserve')return reserveFollowup(store,catalog,run,now);
+      if(action==='observations')return commitFollowup(store,catalog,run,input,now);
+      fail('Invalid fixed cohort operation');
+    });
+  }
+  async registerIndexCohort(input){
+    const runtime=this.runtime();if(!this.indexFollowupsEnabled(runtime))unavailable('Fixed cohort collection unavailable');
+    const catalog=await this.indexCatalog(runtime),store=this.dashboardStore(),now=Date.parse(this.now());
+    const baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
+    const historicalIds=new Set((baseline.outcomes?.indexCoverage??[]).flatMap(row=>(row.indexCoverage?.followups??[]).map(cohort=>cohort.id)).filter(id=>typeof id==='string'));
+    if(historicalIds.has(input?.id))fail('Fixed cohort ID already belongs to historical evidence',409);
+    const prepared=await prepareCohort({env:this.env,runtime,catalog,store,input,now});
+    return this.transaction(()=>{if(!this.indexFollowupsEnabled()||this.runtime().productionSeedDigest!==runtime.productionSeedDigest)unavailable('Fixed cohort authorization changed');const {cohort,created}=enrollCohort(store,prepared,catalog,Date.parse(this.now()),historicalIds.size);return {...hostedCohortSummaries(store,catalog).find(row=>row.id===cohort.id),created};});
+  }
   async publishHostedBrandReadings(seedDigest,revision,rows){
     const runtime=this.runtime();
     if(!this.activeWriter()||runtime.productionSeedDigest!==seedDigest||this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS!=='1'||!Number.isSafeInteger(revision)||revision<1||!Array.isArray(rows)||rows.length>1280)unavailable('Hosted brand readings unavailable');
@@ -444,6 +476,12 @@ export class DashboardState extends StoreState {
       try { await readEvidence(this.env.EVIDENCE,runtime?.dashboard,'dashboard'); projection='available'; } catch {}
       return jsonResponse(200, { ok: true, service: 'site-health-backend', database: 'available', projection, brandEvidence: 'native-v2', hosting: 'cloudflare' });
     }
+    if(url.pathname==='/v1/index-followups'){
+      if(!productionSeedMatches(this.env,runtime))unavailable('Fixed cohort collection unavailable');
+      if(method==='POST'){const result=await this.registerIndexCohort(await readJson(request,128*1024));return jsonResponse(result.created?202:200,result);}
+      if(method==='GET'){const catalog=await this.indexCatalog(runtime),id=url.searchParams.get('id'),store=this.dashboardStore();if(id){const result=cohortDetails(store,id);return jsonResponse(result?200:404,result??{error:'Fixed cohort not found'});}return jsonResponse(200,{enabled:this.indexFollowupsEnabled(runtime),cohorts:hostedCohortSummaries(store,catalog)});}
+      fail('Method not allowed',405);
+    }
     const runMatch = url.pathname.match(/^\/v1\/metric-runs\/([^/]+)(?:\/(cancel))?$/);
     if (runMatch) {
       const id = decodeURIComponent(runMatch[1]);
@@ -503,7 +541,8 @@ export class DashboardState extends StoreState {
     if (url.pathname === '/v1/capabilities') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.capabilities, 'capabilities')).payload);
     if (url.pathname === '/v1/spend') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.spend, 'spend')).payload);
     const baseline = (await readEvidence(this.env.EVIDENCE, runtime?.dashboard, 'dashboard')).payload;
-    const payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.dashboardStore(), baseline, this.now()) : baseline;
+    let payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.dashboardStore(), baseline, this.now()) : baseline;
+    if(runtime.productionSeedDigest&&url.pathname==='/v1/outcomes/search')payload=overlayHostedCohorts(payload,this.dashboardStore(),await this.indexCatalog(runtime),this.indexFollowupsEnabled(runtime));
     let clarityByProject=payload.clarityByProject??{};
     if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.dashboardStore(),this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}
     const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.dashboardStore(),this.env.EVIDENCE,projections.projects,payload.readinessObservations??[],this.activeWriter()):[];
