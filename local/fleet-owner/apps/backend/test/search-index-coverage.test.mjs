@@ -404,9 +404,12 @@ test('invalid protocol ancestry, declarations, UTF-8 and page locations cannot r
 
 test('robots discovery preserves readable custom directives and rejected locations cannot expose embedded values',async()=>{
   const custom='https://example.com/custom.xml',robots='https://example.com/robots.txt';
-  const robotsBytes=Buffer.concat([Buffer.from('# comment '),Buffer.from([255]),Buffer.from(`\nSitemap: ${custom}\n`)]);
-  const good=await inventorySitemap(target,{now,fetchImpl:fixtureFetch({[robots]:robotsBytes,[custom]:xml(['https://example.com/app/a']),[sitemapUrl]:xml([])})});
-  assert.equal(good.complete,true);assert.deepEqual(good.urls,['https://example.com/app/a']);assert.deepEqual(good.sitemaps,[custom]);
+  const encodedRobots=newline=>Buffer.concat([Buffer.from('# comment '),Buffer.from([255]),Buffer.from(`${newline}Sitemap: ${custom}${newline}`)]);
+  for(const newline of ['\n','\r\n','\r']){
+    const good=await inventorySitemap(target,{now,fetchImpl:fixtureFetch({[robots]:encodedRobots(newline),[custom]:xml(['https://example.com/app/a']),[sitemapUrl]:xml([])})});
+    assert.equal(good.complete,true);assert.deepEqual(good.urls,['https://example.com/app/a']);assert.deepEqual(good.sitemaps,[custom]);
+  }
+  const robotsBytes=encodedRobots('\n');
   const ambiguous=Buffer.concat([Buffer.from('Sitem'),Buffer.from([255]),Buffer.from(`p: ${custom}`)]);
   const previous=await collectIndexCoverage({catalog,now,inventoryOnly:true,fetchImpl:fixtureFetch({[robots]:robotsBytes,[custom]:xml(['https://example.com/app/a'])})});
   const nextDate='2026-10-30T12:00:00Z';

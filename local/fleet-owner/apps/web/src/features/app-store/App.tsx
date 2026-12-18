@@ -2066,6 +2066,7 @@ function Listing({
   onNotice: (message: string) => void;
   guard: React.RefObject<() => Promise<boolean>>;
 }) {
+  const readOnly=ownerWorkspaceReadOnly();
   const [locale, setLocale] = useState('en-US');
   const [localeInput, setLocaleInput] = useState('');
   const [draft, setDraft] = useState<ListingDraft | null>(null);
@@ -2156,6 +2157,7 @@ function Listing({
     if (await flushDraft()) setLocale(next);
   };
   const save = (next: ListingDraft) => {
+    if(readOnly)return;
     setDraft(next);
     pendingDraft.current = next;
     setDraftSaving(true);
@@ -2166,7 +2168,7 @@ function Listing({
     if (draft) save({ ...draft, [field]: value, updatedAt: new Date().toISOString() });
   };
   async function generate() {
-    if (!draft) return;
+    if (readOnly||!draft) return;
     const abort = new AbortController();
     controller.current = abort;
     setPending(true);
@@ -2227,15 +2229,16 @@ function Listing({
           </p>
         </div>
         <span className="pill">
-          {draftSaving ? 'Draft saving…' : (ownerWorkspaceHosted()?'Private cloud · edits autosave':'Browser-local · edits autosave')}
+          {readOnly?'Read-only preview':draftSaving ? 'Draft saving…' : (ownerWorkspaceHosted()?'Private cloud · edits autosave':'Browser-local · edits autosave')}
         </span>
       </div>
       {draftConflict && (
         <div className="alert error" role="alert">
           <span>This locale changed in another tab. Your text is still on screen.</span>
           <div className="button-row">
-            <Button variant="outline"
+            <Button variant="outline" disabled={readOnly}
               onClick={() => {
+                if(readOnly)return;
                 draftBases.current.set(`${project.id}/${locale}`, draftConflict.updatedAt);
                 pendingDraft.current = draft;
                 void flushDraft();
@@ -2360,7 +2363,7 @@ function Listing({
             <span className="caption">
               {workspace.drafts.some((d) => d.id === draft.id)
                 ? `Saved ${shortTime(draft.updatedAt)}`
-                : 'Edit a field to save this new locale'}
+                : readOnly?'No saved draft for this locale':'Edit a field to save this new locale'}
             </span>
           </div>
           {(
@@ -2385,6 +2388,7 @@ function Listing({
                 {field === 'description' ? (
                   <UiTextarea
                     aria-label={label}
+                    readOnly={readOnly}
                     value={draft[field]}
                     onChange={(e) => edit(field, e.target.value)}
                     rows={9}
@@ -2393,6 +2397,7 @@ function Listing({
                 ) : (
                   <Input
                     aria-label={label}
+                    readOnly={readOnly}
                     value={draft[field]}
                     onChange={(e) => edit(field, e.target.value)}
                     maxLength={max}
@@ -2411,8 +2416,9 @@ function Listing({
             >
               Export draft ↗
             </Button>
-            <Button variant="outline"
+            <Button variant="outline" disabled={readOnly}
               onClick={() => {
+                if(readOnly)return;
                 save({ ...draft, updatedAt: new Date().toISOString() });
                 flushDraft();
                 onNotice('Draft save requested. The header reports its durable save status.');
@@ -2437,7 +2443,7 @@ function Listing({
         </div>
         <div className="button-row">
           <Button variant="outline"
-            disabled={!status?.ai.enabled || pending}
+            disabled={readOnly||!status?.ai.enabled || pending}
             onClick={() => void generate()}
           >
             {pending ? 'Preparing proposal…' : 'Propose a listing draft'}
@@ -2462,9 +2468,10 @@ function Listing({
           </div>
           <p>{proposal.notes}</p>
           <div className="button-row">
-            <Button variant="default"
+            <Button variant="default" disabled={readOnly}
               className="primary"
               onClick={() => {
+                if(readOnly)return;
                 save({
                   ...draft,
                   name: proposal.name,

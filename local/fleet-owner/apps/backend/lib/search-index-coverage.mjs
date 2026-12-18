@@ -217,7 +217,7 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
     try {
       const robotsUrl=`https://${host}/robots.txt`;
       const robots = await document(robotsUrl,{fatalUtf8:false});
-      for (const line of robots.split(/\r?\n/)) {
+      for (const line of robots.split(/\r\n|\r|\n/)) {
         const directive=line.split('#',1)[0];
         if(directive.includes('\ufffd')){failures.push({url:robotsUrl,reason:'Invalid robots.txt discovery encoding'});continue;}
         const match = directive.match(/^\s*Sitemap:\s*(\S+)/i);
