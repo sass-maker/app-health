@@ -40,6 +40,18 @@ export function selectWorkspace(id: string) {
   history.replaceState(null, '', url);
   for (const listener of listeners) listener();
 }
+export function invalidateWorkspaceAuthorization(epoch: number) {
+  if (epoch !== scope.epoch) return;
+  for (const request of requests) request.abort();
+  requests.clear();
+  scope = {
+    ...scope,
+    role: 'unknown',
+    epoch: scope.epoch + 1,
+    sessionEpoch: scope.sessionEpoch + 1,
+  };
+  for (const listener of listeners) listener();
+}
 export function refreshWorkspace() {
   for (const request of requests) request.abort();
   requests.clear();

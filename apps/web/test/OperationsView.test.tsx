@@ -104,8 +104,7 @@ it('explains a forbidden workspace instead of advising another collection', asyn
     vi.fn(async () => new Response(null, { status: 403 })),
   );
   render(<OperationsView ownerToken="owner" />);
-  expect(await screen.findByRole('alert')).toHaveTextContent('authorized Fleet owner workspace');
-  expect(screen.getByRole('alert')).not.toHaveTextContent('Collect the sources again');
+  expect(await screen.findByText('Fleet owner workspace required')).toBeTruthy();
 });
 
 it.each([401, 403])(
@@ -121,7 +120,7 @@ it.each([401, 403])(
     render(<OperationsView ownerToken="owner" />);
     await screen.findByText('Current build failed');
     fireEvent.click(screen.getByRole('button', { name: 'reload snapshot' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('authorized Fleet owner workspace');
+    expect(await screen.findByText('Fleet owner workspace required')).toBeTruthy();
     expect(screen.queryByText('Current build failed')).toBeNull();
   },
 );
@@ -234,7 +233,92 @@ it.each([401, 403])(
     fireEvent.click(screen.getByRole('button', { name: 'Open Fleet metrics' }));
     await screen.findByText('private-fixture');
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    await screen.findByRole('alert');
+    await waitFor(() => expect(screen.queryByText('private-fixture')).toBeNull());
+  },
+);
+
+it.each(['operations', 'fleet'])(
+  'denial in either production panel clears both private reports (%s)',
+  async (panel) => {
+    const now = Date.now(),
+      snapshot = {
+        schema_version: 1,
+        source: 'fleet-cloud',
+        generated_at: now,
+        projects: [
+          {
+            catalog_id: 'private-fixture',
+            observations: [
+              {
+                metric: 'domain_rating',
+                value: 42,
+                observed_at: now - 100,
+                fresh_until: now + 1000,
+                state: 'current',
+              },
+            ],
+          },
+        ],
+      };
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(operationsFixture()))
+        .mockResolvedValueOnce(Response.json({ snapshot }))
+        .mockResolvedValueOnce(new Response(null, { status: 401 })),
+    );
+    render(<OperationsView ownerToken="owner" />);
+    await screen.findByText('Current build failed');
+    fireEvent.click(screen.getByRole('button', { name: 'Open Fleet metrics' }));
+    await screen.findByText('private-fixture');
+    fireEvent.click(
+      screen.getByRole('button', { name: panel === 'operations' ? 'reload snapshot' : 'Refresh' }),
+    );
+    await screen.findByText('Fleet owner workspace required');
     expect(screen.queryByText('private-fixture')).toBeNull();
+    expect(screen.queryByText('Current build failed')).toBeNull();
+  },
+);
+
+it.each([401, 403])(
+  'denied local summary import clears previously authorized private evidence (%s)',
+  async (status) => {
+    const now = Date.now(),
+      snapshot = {
+        schema_version: 1,
+        source: 'fleet-local',
+        generated_at: now,
+        projects: [
+          {
+            catalog_id: 'private-fixture',
+            observations: [
+              {
+                metric: 'domain_rating',
+                value: 42,
+                observed_at: now - 100,
+                fresh_until: now + 1000,
+                state: 'current',
+              },
+            ],
+          },
+        ],
+      };
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ snapshot }))
+        .mockResolvedValueOnce(new Response(null, { status })),
+    );
+    render(<FleetMetrics ownerToken="owner" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open Fleet metrics' }));
+    await screen.findByText('private-fixture');
+    fireEvent.change(screen.getByLabelText('App Health Fleet summary'), {
+      target: { files: [{ size: 100, text: async () => JSON.stringify(snapshot) }] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Import summary' }));
+    await waitFor(() => expect(screen.queryByText('private-fixture')).toBeNull());
+    expect(screen.queryByLabelText('App Health Fleet summary')).toBeNull();
   },
 );

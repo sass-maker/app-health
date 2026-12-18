@@ -228,7 +228,8 @@ test('production Fleet read is exact-account and workspace scoped, readonly and 
   const cloud = { ...snapshot(now), source: 'fleet-cloud' };
   let calls = 0,
     returned = cloud,
-    archiveDuringRead = false;
+    archiveDuringRead = false,
+    ownerDuringRead = false;
   const env = {
     FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
     FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
@@ -237,6 +238,8 @@ test('production Fleet read is exact-account and workspace scoped, readonly and 
         calls++;
         expect(ids).toEqual(['one']);
         if (archiveDuringRead) await db.prepare("UPDATE apps SET archived_at=1 WHERE id='a'").run();
+        if (ownerDuringRead)
+          await db.prepare("UPDATE workspaces SET owner_id='different' WHERE id='fleet'").run();
         return Response.json(returned);
       },
     },
@@ -264,6 +267,12 @@ test('production Fleet read is exact-account and workspace scoped, readonly and 
   returned = cloud;
   archiveDuringRead = true;
   expect(await (await get())?.json()).toEqual({ snapshot: { ...cloud, projects: [] } });
+  archiveDuringRead = false;
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  ownerDuringRead = true;
+  expect((await get())?.status).toBe(403);
+  ownerDuringRead = false;
+  await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
   await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
   const forged = await handleFleetMetricSummary(
     new Request('https://app.example.com/v1/workspace/fleet-metrics', {
@@ -280,7 +289,8 @@ test('production Fleet read is exact-account and workspace scoped, readonly and 
 
 test('production Operations includes scoped runtime and latest actual journey receipts, and rejects cross-workspace binding access', async () => {
   const generatedAt = new Date(now).toISOString();
-  let calls = 0;
+  let calls = 0,
+    ownerDuringOperations = false;
   const base = {
     schemaVersion: 'operations.v1',
     generatedAt,
@@ -304,6 +314,8 @@ test('production Operations includes scoped runtime and latest actual journey re
       fleetOperations: async (projects: unknown) => {
         calls++;
         expect(projects).toEqual([{ id: 'one', kind: 'product' }]);
+        if (ownerDuringOperations)
+          await db.prepare("UPDATE workspaces SET owner_id='different' WHERE id='fleet'").run();
         return Response.json(base);
       },
     },
@@ -421,4 +433,7 @@ test('production Operations includes scoped runtime and latest actual journey re
   expect(report.feeds.some((feed) => feed.id.includes(':b:'))).toBe(false);
   expect((await get({ ...owner, id: 'other-account', workspaceId: 'other' }))?.status).toBe(403);
   expect(calls).toBe(1);
+  ownerDuringOperations = true;
+  expect((await get())?.status).toBe(403);
+  await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
 });

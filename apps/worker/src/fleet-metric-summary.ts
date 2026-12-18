@@ -84,7 +84,9 @@ export async function handleFleetMetricSummary(
       });
     try {
       return await readCloudFleetMetrics(db, owner, env, now);
-    } catch {
+    } catch (error) {
+      if (error instanceof FleetWorkspaceOwnerChanged)
+        return json(403, { error: 'Fleet workspace ownership changed' });
       return json(503, { error: 'Production Fleet metrics unavailable', source: 'fleet-cloud' });
     }
   }
@@ -99,12 +101,14 @@ export async function handleFleetMetricSummary(
   }
 }
 
+export class FleetWorkspaceOwnerChanged extends Error {}
 export async function assertFleetWorkspaceOwner(db: D1DatabaseLike, owner: OwnerIdentity) {
   const row = await db
     .prepare('SELECT owner_id FROM workspaces WHERE id = ?')
     .bind(owner.workspaceId)
     .first<{ owner_id: string }>();
-  if (row?.owner_id !== owner.id) throw new Error('Fleet workspace owner changed');
+  if (row?.owner_id !== owner.id)
+    throw new FleetWorkspaceOwnerChanged('Fleet workspace owner changed');
 }
 
 async function readCloudFleetMetrics(
@@ -150,8 +154,8 @@ async function readCloudFleetMetrics(
       snapshot.projects.some((project) => !ids.includes(project.catalog_id))
     )
       throw new Error('Invalid production Fleet metric response');
-    await assertFleetWorkspaceOwner(db, owner);
     const current = await db.prepare(activeCatalog).bind(workspaceId).all<{ catalog_id: string }>();
+    await assertFleetWorkspaceOwner(db, owner);
     const allowed = new Set(current.results.map((row) => row.catalog_id));
     return json(200, {
       snapshot: {

@@ -1,5 +1,10 @@
 const API_BASE = (import.meta.env.VITE_APP_HEALTH_API as string | undefined) ?? '';
-import { scopedRequest, updateWorkspaceRole, workspaceScope } from './workspace-scope.js';
+import {
+  invalidateWorkspaceAuthorization,
+  scopedRequest,
+  updateWorkspaceRole,
+  workspaceScope,
+} from './workspace-scope.js';
 
 export function apiUrl(path: string): URL {
   return new URL(path, API_BASE || window.location.origin);
@@ -32,6 +37,14 @@ export function ownerFetch(
     .then((response) => {
       if (captured.epoch !== workspaceScope().epoch)
         throw new DOMException('Workspace changed', 'AbortError');
+      if (
+        response.status === 401 ||
+        (response.status === 403 &&
+          ['/v1/workspace/operations', '/v1/workspace/fleet-metrics'].includes(target.pathname))
+      ) {
+        invalidateWorkspaceAuthorization(captured.epoch);
+        return response;
+      }
       updateWorkspaceRole(
         response.headers?.get('x-app-health-workspace-role') ?? null,
         captured.epoch,

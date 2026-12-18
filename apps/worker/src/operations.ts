@@ -11,6 +11,7 @@ import type { D1DatabaseLike } from './d1-adapter.js';
 import type { OwnerIdentity } from './identity.js';
 import {
   assertFleetWorkspaceOwner,
+  FleetWorkspaceOwnerChanged,
   type FleetProductionMetricBindings,
 } from './fleet-metric-summary.js';
 import { readPublicJson } from './public-body.js';
@@ -337,11 +338,13 @@ export async function handleFleetOperations(
       Date.parse(snapshot.generatedAt) < now - 60_000
     )
       throw Error('Operations catalog mismatch');
-    await assertFleetWorkspaceOwner(db, owner);
     if (membersKey(await membership(db, owner.workspaceId)) !== membersKey(members))
-      throw Error('Operations membership changed');
+      throw new FleetWorkspaceOwnerChanged('Operations membership changed');
+    await assertFleetWorkspaceOwner(db, owner);
     return json(200, appendOperationsSources(snapshot, members, runtime, monitoring, now));
-  } catch {
+  } catch (error) {
+    if (error instanceof FleetWorkspaceOwnerChanged)
+      return json(403, { error: 'Fleet workspace membership or ownership changed' });
     return json(503, { error: 'Production operations unavailable' });
   } finally {
     clearTimeout(timer);

@@ -109,6 +109,11 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(parseUpload(source)),
       });
+      if (response.status === 401 || response.status === 403) {
+        setSnapshot(undefined);
+        setFile(null);
+        throw new Error('Fleet metrics authorization is unavailable.');
+      }
       if (!response.ok) {
         const problem = (await response.json().catch(() => null)) as { error?: string } | null;
         throw new Error(problem?.error ?? 'Could not import this Fleet metric summary.');
