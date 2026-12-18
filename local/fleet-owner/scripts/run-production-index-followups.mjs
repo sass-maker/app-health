@@ -35,8 +35,7 @@ function qualifyReservation(value){
   return value;
 }
 function publicObservation(result){
-  const reason=result.failureReason??'';
-  const failure=result.state==='unavailable'?(/(?:429|quota)/iu.test(reason)?'QUOTA':/(?:401|insufficient.*(?:scope|authentication)|credential|oauth|unauthenticated|(?:invalid|expired).*token)/iu.test(reason)?'AUTH':/(?:403|permission)/iu.test(reason)?'PROPERTY':/auth/iu.test(reason)?'AUTH':'PROVIDER'):undefined;
+  const failure=result.state==='unavailable'?(['AUTH','PROPERTY','QUOTA','PROVIDER'].includes(result.failureCategory)?result.failureCategory:'PROVIDER'):undefined;
   return {inspectedUrl:result.inspectedUrl,state:result.state,verdict:result.verdict??null,...Object.fromEntries(['coverageState','robotsTxtState','indexingState','pageFetchState'].filter(field=>typeof result[field]==='string').map(field=>[field,result[field].slice(0,500)])),...(failure?{failure}:{})};
 }
 export async function runProductionIndexFollowups(mode,env,{fetchImpl=fetch,inspect=inspectSearchConsoleUrl,refresh=refreshSearchConsoleToken,output=appendFile}={}){

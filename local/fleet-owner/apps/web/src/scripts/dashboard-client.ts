@@ -8,6 +8,7 @@ import { productAiLabel, productAiEvidenceLabel } from "../lib/product-ai.mjs";
 import { evidenceStateLabel, refreshAttemptLabel } from "../lib/evidence-labels.mjs";
 import { downloadLocalUsageBundle, startLocalUsageTracking } from "../lib/local-usage.mjs";
 import { dashboardApi } from "../lib/dashboard-api.mjs";
+import { submitIndexFollowup } from "../lib/index-followup-form.mjs";
 import { ownerWorkspaceHosted,ownerWorkspaceReadOnly } from "../lib/owner-workspace";
 import { createOutcomeScope, searchPeriodSummary } from "../lib/cohort-scope.mjs";
 import { bindProjectDisclosureCount, updateProjectResultCount } from "../lib/project-disclosure.mjs";
@@ -761,10 +762,9 @@ function indexFollowupForm(row:JsonRecord){
   const submit=createUiControl("button",{type:"submit",class:"secondary-action"},["Queue baseline and follow-ups"],{variant:"outline"});
   const message=element("p",{role:"status",class:"measurement-boundary-note"},["Google inspects 1–50 fixed sitemap URLs. Day 3 and Day 7 use the same sample after a completed baseline."]);
   form.append(element("label",{},[element("span",{},["Cohort ID"]),id]),element("label",{},[element("span",{},["Source revision"]),revision]),element("label",{},[element("span",{},["Fixed URLs"]),urls]),submit,message);
-  form.addEventListener("submit",async event=>{
-    event.preventDefault();submit.disabled=true;
-    try{const list=urls.value.split("\n").map(value=>value.trim()).filter(Boolean);const result=await api("/v1/index-followups",{method:"POST",body:JSON.stringify({id:id.value,projectId:row.projectId,sourceRevision:revision.value,urls:list})});message.textContent=result.created?`${result.total} URLs queued. The production Search Console workflow collects the baseline before scheduling Day 3 and Day 7.`:`Existing cohort: baseline ${result.baselineStatus}${result.rounds.map((round:JsonRecord)=>`; day ${round.days} ${round.status}`).join("")}. Use a new cohort ID for a new measurement.`;}
-    catch(error){message.textContent=error instanceof Error?error.message:"Cohort enrollment unavailable.";submit.disabled=false;}
+  form.addEventListener("submit",event=>{
+    event.preventDefault();
+    void submitIndexFollowup({id,revision,urls,submit,message,projectId:row.projectId},api);
   });
   details.append(element("div",{class:"disclosure-content"},[form]));return details;
 }

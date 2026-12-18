@@ -91,14 +91,25 @@ test('workflow isolates due cohorts from partial daily results and schedules fou
  }
 });
 
-test('runner continues property-specific 403 but stops on global insufficient authentication scope',async()=>{
+test('actual HTTP errors preserve structured Google quota and authorization reasons; only explicit property denial continues',async()=>{
  const env={FLEET_COLLECTOR_ORIGIN:'https://owner.example',FLEET_STAGE_ID:identity,ACTIONS_ID_TOKEN_REQUEST_URL:'https://example.actions.githubusercontent.com/token',ACTIONS_ID_TOKEN_REQUEST_TOKEN:'fixture',FLEET_GOOGLE_AUTH_MODE:'wif',SEARCH_CONSOLE_QUOTA_PROJECT:'fixture',SEARCH_CONSOLE_ACCESS_TOKEN:'fixture-token'};
- for(const [reason,expectedCalls,category] of [['Search Console request failed (403): permission denied for property',2,'PROPERTY'],['Search Console request failed (403): insufficient authentication scopes',1,'AUTH']]){
+ const property='sc-domain:fixture.example';
+ const cases=[
+   [{message:`User does not have sufficient permission for site '${property}'. See also: https://support.google.com/webmasters/answer/2451999.`,errors:[{reason:'forbidden'}]},2,'PROPERTY'],
+   [{message:'The caller does not have permission',details:[{reason:'USER_PROJECT_DENIED'}]},1,'AUTH'],
+   [{message:'The caller does not have permission',errors:[{reason:'rateLimitExceeded'}]},1,'QUOTA'],
+   [{message:'The caller does not have permission'},1,'AUTH'],
+   [{message:'Insufficient authentication scopes',details:[{reason:'ACCESS_TOKEN_SCOPE_INSUFFICIENT'}]},1,'AUTH'],
+   [{message:`User does not have sufficient permission for site '${property}'. See also: https://support.google.com/webmasters/answer/2451999.`,details:[{reason:'USER_PROJECT_DENIED'}]},1,'AUTH'],
+ ];
+ for(const [error,expectedCalls,category] of cases){
   let reserved=0,inspected=0,published=[];
   const fetchImpl=async(url,options)=>{const parsed=new URL(url);if(parsed.hostname.endsWith('actions.githubusercontent.com'))return Response.json({value:'fixture.jwt.token'});
-    if(parsed.pathname.endsWith('/reserve')){reserved++;return Response.json({reservation:reserved>2?null:{id:(reserved===1?'a':'b').repeat(8)+'-aaaa-4aaa-8aaa-aaaaaaaaaaaa',url:surfaceUrl,property:'sc-domain:fixture.example',leaseExpiresAt:new Date(Date.now()+60_000).toISOString()}});}
+    if(parsed.hostname==='searchconsole.googleapis.com'){inspected++;return inspected===1?Response.json({error},{status:403}):Response.json({inspectionResult:{indexStatusResult:{verdict:'PASS'}}});}
+    if(parsed.pathname.endsWith('/reserve')){reserved++;return Response.json({reservation:reserved>2?null:{id:(reserved===1?'a':'b').repeat(8)+'-aaaa-4aaa-8aaa-aaaaaaaaaaaa',url:surfaceUrl,property,leaseExpiresAt:new Date(Date.now()+60_000).toISOString()}});}
     published.push(JSON.parse(options.body).result);return Response.json({accepted:true});};
-  await runProductionIndexFollowups('collect',env,{fetchImpl,inspect:async()=>{inspected++;return inspected===1?{inspectedUrl:surfaceUrl,state:'unavailable',verdict:null,failureReason:reason}:{inspectedUrl:surfaceUrl,state:'indexed',verdict:'PASS'};}});
+  await runProductionIndexFollowups('collect',env,{fetchImpl});
   assert.equal(inspected,expectedCalls);assert.equal(published[0].failure,category);
+  if(category!=='PROPERTY')assert.equal(reserved,1);
  }
 });

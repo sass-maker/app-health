@@ -526,12 +526,11 @@ current sitemap artifact membership, a covering recent Google property and a
 Inspection results; the two original fixed windows begin three and seven days
 after its completion. Unavailable, missed and interrupted results retain history.
 
-Before enabling, exempt only the four exact machine paths from Cloudflare Access:
+Before enabling, add the following four exact machine paths to the existing signed collector Cloudflare Access exemptions:
 `/_internal/fleet-collectors/index-followups/due`,
 `/_internal/fleet-collectors/index-followups/admit-surface`,
 `/_internal/fleet-collectors/index-followups/reserve` and
-`/_internal/fleet-collectors/index-followups/observations`. Keep the owner
-API and every other route behind owner Access. Verify unsigned requests fail and
+`/_internal/fleet-collectors/index-followups/observations`. Preserve the existing signed collector exemptions, including the daily Search Console targets and observations routes. Keep owner-facing APIs and all routes outside those exact machine exemptions behind owner Access. Verify unsigned requests fail and
 the exact production Search Console workflow can reach all four signed routes.
 Enable `SITE_HEALTH_PRODUCTION_INDEX_FOLLOWUPS=1` in the owner Worker and set
 the repository-level GitHub variable `FLEET_PRODUCTION_INDEX_FOLLOWUPS=enabled`
