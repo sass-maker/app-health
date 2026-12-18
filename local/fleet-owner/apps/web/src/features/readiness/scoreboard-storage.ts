@@ -1,5 +1,5 @@
-import { parseWorkspace, type ScoreWorkspace } from './scoreboard';
-import { ownerWorkspaceHosted, readOwnerWorkspace, writeOwnerWorkspace } from '../../lib/owner-workspace';
+import { parseWorkspace, parseCloudWorkspace, type ScoreWorkspace } from './scoreboard';
+import { ownerWorkspaceHosted, readOwnerWorkspace, writeOwnerWorkspace, type OwnerWorkspace } from '../../lib/owner-workspace';
 
 const DATABASE = 'sitehealth-scoreboard';
 const STORE = 'workspaces';
@@ -71,7 +71,8 @@ async function readLocalWorkspaceStore(
       /* IndexedDB remains usable. */
     }
     if (legacy) {
-      const normalized = JSON.stringify(parseWorkspace(legacy));
+      let normalized:string;
+      try{normalized=JSON.stringify(parseWorkspace(legacy));}catch{return {raw:legacy,available:true};}
       return { raw: await access(key, normalized, true), available: true };
     }
     return { raw: null, available: true };
@@ -84,38 +85,67 @@ async function readLocalWorkspaceStore(
     } catch {
       /* Read-only fallback is unavailable too. */
     }
-    if (error instanceof SyntaxError) throw error;
     return { raw: legacy, available: false };
   }
 }
 
-export type ScoreboardStored = {raw:string|null;available:boolean;revision?:number;cloudPending?:boolean;recoveries?:string[]};
-export async function readWorkspaceStore(key: string): Promise<ScoreboardStored> {
-  if (!ownerWorkspaceHosted()) return readLocalWorkspaceStore(key);
-  const local=await readLocalWorkspaceStore(key).catch(()=>{try{return {raw:localStorage.getItem(key),available:false};}catch{return {raw:null,available:false};}});
-  const prior = await access(`${key}:recovery`).catch(()=>null);
-  const cached = await access(`${key}:cloud-cache`).catch(()=>null);
-  const copies=[...new Set([local.raw,prior].filter((value):value is string=>value!==null))];
-  try {
-    const remote = await readOwnerWorkspace('scoreboard');
-    if (remote.raw !== null) {
-      parseWorkspace(remote.raw);
-      try { await access(`${key}:cloud-cache`,remote.raw); } catch { /* Cloud remains authoritative. */ }
-    }
-    return {raw:remote.raw??local.raw,available:true,revision:remote.revision,cloudPending:remote.raw===null&&local.raw!==null,
-      recoveries:copies.filter(raw=>raw!==remote.raw)};
-  } catch {
-    return {raw:cached??local.raw,available:false,recoveries:copies.filter(raw=>raw!==(cached??local.raw))};
+export type ScoreboardStored={raw:string|null;available:boolean;revision?:number;cloudPending?:boolean;recoveries?:string[];invalidRaw?:string};
+async function cloudCache(key:string,next?:OwnerWorkspace):Promise<OwnerWorkspace|null>{
+  const db=await database();
+  try{return await new Promise((resolve,reject)=>{
+    const transaction=db.transaction(STORE,next?'readwrite':'readonly');
+    const store=transaction.objectStore(STORE),request=store.get(`${key}:cloud-cache-v2`);
+    let current:OwnerWorkspace|null=null;
+    request.onsuccess=()=>{
+      const value=request.result;
+      if(Number.isSafeInteger(value?.revision)&&value.revision>0&&typeof value.raw==='string')current=value;
+      if(next&&next.raw!==null&&(!current||next.revision>=current.revision)){
+        store.put(next,`${key}:cloud-cache-v2`);current=next;
+      }
+    };
+    transaction.oncomplete=()=>resolve(current);
+    transaction.onabort=()=>reject(transaction.error??new Error('Cloud cache interrupted'));
+    transaction.onerror=()=>reject(transaction.error??new Error('Cloud cache unavailable'));
+  });}finally{db.close();}
+}
+export async function readWorkspaceStore(key:string):Promise<ScoreboardStored>{
+  const local=await readLocalWorkspaceStore(key);
+  const prior=await access(`${key}:recovery`).catch(()=>null);
+  if(!ownerWorkspaceHosted())return {...local,recoveries:prior?[prior]:[]};
+  const legacyCache=await access(`${key}:cloud-cache`).catch(()=>null);
+  const copies=[...new Set([local.raw,prior,legacyCache].filter((value):value is string=>value!==null))];
+  let remote:OwnerWorkspace;
+  try{remote=await readOwnerWorkspace('scoreboard');}
+  catch{
+    const cache=await cloudCache(key).catch(()=>null);
+    const raw=cache?.raw??legacyCache??local.raw;
+    return {raw,available:false,recoveries:copies.filter(copy=>copy!==raw)};
   }
+  const cache=await cloudCache(key).catch(()=>null);
+  if(cache&&cache.revision>remote.revision)remote=cache;
+  if(remote.raw!==null){
+    try{parseCloudWorkspace(remote.raw,true);}
+    catch{return {raw:null,available:true,revision:remote.revision,invalidRaw:remote.raw,recoveries:[...new Set([...copies,remote.raw])]};}
+    const latest=await cloudCache(key,remote).catch(()=>null);
+    if(latest&&latest.revision>remote.revision)remote=latest;
+  }
+  return {raw:remote.raw??local.raw,available:true,revision:remote.revision,cloudPending:remote.revision===0&&local.raw!==null,
+    recoveries:copies.filter(raw=>raw!==remote.raw)};
 }
 
-export async function writeWorkspaceStore(key: string, workspace: ScoreWorkspace, revision?: number) {
-  const raw = JSON.stringify(workspace);
-  if (ownerWorkspaceHosted()) {
-    if (revision === undefined) throw new Error('Read the private cloud workspace before saving.');
-    await writeOwnerWorkspace('scoreboard', raw, revision);
-    try { await access(`${key}:cloud-cache`, raw); } catch { /* Cloud save is durable without a browser cache. */ }
-  } else await access(key, raw);
+export async function writeWorkspaceStore(key:string,workspace:ScoreWorkspace,revision?:number,allowMigration=false){
+  const raw=JSON.stringify(workspace);
+  if(ownerWorkspaceHosted()){
+    if(revision===undefined)throw new Error('Read the private cloud workspace before saving.');
+    if(revision===0&&!allowMigration&&(await readLocalWorkspaceStore(key)).raw!==null)throw new Error('Save the existing browser copy to private cloud before making changes.');
+    parseCloudWorkspace(raw,true);
+    const confirmed=await writeOwnerWorkspace('scoreboard',raw,revision);
+    try{await cloudCache(key,{revision:confirmed,raw});}catch{/* Confirmed cloud save remains durable. */}
+  }else{
+    const existing=await access(key);
+    if(existing!==null){try{parseWorkspace(existing);}catch{await access(`${key}:recovery`,existing,true);}}
+    await access(key,raw);
+  }
   // Only a non-sensitive invalidation token goes into localStorage. Private
   // assessments live in IndexedDB, avoiding localStorage's small history quota.
   try {

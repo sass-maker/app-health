@@ -14,6 +14,8 @@ import {
   mergePortfolioUsage,
   parsePortfolioUsageBundle,
   parseWorkspace,
+  parseCloudWorkspace,
+  restoreWorkspace,
   portfolioUsageStatus,
   recordOwnerUse,
   planNextLever,
@@ -938,5 +940,40 @@ it('scoreboard production empty cloud exposes local migration and divergent reco
     remote={revision:2,raw:JSON.stringify({...workspace,snapshot:{...workspace.snapshot,label:'Cloud review'}})};
     const read=await readWorkspaceStore('fixture');expect(read.cloudPending).toBe(false);
     expect(parseWorkspace(read.raw!).snapshot.label).toBe('Cloud review');expect(read.recoveries).toContain(localRaw);
+  }finally{vi.unstubAllGlobals();}
+});
+
+
+it('private persisted validation rejects nested hidden fields while legacy restore preserves owner usage',()=>{
+  const workspace=createWorkspace(fixture());
+  const malformed=structuredClone(workspace) as typeof workspace&Record<string,unknown>;
+  (malformed.snapshot.projects[0] as Record<string,unknown>).hiddenNote='not represented in UI';
+  expect(()=>parseCloudWorkspace(JSON.stringify(malformed),true)).toThrow(/Unsupported private workspace fields/);
+  expect(()=>parseWorkspace(JSON.stringify(malformed))).not.toThrow();
+  const legacy=structuredClone(workspace);legacy.snapshot.projects[0].scores.product.confidenceAudit={assessedAt:'2026-10-22',freshCoverage:{sourceDrift:false,freshReceipts:[{date:'2026-10-22',source:'synthetic',note:'Synthetic proof'}]},remainingHighConfidenceGates:{effort:['Gate']}};
+  legacy.snapshot.projects[0].scores.product.evidence[0].sha256='a'.repeat(64);
+  expect(()=>parseCloudWorkspace(JSON.stringify(legacy),true)).not.toThrow();
+  const withUsage=recordOwnerUse(workspace,workspace.snapshot.projects[0].id,{date:'2026-10-24',note:'Synthetic action'});
+  expect(restoreWorkspace(withUsage,workspace).usage).toEqual(withUsage.usage);
+});
+
+it('ordered cloud cache cannot regress on a delayed GET and exposes incompatible raw recovery',async()=>{
+  const records=new Map<string,unknown>();
+  const db={close(){},transaction(){const tx:any={error:null};
+    tx.objectStore=()=>({get(key:string){const request:any={};queueMicrotask(()=>{request.result=records.get(key);request.onsuccess?.();queueMicrotask(()=>tx.oncomplete?.());});return request;},put(value:unknown,key:string){records.set(key,value);const request:any={};queueMicrotask(()=>{request.onsuccess?.();queueMicrotask(()=>tx.oncomplete?.());});return request;}});return tx;}};
+  vi.stubGlobal('indexedDB',{open(){const request:any={result:db};queueMicrotask(()=>request.onsuccess?.());return request;}});
+  vi.stubGlobal('document',{querySelector:()=>({getAttribute:()=> 'production'})});
+  vi.stubGlobal('localStorage',{getItem:()=>null,setItem:()=>{}});
+  const raw=JSON.stringify(createWorkspace(fixture()));let unblock!:(response:Response)=>void;
+  let calls=0;let offline=false;let invalid=false;
+  const first=new Promise<Response>(resolve=>{unblock=resolve;});
+  vi.stubGlobal('fetch',vi.fn(async()=>{if(offline)return Response.json({}, {status:503});if(invalid)return Response.json({revision:3,raw:'{"schemaVersion":999}'});if(++calls===1)return first;return Response.json({revision:2,raw});}));
+  try{
+    const delayed=readWorkspaceStore('fixture');
+    while(calls===0)await new Promise(resolve=>setTimeout(resolve,0));
+    expect((await readWorkspaceStore('fixture')).revision).toBe(2);
+    unblock(Response.json({revision:1,raw}));expect((await delayed).revision).toBe(2);
+    offline=true;expect((await readWorkspaceStore('fixture')).raw).toBe(raw);
+    offline=false;invalid=true;const broken=await readWorkspaceStore('fixture');expect(broken.revision).toBe(3);expect(broken.invalidRaw).toBe('{"schemaVersion":999}');expect(broken.recoveries).toContain(broken.invalidRaw);
   }finally{vi.unstubAllGlobals();}
 });

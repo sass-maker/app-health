@@ -25,7 +25,7 @@ export const CATEGORY_DESCRIPTIONS: Record<ScoreCategory, string> = {
   engineering: 'Dependable delivery, correctness, security, recovery, and operation.',
 };
 export const MAX_WORKSPACE_BYTES = 64_000_000;
-export type Evidence = { source: string; date: string; note: string };
+export type Evidence = { source: string; date: string; note: string; sha256?:string };
 export type ScoreMetric = 'effort' | 'result';
 export type UsagePrecision = 'exact' | 'lower_bound' | 'estimate' | 'unknown';
 export type UsageOwnerReport = { date: string; note: string };
@@ -61,7 +61,7 @@ export type PortfolioUsage = {
   schemaVersion: 1;
   updatedAt: string;
   records: Record<string, ProductUsageRecord>;
-  /** Local owner statements; these never add to an imported audience count. */
+  /** Owner statements; these never add to an imported audience count. */
   ownerReports?: Record<string, UsageOwnerReport[]>;
 };
 export type PortfolioUsageBundle = {
@@ -82,6 +82,21 @@ export function formatUsageCount(count: number | null, precision: UsagePrecision
   return String(count);
 }
 export const METRIC_LABELS: Record<ScoreMetric, string> = { effort: 'Effort', result: 'Result' };
+type ConfidenceAudit = {
+  assessedAt?:string;
+  remainingHighConfidenceGates?:{effort?:string|string[];result?:string|string[]};
+  suggestedLever?:string|null;
+  reassessedAt?:string;
+  supersedesPriorCoverageFor?:string;
+  freshCoverage?:{
+    broaderPreparedPanelCollected?:boolean;competitiveHeadToHead?:boolean;freshCoreOutcome?:boolean;
+    historicalEvidenceRetained?:boolean;liveCoreOutcome?:boolean;sourceDrift?:boolean;targetUserStudy?:boolean;
+    directReceiptConfidence?:string;directReceiptConfidenceScope?:string;freshCompletedAnswers?:number;newStudyParticipants?:number;
+    freshNativeRoutes?:string[];limits?:string[];freshReceipts?:(string|{date:string;source:string;note:string})[];
+    remainingResolution?:{categoryConfidence?:string;recordedAt?:string;scope?:string;competitiveHeadToHead?:boolean;targetUserStudy?:boolean;receipts?:string[]};
+  };
+  resultReassessment?:{basis?:string;previousStatus?:string;record?:string;remainingHighConfidenceGate?:string;reviewedAt?:string;freshCoreOutcome?:boolean};
+};
 export type ScoreReading = {
   value: number | null;
   status: 'estimated' | 'unknown' | 'not_applicable';
@@ -89,6 +104,7 @@ export type ScoreReading = {
   reason: string;
   evidence: Evidence[];
   originalValue?: number | string;
+  confidenceAudit?:ConfidenceAudit;
 };
 export type Score = ScoreReading & { effort?: ScoreReading; result?: ScoreReading };
 
@@ -816,6 +832,65 @@ export function parseWorkspace(text: string): ScoreWorkspace {
   return createWorkspace(validateSnapshot(input));
 }
 
+// Persisted cloud documents store only fields represented by the workspace UI.
+// The ordinary parser remains compatible with existing browser-local backups.
+export function parseCloudWorkspace(text:string,requireFullWorkspace=false):ScoreWorkspace {
+  const raw:unknown=JSON.parse(text);
+  const normalized=parseWorkspace(text);
+  const keys=(value:unknown,allowed:string[])=>requireValue(isObject(value)&&exactKeys(value,allowed),'Unsupported private workspace fields. Keep the original backup for recovery.');
+  const strings=(value:unknown)=>Array.isArray(value)&&value.length<=1000&&value.every(item=>isText(item));
+  const optional=(value:unknown,check:(value:unknown)=>boolean)=>requireValue(value===undefined||check(value),'Invalid legacy confidence audit.');
+  const textValue=(value:unknown)=>typeof value==='string'&&value.length<=20_000;
+  const boolValue=(value:unknown)=>typeof value==='boolean';
+  const countValue=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
+  const audit=(value:ConfidenceAudit)=>{
+    keys(value,['assessedAt','remainingHighConfidenceGates','freshCoverage','suggestedLever','reassessedAt','supersedesPriorCoverageFor','resultReassessment']);
+    for(const field of ['assessedAt','reassessedAt','supersedesPriorCoverageFor'] as const)optional(value[field],textValue);
+    optional(value.suggestedLever,item=>item===null||textValue(item));
+    if(value.remainingHighConfidenceGates!==undefined){keys(value.remainingHighConfidenceGates,['effort','result']);for(const item of Object.values(value.remainingHighConfidenceGates))optional(item,entry=>textValue(entry)||strings(entry));}
+    if(value.resultReassessment!==undefined){const result=value.resultReassessment;keys(result,['basis','previousStatus','record','remainingHighConfidenceGate','reviewedAt','freshCoreOutcome']);for(const field of ['basis','previousStatus','record','remainingHighConfidenceGate','reviewedAt'] as const)optional(result[field],textValue);optional(result.freshCoreOutcome,boolValue);}
+    if(value.freshCoverage!==undefined){const coverage=value.freshCoverage;
+      keys(coverage,['broaderPreparedPanelCollected','competitiveHeadToHead','freshCoreOutcome','historicalEvidenceRetained','liveCoreOutcome','sourceDrift','targetUserStudy','directReceiptConfidence','directReceiptConfidenceScope','freshCompletedAnswers','newStudyParticipants','freshNativeRoutes','limits','freshReceipts','remainingResolution']);
+      for(const field of ['broaderPreparedPanelCollected','competitiveHeadToHead','freshCoreOutcome','historicalEvidenceRetained','liveCoreOutcome','sourceDrift','targetUserStudy'] as const)optional(coverage[field],boolValue);
+      for(const field of ['directReceiptConfidence','directReceiptConfidenceScope'] as const)optional(coverage[field],textValue);
+      for(const field of ['freshCompletedAnswers','newStudyParticipants'] as const)optional(coverage[field],countValue);
+      optional(coverage.freshNativeRoutes,strings);optional(coverage.limits,strings);
+      if(coverage.freshReceipts!==undefined)requireValue(Array.isArray(coverage.freshReceipts)&&coverage.freshReceipts.length<=1000&&coverage.freshReceipts.every(receipt=>textValue(receipt)||isObject(receipt)&&exactKeys(receipt,['date','source','note'])&&textValue(receipt.date)&&textValue(receipt.source)&&textValue(receipt.note)),'Invalid legacy confidence receipts.');
+      if(coverage.remainingResolution!==undefined){const remaining=coverage.remainingResolution;keys(remaining,['categoryConfidence','recordedAt','scope','competitiveHeadToHead','targetUserStudy','receipts']);for(const field of ['categoryConfidence','recordedAt','scope'] as const)optional(remaining[field],textValue);optional(remaining.competitiveHeadToHead,boolValue);optional(remaining.targetUserStudy,boolValue);optional(remaining.receipts,strings);}
+    }
+  };
+  const reading=(value:ScoreReading,split=false)=>{
+    keys(value,['value','status','confidence','reason','evidence','originalValue','confidenceAudit',...(split?['effort','result']:[])]);
+    value.evidence.forEach(item=>{keys(item,['source','date','note','sha256']);optional(item.sha256,sha=>typeof sha==='string'&&/^[a-f0-9]{64}$/.test(sha));});
+    if(value.confidenceAudit!==undefined)audit(value.confidenceAudit);
+  };
+  const projects=(rows:ScoreProject[])=>rows.forEach(project=>{
+    keys(project,['id','name','segment','domains','internal','purposeCategories','bestNextLeverId','sourceRevision','limitations','scores']);
+    for(const category of SCORE_CATEGORIES){const score=project.scores[category];reading(score,true);if(score.effort)reading(score.effort);if(score.result)reading(score.result);}
+  });
+  const snapshot=(value:ScoreSnapshot)=>{
+    keys(value,['schemaVersion','assessedAt','label','target','projects','levers']);projects(value.projects);
+    value.levers.forEach(lever=>keys(lever,['id','projectId','category','title','action','why','proof','priority','kind','dependencies','followsCycleId']));
+  };
+  const cycle=(value:CycleRecord)=>{
+    keys(value,['id','leverId','status','at','result','work','observedResult','evidence','prerequisiteSatisfied','outcome','plan']);
+    keys(value.plan,['title','action','proof','baselineScore','baselineEffort','baselineResult']);
+  };
+  if(isObject(raw)&&'snapshot' in raw){
+    keys(raw,['schemaVersion','snapshot','progress','history','updatedAt','assessments','usage']);
+    const original=raw as unknown as ScoreWorkspace;
+    snapshot(original.snapshot);Object.values(original.progress).forEach(record=>{if(record)cycle(record);});original.history.forEach(cycle);
+    original.assessments?.forEach(assessment=>{keys(assessment,['id','assessedAt','recordedAt','label','target','note','projects']);projects(assessment.projects);});
+  }else{
+    requireValue(!requireFullWorkspace,'A full private workspace is required.');snapshot(raw as ScoreSnapshot);
+  }
+  return normalized;
+}
+
+export function restoreWorkspace(current:ScoreWorkspace|null,incoming:ScoreWorkspace):ScoreWorkspace{
+  return incoming.usage===undefined&&current?.usage!==undefined?{...incoming,usage:current.usage}:incoming;
+}
+
 export function importSnapshot(
   current: ScoreWorkspace | null,
   incoming: ScoreWorkspace
@@ -825,7 +900,7 @@ export function importSnapshot(
     incoming.usage === undefined && current.usage !== undefined ? { usage: current.usage } : {};
   // A workspace backup is explicit replacement. A new baseline preserves the cadence by stable ID.
   if (incoming.history.length || Object.keys(incoming.progress).length)
-    return { ...incoming, ...preserveUsage };
+    return restoreWorkspace(current,incoming);
   const ids = new Set(incoming.snapshot.levers.map((l) => l.id));
   const active = Object.values(current.progress).find((p) => p?.status === 'active');
   requireValue(

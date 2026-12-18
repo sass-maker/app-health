@@ -58,7 +58,9 @@ export class WorkspaceStore {
         const local = await this.readRecovery('current');
         return { revision: 0, data: local.data,cloudPending:local.revision>0 };
       }
-      const current = { revision: remote.revision, data: validateWorkspace(JSON.parse(remote.raw)) };
+      let data:Workspace;
+      try{data=validateWorkspace(JSON.parse(remote.raw));}catch(error){throw new StoredDataError(error,remote.raw);}
+      const current={revision:remote.revision,data};
       await this.cache(current).catch(() => { /* Private cloud remains available. */ });
       return current;
     } catch (error) {
@@ -91,9 +93,10 @@ export class WorkspaceStore {
       r.onerror = () => reject(r.error);
     });
   }
-  async write(data: Workspace, revision: number): Promise<SavedWorkspace> {
+  async write(data: Workspace, revision: number,allowMigration=false): Promise<SavedWorkspace> {
     const valid = validateWorkspace(retain(data));
     if (this.hosted) {
+      if(revision===0&&!allowMigration&&(await this.readRecovery('current')).revision>0)throw new Error('Explicitly upload the existing browser workspace before making changes.');
       const next = { revision: await writeOwnerWorkspace('app-store', JSON.stringify(valid), revision), data: valid };
       await this.cache(next).catch(() => { /* The confirmed cloud save is durable. */ });
       this.channel?.postMessage(next.revision);
@@ -130,10 +133,10 @@ export class WorkspaceStore {
       tx.onerror = () => reject(tx.error);
     });
   }
-  async recoveryVersions(current:Workspace):Promise<BrowserRecovery[]>{
+  async recoveryVersions(current?:Workspace):Promise<BrowserRecovery[]>{
     const results:BrowserRecovery[]=[];
     if(!this.hosted)return results;
-    for(const [key,label] of [['current','Original browser workspace'],['recovery','Earlier browser recovery']]){
+    for(const [key,label] of [['current','Original browser workspace'],['recovery','Earlier browser recovery'],['cloud-current','Last cloud cache']]){
       try{
         const value=await this.readLocal(key);
         if(value.revision>0&&JSON.stringify(value.data)!==JSON.stringify(current)

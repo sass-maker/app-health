@@ -1,4 +1,4 @@
-import { parseWorkspace } from '../../web/src/features/readiness/scoreboard.ts';
+import { parseCloudWorkspace } from '../../web/src/features/readiness/scoreboard.ts';
 import { validateWorkspace } from '../../web/src/features/app-store/domain.ts';
 import { ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
 import { jsonResponse, readJson } from './http.mjs';
@@ -13,13 +13,7 @@ async function digest(raw) {
 }
 function validateRaw(kind, raw) {
   if (typeof raw !== 'string') throw new Error('Workspace document required');
-  if (kind === 'scoreboard') {
-    const input=JSON.parse(raw);
-    if(!input||typeof input!=='object'||!Object.hasOwn(input,'snapshot')
-      ||Object.keys(input).some(key=>!['schemaVersion','snapshot','progress','history','updatedAt','assessments','usage'].includes(key)))throw new Error('Invalid persisted scoreboard fields');
-    parseWorkspace(raw);
-    return raw;
-  }
+  if (kind === 'scoreboard') {parseCloudWorkspace(raw,true);return raw;}
   return JSON.stringify(validateWorkspace(JSON.parse(raw)));
 }
 async function currentWorkspace(bucket, key, identity, kind) {

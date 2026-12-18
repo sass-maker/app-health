@@ -106,6 +106,17 @@ export const backupText = (workspace: Workspace) => JSON.stringify(workspace, nu
 export const backupBytes = (workspace: Workspace) =>
   new TextEncoder().encode(backupText(workspace)).length;
 export const MAX_CELLS = 60;
+export function latestSuccessfulCapture(workspace:Workspace,project?:Project){
+  return project?workspace.attempts.filter(attempt=>attempt.projectId===project.id&&attempt.status==='success')
+    .map(attempt=>workspace.observations.find(observation=>attempt.status==='success'&&observation.id===attempt.observationId)?.fetchedAt??'').sort().at(-1):undefined;
+}
+export function collectionDue(workspace:Workspace,project?:Project,now=Date.now()){
+  if(!project?.cadenceHours)return false;
+  const lastCapture=latestSuccessfulCapture(workspace,project);
+  const cadenceFrom=project.lastRunAt&&(!lastCapture||project.lastRunAt>lastCapture)?project.lastRunAt:lastCapture;
+  return !cadenceFrom||now-Date.parse(cadenceFrom)>project.cadenceHours*3600000;
+}
+
 export const emptyWorkspace = (): Workspace => ({
   version: 1,
   projects: [],

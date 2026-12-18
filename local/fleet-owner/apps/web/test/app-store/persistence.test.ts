@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   emptyWorkspace,
+  collectionDue,
   appleSearchUrl,
   removeProject,
   importSummary,
@@ -302,4 +303,20 @@ test('empty production workspace exposes browser migration without claiming a cl
     stub.readLocal=async()=>{throw new StoredDataError('unsupported',{revision:3,data:{version:99}});};
     await assert.rejects(client.read(),(error:unknown)=>error instanceof StoredDataError&&JSON.stringify(error.raw).includes('99'));
   }finally{client.close();}
+});
+
+
+test('destructive local actions do not replay a changed revision',async()=>{
+  let attempts=0;const initial={revision:1,data:base()};
+  await assert.rejects(commitWorkspace({read:async()=>({revision:2,data:base()}),write:async()=>{attempts++;throw new ConflictError('newer draft');}},initial,()=>emptyWorkspace(),{retryConflicts:false}),SaveError);
+  assert.equal(attempts,1);
+});
+test('newer evidence and changed cadence prevent unnecessary automatic refresh',()=>{
+  const data=base(),current={...project,cadenceHours:24,autoRefresh:true};
+  const fetchedAt='2026-10-25T10:00:00.000Z';
+  const withCapture={...data,projects:[current],observations:[{id:'obs',key,sourceUrl:appleSearchUrl(key),fetchedAt,apps:[app]}],
+    attempts:[{id:'attempt',projectId:current.id,key,at:fetchedAt,status:'success' as const,observationId:'obs',cache:'miss' as const}]};
+  assert.equal(collectionDue(data,current,Date.parse(fetchedAt)),true);
+  assert.equal(collectionDue(withCapture,current,Date.parse(fetchedAt)+3600000),false);
+  assert.equal(collectionDue(withCapture,{...current,cadenceHours:0},Date.parse(fetchedAt)+100*3600000),false);
 });

@@ -2,7 +2,7 @@ import { retain, type ListingDraft, type Workspace } from './domain.ts';
 import { ConflictError, type SavedWorkspace } from './storage.ts';
 export interface WorkspaceIO {
   read(): Promise<SavedWorkspace>;
-  write(data: Workspace, revision: number): Promise<SavedWorkspace>;
+  write(data: Workspace, revision: number,allowMigration?:boolean): Promise<SavedWorkspace>;
 }
 export class SaveError extends Error {
   recovery: Workspace;
@@ -17,14 +17,15 @@ export async function commitWorkspace(
   io: WorkspaceIO,
   initial: SavedWorkspace,
   update: (data: Workspace) => Workspace,
+  options:{retryConflicts?:boolean;allowMigration?:boolean}={},
 ): Promise<SavedWorkspace> {
   let current = initial;
   for (let retry = 0; ; retry++) {
     const next = retain(update(current.data));
     try {
-      return await io.write(next, current.revision);
+      return await io.write(next,current.revision,options.allowMigration);
     } catch (error) {
-      if (error instanceof ConflictError && retry < 2) {
+      if (options.retryConflicts!==false&&error instanceof ConflictError && retry < 2) {
         try {
           current = await io.read();
         } catch (readError) {
