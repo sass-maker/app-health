@@ -526,12 +526,22 @@ current sitemap artifact membership, a covering recent Google property and a
 Inspection results; the two original fixed windows begin three and seven days
 after its completion. Unavailable, missed and interrupted results retain history.
 
-Enable `SITE_HEALTH_PRODUCTION_INDEX_FOLLOWUPS=1` and the production GitHub
-environment's `FLEET_PRODUCTION_INDEX_FOLLOWUPS=enabled` only with the exact
-production owner runtime and Search Console credentials already qualified.
+Before enabling, exempt only the four exact machine paths from Cloudflare Access:
+`/_internal/fleet-collectors/index-followups/due`,
+`/_internal/fleet-collectors/index-followups/admit-surface`,
+`/_internal/fleet-collectors/index-followups/reserve` and
+`/_internal/fleet-collectors/index-followups/observations`. Keep the owner
+API and every other route behind owner Access. Verify unsigned requests fail and
+the exact production Search Console workflow can reach all four signed routes.
+Enable `SITE_HEALTH_PRODUCTION_INDEX_FOLLOWUPS=1` in the owner Worker and set
+the repository-level GitHub variable `FLEET_PRODUCTION_INDEX_FOLLOWUPS=enabled`
+(the schedule must evaluate it before the protected environment starts) only
+after qualifying that runtime and its existing Search Console credentials.
 The same existing Search Console workflow checks due cohorts every six hours,
 using only its exact GitHub OIDC identity. It collects daily surface analytics
-on the original cadence. Before a Google inspection, private durable storage
+on the original cadence, including partial daily publications independently of due cohorts.
+A new enrollment requires at least seven hours of remaining inventory qualification. Existing IDs
+return their actual retained state; select a new cohort ID to measure a new sample. Before a Google inspection, private durable storage
 reserves its attempt and shared conservative LA-calendar-day allowance. A run
 is bounded to 100 fixed URL inspections; each property is bounded to 1,800
 reserved inspections including the worst-case ordinary surface inspection

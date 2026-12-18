@@ -349,7 +349,7 @@ export class DashboardState extends StoreState {
     const historicalIds=new Set((baseline.outcomes?.indexCoverage??[]).flatMap(row=>(row.indexCoverage?.followups??[]).map(cohort=>cohort.id)).filter(id=>typeof id==='string'));
     if(historicalIds.has(input?.id))fail('Fixed cohort ID already belongs to historical evidence',409);
     const prepared=await prepareCohort({env:this.env,runtime,catalog,store,input,now});
-    return this.transaction(()=>{if(!this.indexFollowupsEnabled()||this.runtime().productionSeedDigest!==runtime.productionSeedDigest)unavailable('Fixed cohort authorization changed');const cohort=enrollCohort(store,prepared,catalog,Date.parse(this.now()),historicalIds.size);return hostedCohortSummaries(store,catalog).find(row=>row.id===cohort.id);});
+    return this.transaction(()=>{if(!this.indexFollowupsEnabled()||this.runtime().productionSeedDigest!==runtime.productionSeedDigest)unavailable('Fixed cohort authorization changed');const {cohort,created}=enrollCohort(store,prepared,catalog,Date.parse(this.now()),historicalIds.size);return {...hostedCohortSummaries(store,catalog).find(row=>row.id===cohort.id),created};});
   }
   async publishHostedBrandReadings(seedDigest,revision,rows){
     const runtime=this.runtime();
@@ -478,7 +478,7 @@ export class DashboardState extends StoreState {
     }
     if(url.pathname==='/v1/index-followups'){
       if(!productionSeedMatches(this.env,runtime))unavailable('Fixed cohort collection unavailable');
-      if(method==='POST')return jsonResponse(202,await this.registerIndexCohort(await readJson(request,128*1024)));
+      if(method==='POST'){const result=await this.registerIndexCohort(await readJson(request,128*1024));return jsonResponse(result.created?202:200,result);}
       if(method==='GET'){const catalog=await this.indexCatalog(runtime),id=url.searchParams.get('id'),store=this.dashboardStore();if(id){const result=cohortDetails(store,id);return jsonResponse(result?200:404,result??{error:'Fixed cohort not found'});}return jsonResponse(200,{enabled:this.indexFollowupsEnabled(runtime),cohorts:hostedCohortSummaries(store,catalog)});}
       fail('Method not allowed',405);
     }

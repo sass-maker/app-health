@@ -35,7 +35,8 @@ function qualifyReservation(value){
   return value;
 }
 function publicObservation(result){
-  const failure=result.state==='unavailable'?(/(?:429|quota)/iu.test(result.failureReason??'')?'QUOTA':/(?:401|403|credential|auth|permission)/iu.test(result.failureReason??'')?'AUTH':'PROVIDER'):undefined;
+  const reason=result.failureReason??'';
+  const failure=result.state==='unavailable'?(/(?:429|quota)/iu.test(reason)?'QUOTA':/(?:401|insufficient.*(?:scope|authentication)|credential|oauth|unauthenticated|(?:invalid|expired).*token)/iu.test(reason)?'AUTH':/(?:403|permission)/iu.test(reason)?'PROPERTY':/auth/iu.test(reason)?'AUTH':'PROVIDER'):undefined;
   return {inspectedUrl:result.inspectedUrl,state:result.state,verdict:result.verdict??null,...Object.fromEntries(['coverageState','robotsTxtState','indexingState','pageFetchState'].filter(field=>typeof result[field]==='string').map(field=>[field,result[field].slice(0,500)])),...(failure?{failure}:{})};
 }
 export async function runProductionIndexFollowups(mode,env,{fetchImpl=fetch,inspect=inspectSearchConsoleUrl,refresh=refreshSearchConsoleToken,output=appendFile}={}){
@@ -49,10 +50,10 @@ export async function runProductionIndexFollowups(mode,env,{fetchImpl=fetch,insp
   for(let attempted=0;attempted<100;attempted++){
     const response=await exchange('reserve');if(response.reservation===null)break;
     const reservation=qualifyReservation(response.reservation);
-    const result=publicObservation(await inspect({inspectionUrl:reservation.url,siteUrl:reservation.property,accessToken,quotaProject:env.SEARCH_CONSOLE_QUOTA_PROJECT,fetchImpl,maxAttempts:1}));
+    const result=publicObservation(await inspect({inspectionUrl:reservation.url,siteUrl:reservation.property,accessToken,quotaProject:env.SEARCH_CONSOLE_QUOTA_PROJECT,fetchImpl,maxAttempts:1,requireQualifiedResult:true}));
     const accepted=await exchange('observations',{reservationId:reservation.id,result});
     if(accepted.accepted!==true)throw Error('Fixed cohort observation was not accepted');
-    if(result.state==='unavailable'){unavailable++;break;}completed++;
+    if(result.state==='unavailable'){unavailable++;if(result.failure!=='PROPERTY')break;}else completed++;
   }
   return {completed,unavailable};
 }

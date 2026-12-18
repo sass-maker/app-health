@@ -879,12 +879,13 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const followupPost=async(action,input={},claims=followupWorkflow)=>machineRequest(production,followupBase+'/'+action,await githubToken('production','POST',followupBase+'/'+action,claims),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});
    const cohort={id:'fixture-followup',projectId:'fixture',sourceRevision:'b'.repeat(40),urls:inventoryDocument.urls};
    assert.equal((await productionRequest('/v1/index-followups',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({...cohort,urls:['https://foreign.example/']})})).status,400);
-   const enrolled=await productionRequest('/v1/index-followups',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(cohort)});assert.equal(enrolled.status,202);assert.equal((await enrolled.json()).baselineStatus,'pending');
+   const enrolled=await productionRequest('/v1/index-followups',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(cohort)});assert.equal(enrolled.status,202);const createdCohort=await enrolled.json();assert.equal(createdCohort.baselineStatus,'pending');assert.equal(createdCohort.created,true);
    assert.equal((await followupPost('due',{},seoWorkflow)).status,401);assert.equal((await followupPost('due',{}, {...followupWorkflow,run_id:false})).status,401);
    assert.deepEqual(await (await followupPost('due')).json(),{due:true});assert.equal((await followupPost('admit-surface')).status,200);
    for(const url of inventoryDocument.urls){const reservation=(await(await followupPost('reserve')).json()).reservation;assert.equal(reservation.url,url);assert.equal((await followupPost('observations',{reservationId:reservation.id,result:{inspectedUrl:url,state:'indexed',verdict:'PASS'}})).status,200);}
    assert.deepEqual(await (await followupPost('due')).json(),{due:false});
    const enrolledSummary=(await(await productionRequest('/v1/index-followups')).json()).cohorts[0];assert.equal(enrolledSummary.baselineIndexed,2);assert.equal(enrolledSummary.rounds.length,2);
+   const existingCohort=await productionRequest('/v1/index-followups',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(cohort)});assert.equal(existingCohort.status,200);const existingCohortResult=await existingCohort.json();assert.equal(existingCohortResult.created,false);assert.equal(existingCohortResult.baselineStatus,'complete');
    const updatedIndex=(await(await productionRequest('/v1/outcomes/search')).json()).indexCoverage[0].indexCoverage;assert.equal(updatedIndex.googleReport.totalKnownCount,5);assert.ok(updatedIndex.followups.some(row=>row.id===cohort.id));
 
 

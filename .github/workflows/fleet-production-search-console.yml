@@ -48,6 +48,7 @@ jobs:
         if: env.FULL_SEARCH == 'true'
         run: node local/fleet-owner/scripts/github-performance-exchange.mjs targets "$RUNNER_TEMP/fleet-production-targets.json"
       - name: Reserve the full Search Console inspection budget
+        id: admit_surface
         if: env.FULL_SEARCH == 'true' && env.INDEX_FOLLOWUPS == 'true'
         run: node local/fleet-owner/scripts/run-production-index-followups.mjs admit-surface
       - name: Check due fixed URL cohorts
@@ -87,13 +88,13 @@ jobs:
           [[ -f "$file" ]] || exit 0
           node local/fleet-owner/scripts/github-performance-exchange.mjs observations "$file"
       - name: Collect due fixed URL cohorts with federation
-        if: env.FLEET_GOOGLE_AUTH_MODE == 'wif' && steps.followups.outputs.due == 'true'
+        if: ${{ !cancelled() && env.FLEET_GOOGLE_AUTH_MODE == 'wif' && steps.google.outcome == 'success' && steps.followups.outcome == 'success' && steps.followups.outputs.due == 'true' && (env.FULL_SEARCH != 'true' || steps.admit_surface.outcome == 'success') }}
         env:
           SEARCH_CONSOLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
           SEARCH_CONSOLE_QUOTA_PROJECT: ${{ vars.FLEET_PRODUCTION_GOOGLE_QUOTA_PROJECT }}
         run: node local/fleet-owner/scripts/run-production-index-followups.mjs collect
       - name: Collect due fixed URL cohorts with owner read-only OAuth
-        if: env.FLEET_GOOGLE_AUTH_MODE == 'oauth' && steps.followups.outputs.due == 'true'
+        if: ${{ !cancelled() && env.FLEET_GOOGLE_AUTH_MODE == 'oauth' && steps.followups.outcome == 'success' && steps.followups.outputs.due == 'true' && (env.FULL_SEARCH != 'true' || steps.admit_surface.outcome == 'success') }}
         env:
           FLEET_PRODUCTION_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.FLEET_PRODUCTION_GOOGLE_OAUTH_CLIENT_ID }}
           FLEET_PRODUCTION_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.FLEET_PRODUCTION_GOOGLE_OAUTH_CLIENT_SECRET }}

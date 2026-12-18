@@ -521,6 +521,7 @@ function safeHttpsUrl(value) {
 export async function inspectSearchConsoleUrl({
   inspectionUrl,
   maxAttempts = 2,
+  requireQualifiedResult = false,
   siteUrl,
   accessToken,
   quotaProject,
@@ -538,6 +539,8 @@ export async function inspectSearchConsoleUrl({
         body: { inspectionUrl, siteUrl, languageCode: 'en-US' },
       });
       const result = payload.inspectionResult?.indexStatusResult ?? {};
+      if (requireQualifiedResult && !['PASS', 'FAIL', 'NEUTRAL', 'VERDICT_UNSPECIFIED'].includes(result.verdict))
+        throw Error('URL Inspection returned incomplete evidence');
       const verdict = boundedProviderText(result.verdict, 40);
       const lastCrawlTime = Number.isFinite(Date.parse(result.lastCrawlTime))
         ? new Date(result.lastCrawlTime).toISOString()

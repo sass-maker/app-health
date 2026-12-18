@@ -5,7 +5,7 @@ import { selectSearchConsoleProperty } from '../lib/search-console.mjs';
 import { validDigest } from '../lib/hosted-owner-identity.mjs';
 import { inventoryArtifactKey,inventoryArtifactLimit,inventoryArtifactDigest,validateInventoryArtifact,verifyInventoryReference,qualifyStoredInventorySummary } from './sitemap-inventory.mjs';
 
-const day=86_400_000,minute=60_000,maxCohorts=50,perRunLimit=100,propertyDailyLimit=1800;
+const day=86_400_000,minute=60_000,maxCohorts=50,perRunLimit=100,propertyDailyLimit=1800,minimumEnrollmentWindow=7*60*minute;
 const idsKey='cloud:index-followups:ids',flightKey='cloud:index-followups:reservation',budgetKey='cloud:index-followups:budget',runLimitKey='cloud:index-followups:run-limits';
 const key=id=>`cloud:index-followups:cohort:${id}`;
 const resolved=observation=>['indexed','not-indexed','unknown'].includes(observation?.state);
@@ -44,13 +44,14 @@ export function admitSurfaceRun(store,catalog,run,now){
   budget.surfaces+=count;budget.runs[run]={...prior,surface:true};saveBudget(store,budget,now);return {accepted:true};
 }
 export async function prepareCohort({env,runtime,catalog,store,input,now}){
-  if(!input||Object.keys(input).sort().join(',')!=='id,projectId,sourceRevision,urls'||!idOk(input.id)||!idOk(input.projectId)||!/^([a-f0-9]{40})$/u.test(input.sourceRevision??'')||!Array.isArray(input.urls)||input.urls.length<1||input.urls.length>50||new Set(input.urls).size!==input.urls.length||!input.urls.every(sameUrl))fail('A fixed cohort requires an ID, 40-character source revision and 1–50 unique qualified HTTPS URLs');
+  if(!input||Object.keys(input).sort().join(',')!=='id,projectId,sourceRevision,urls'||!idOk(input.id)||!idOk(input.projectId)||(typeof input.sourceRevision!=='string'||!/^([a-f0-9]{40})$/u.test(input.sourceRevision))||!Array.isArray(input.urls)||input.urls.length<1||input.urls.length>50||new Set(input.urls).size!==input.urls.length||!input.urls.every(sameUrl))fail('A fixed cohort requires an ID, 40-character source revision and 1–50 unique qualified HTTPS URLs');
   const target=cohortTarget(catalog,input.projectId);if(!target||input.urls.some(url=>!urlInCoverageScope(url,target.surfaceUrl)))fail('URLs must belong to the current canonical public surface');
   const existing=metadata(store,key(input.id)),urls=input.urls.toSorted();
   if(existing){if(existing.projectId!==input.projectId||existing.sourceRevision!==input.sourceRevision||existing.surfaceUrl!==target.surfaceUrl||JSON.stringify(existing.urls)!==JSON.stringify(urls))fail('Cohort ID already belongs to another fixed sample',409);return {existing};}
   const records=metadata(store,'cloud:staging-observations:sitemap-inventory')??{},row=records[`${target.projectId}:${target.surfaceUrl}`];
   let summary;try{summary=qualifyStoredInventorySummary(target,row,timestamp(now));}catch{fail('A qualified current hosted sitemap inventory is required',409);}
-  if(now-Date.parse(summary.observedAt)>7*day||Date.parse(summary.observedAt)>now+minute)fail('Refresh the hosted sitemap inventory before enrolling',409);
+  const deadline=Math.min(now+7*day,Date.parse(summary.observedAt)+7*day);
+  if(deadline-now<minimumEnrollmentWindow||Date.parse(summary.observedAt)>now+minute)fail('Refresh the hosted sitemap inventory before enrolling; at least seven hours of qualification must remain',409);
   const identity=env.OWNER_STORE_ID,seed=runtime.productionSeedDigest;
   if(!validDigest(summary.artifactDigest)||!validDigest(seed))fail('Hosted inventory artifact unavailable',409);
   await verifyInventoryReference(env.EVIDENCE,identity,seed,summary);
@@ -60,21 +61,27 @@ export async function prepareCohort({env,runtime,catalog,store,input,now}){
   if(inventoryArtifactDigest(artifact)!==summary.artifactDigest||artifact.fingerprint!==summary.fingerprint||artifact.urls.length!==summary.total||artifact.sitemaps.length!==summary.sitemapCount)fail('Hosted inventory integrity failed',409);
   const inventory=new Set(artifact.urls);if(urls.some(url=>!inventory.has(url)))fail('Every fixed URL must be in the qualified hosted sitemap inventory');
   const property=currentProperty(store,target,now);if(!property)fail('A recent covering Google Search Console property is required',409);
-  return {cohort:{id:input.id,projectId:input.projectId,sourceRevision:input.sourceRevision,surfaceUrl:target.surfaceUrl,property,urls,enrolledAt:timestamp(now),baselineDeadline:timestamp(Math.min(now+7*day,Date.parse(summary.observedAt)+7*day)),inventoryObservedAt:summary.observedAt,inventoryDigest:summary.artifactDigest,inventoryFingerprint:summary.fingerprint,baseline:{},baselineAttempts:0,baselineFailures:0,baselineStatus:'pending',rounds:[]}};
+  return {cohort:{id:input.id,projectId:input.projectId,sourceRevision:input.sourceRevision,surfaceUrl:target.surfaceUrl,property,urls,enrolledAt:timestamp(now),baselineDeadline:timestamp(deadline),inventoryObservedAt:summary.observedAt,inventoryDigest:summary.artifactDigest,inventoryFingerprint:summary.fingerprint,baseline:{},baselineAttempts:0,baselineFailures:0,baselineStatus:'pending',baselineHistory:[],rounds:[]}};
 }
 export function enrollCohort(store,prepared,catalog,now,historicalCount=0){
-  if(prepared.existing)return prepared.existing;
+  if(prepared.existing)return {cohort:prepared.existing,created:false};
   const cohort=prepared.cohort,ids=metadata(store,idsKey)??[],existing=metadata(store,key(cohort.id));
-  if(existing){if(existing.projectId===cohort.projectId&&existing.sourceRevision===cohort.sourceRevision&&existing.surfaceUrl===cohort.surfaceUrl&&JSON.stringify(existing.urls)===JSON.stringify(cohort.urls))return existing;fail('Cohort ID already belongs to another fixed sample',409);}
+  if(existing){if(existing.projectId===cohort.projectId&&existing.sourceRevision===cohort.sourceRevision&&existing.surfaceUrl===cohort.surfaceUrl&&JSON.stringify(existing.urls)===JSON.stringify(cohort.urls))return {cohort:existing,created:false};fail('Cohort ID already belongs to another fixed sample',409);}
   const target=cohortTarget(catalog,cohort.projectId),inventory=metadata(store,'cloud:staging-observations:sitemap-inventory')?.[`${cohort.projectId}:${cohort.surfaceUrl}`];
   if(!target||target.surfaceUrl!==cohort.surfaceUrl||inventory?.artifactDigest!==cohort.inventoryDigest||!currentProperty(store,target,now,cohort.property))fail('Sitemap or Google property changed during enrollment; retry',409);
+  if(Date.parse(cohort.baselineDeadline)-now<minimumEnrollmentWindow)fail('Refresh the hosted sitemap inventory before enrolling',409);
   if(ids.length+historicalCount>=maxCohorts)fail('Fixed cohort register is full',409);
-  save(store,cohort,now);store.setMetadata(idsKey,[...ids,cohort.id],{now:timestamp(now)});return cohort;
+  save(store,cohort,now);store.setMetadata(idsKey,[...ids,cohort.id],{now:timestamp(now)});return {cohort,created:true};
 }
 function phase(cohort,days){return days===0?null:cohort.rounds.find(row=>row.days===days);}
 function phaseStatus(cohort,round){return round?round.status:cohort.baselineStatus;}
+function attemptHistory(cohort,round){return round?(round.history??=[]):(cohort.baselineHistory??=[]);}
+function finishAttempt(cohort,round,flight,outcome,now,failure){
+  const attempt=attemptHistory(cohort,round).find(row=>row.id===flight.id);
+  if(attempt){attempt.finishedAt=timestamp(now);attempt.outcome=outcome;if(failure)attempt.failure=failure;}
+}
 function closeFlight(store,now){const flight=metadata(store,flightKey);if(!flight||flight.state!=='reserved'||now<Date.parse(flight.leaseExpiresAt))return flight;
-  const cohort=metadata(store,key(flight.cohortId));if(cohort){const round=phase(cohort,flight.days);if(round){round.interrupted=(round.interrupted??0)+1;round.status='pending';}else cohort.baselineStatus='pending';save(store,cohort,now);}
+  const cohort=metadata(store,key(flight.cohortId));if(cohort){const round=phase(cohort,flight.days);if(round){round.interrupted=(round.interrupted??0)+1;round.status='pending';}else cohort.baselineStatus='pending';finishAttempt(cohort,round,flight,'interrupted',now,'LEASE_EXPIRED');save(store,cohort,now);}
   const expired={...flight,state:'interrupted'};store.setMetadata(flightKey,expired,{now:timestamp(now)});return expired;
 }
 function closeExpired(cohort,catalog,now){
@@ -103,7 +110,7 @@ export function reserveFollowup(store,catalog,run,now){
   const runs=Object.fromEntries(Object.entries(metadata(store,runLimitKey)??{}).filter(([,value])=>now-Date.parse(value.lastAt)<day));
   const used=runs[run]?.count??0;
   if(used>=perRunLimit||Object.keys(runs).length>=200&&!Object.hasOwn(runs,run)||Object.keys(budget.runs).length>=200&&!Object.hasOwn(budget.runs,run))return {reservation:null};
-  const work=pendingWork(store,catalog,now,property=>budget.surfaces+(budget.properties[property]??0)<propertyDailyLimit);if(!work)return {reservation:null};
+  const work=pendingWork(store,catalog,now,property=>!runs[run]?.blockedProperties?.includes(property)&&budget.surfaces+(budget.properties[property]??0)<propertyDailyLimit);if(!work)return {reservation:null};
   const {cohort,round,url}=work,property=cohort.property;
   if(budget.surfaces+(budget.properties[property]??0)>=propertyDailyLimit)return {reservation:null};
   const attempts=round?round.attempts:cohort.baselineAttempts;
@@ -111,17 +118,18 @@ export function reserveFollowup(store,catalog,run,now){
   const expiresAt=round?round.expiresAt:cohort.baselineDeadline,leaseExpiresAt=timestamp(Math.min(now+5*minute,Date.parse(expiresAt)));
   const reservation={id:crypto.randomUUID(),cohortId:cohort.id,days:round?.days??0,url,property,run,issuedAt:timestamp(now),leaseExpiresAt,state:'reserved'};
   budget.properties[property]=(budget.properties[property]??0)+1;budget.runs[run]={...usage,inspections:usage.inspections+1};saveBudget(store,budget,now);
-  runs[run]={count:used+1,lastAt:timestamp(now)};store.setMetadata(runLimitKey,runs,{now:timestamp(now)});
+  runs[run]={...runs[run],count:used+1,lastAt:timestamp(now)};store.setMetadata(runLimitKey,runs,{now:timestamp(now)});
+  attemptHistory(cohort,round).push({id:reservation.id,urlIndex:cohort.urls.indexOf(url),issuedAt:reservation.issuedAt,leaseExpiresAt,outcome:'reserved'});
   if(round){round.attempts++;round.status='running';}else{cohort.baselineAttempts++;cohort.baselineStatus='running';}save(store,cohort,now);store.setMetadata(flightKey,reservation,{now:timestamp(now)});
   return {reservation:{id:reservation.id,url,property,leaseExpiresAt}};
 }
 function observation(result,flight,now){
   if(!result||result.inspectedUrl!==flight.url||!['indexed','not-indexed','unknown','unavailable'].includes(result.state)||!['PASS','FAIL','NEUTRAL','VERDICT_UNSPECIFIED',null].includes(result.verdict??null))fail('Invalid Google inspection observation');
   const state=result.verdict==='PASS'?'indexed':['FAIL','NEUTRAL'].includes(result.verdict)?'not-indexed':'unknown';
-  if(result.state!=='unavailable'&&result.state!==state||result.state==='unavailable'&&result.verdict!=null)fail('Inspection verdict does not match the result');
+  if(result.state!=='unavailable'&&(result.verdict==null||result.state!==state)||result.state==='unavailable'&&result.verdict!=null)fail('Inspection verdict does not match the result');
   const row={inspectedUrl:flight.url,state:result.state,verdict:result.verdict??null,observedAt:timestamp(now)};
   for(const field of ['coverageState','robotsTxtState','indexingState','pageFetchState'])if(typeof result[field]==='string'&&result[field].length<=500)row[field]=result[field];
-  if(result.state==='unavailable')row.failureReason=['AUTH','QUOTA','PROVIDER'].includes(result.failure)?result.failure:'PROVIDER';return row;
+  if(result.state==='unavailable')row.failureReason=['AUTH','PROPERTY','QUOTA','PROVIDER'].includes(result.failure)?result.failure:'PROVIDER';return row;
 }
 export function commitFollowup(store,catalog,run,input,now){
   const flight=metadata(store,flightKey);if(!flight||flight.run!==run||flight.id!==input?.reservationId)fail('Unknown inspection reservation',409);
@@ -131,18 +139,28 @@ export function commitFollowup(store,catalog,run,input,now){
   if(!cohort||flight.days&&!round||!target||target.surfaceUrl!==cohort.surfaceUrl||!currentProperty(store,target,now,flight.property)||phaseStatus(cohort,round)!=='running')fail('Fixed cohort authorization changed',409);
   const row=observation(input.result,flight,now),completeRows=round?round.observations:cohort.baseline;
   completeRows[flight.url]=row;
+  finishAttempt(cohort,round,flight,row.state,now,row.failureReason);
+  if(row.failureReason==='PROPERTY'){
+    const runs=metadata(store,runLimitKey)??{},usage=runs[run];
+    if(usage){usage.blockedProperties=[...new Set([...(usage.blockedProperties??[]),flight.property])];store.setMetadata(runLimitKey,runs,{now:timestamp(now)});}
+  }
   if(round){
     if(cohort.urls.every(url=>inWindow(round.observations[url],round))){round.status='complete';round.finishedAt=timestamp(now);delete round.retryAt;delete round.failure;}
     else if(row.state==='unavailable'){round.failures++;round.status=round.failures>=3?'failed':'retrying';round.retryAt=timestamp(now+60*minute);round.failure='Google inspection unavailable; prior observations retained';}
     else round.status='pending';
   }else if(cohort.urls.every(url=>resolved(cohort.baseline[url]))){
-    cohort.baselineStatus='complete';cohort.baselineAt=timestamp(now);cohort.rounds=[3,7].map(days=>({days,dueAt:timestamp(now+days*day),expiresAt:timestamp(now+(days+2)*day),status:'pending',attempts:0,failures:0,observations:{}}));
+    cohort.baselineStatus='complete';cohort.baselineAt=timestamp(now);cohort.rounds=[3,7].map(days=>({days,dueAt:timestamp(now+days*day),expiresAt:timestamp(now+(days+2)*day),status:'pending',attempts:0,failures:0,observations:{},history:[]}));
   }else if(row.state==='unavailable'){cohort.baselineFailures++;cohort.baselineStatus=cohort.baselineFailures>=3?'failed':'retrying';cohort.baselineRetryAt=timestamp(now+60*minute);}else cohort.baselineStatus='pending';
   save(store,cohort,now);store.setMetadata(flightKey,{...flight,state:'completed',resultDigest:snapshotDigest(input.result)},{now:timestamp(now)});return {accepted:true};
 }
 export function hostedCohortSummaries(store,catalog){return readCohorts(store).map(cohort=>({id:cohort.id,projectId:cohort.projectId,surfaceUrl:cohort.surfaceUrl,currentSurface:cohortTarget(catalog,cohort.projectId)?.surfaceUrl===cohort.surfaceUrl,sourceRevision:cohort.sourceRevision,enrolledAt:cohort.enrolledAt,baselineStatus:cohort.baselineStatus,baselineAt:cohort.baselineAt??null,baselineChecked:Object.values(cohort.baseline).filter(resolved).length,total:cohort.urls.length,baselineIndexed:Object.values(cohort.baseline).filter(row=>row.state==='indexed').length,rounds:cohort.rounds.map(round=>({days:round.days,dueAt:round.dueAt,status:round.status,observedAt:round.finishedAt??null,checked:Object.values(round.observations).filter(row=>inWindow(row,round)).length,indexed:Object.values(round.observations).filter(row=>inWindow(row,round)&&row.state==='indexed').length,regressions:cohort.urls.filter(url=>cohort.baseline[url]?.state==='indexed'&&round.observations[url]?.state==='not-indexed'&&inWindow(round.observations[url],round)).length,failure:round.failure??null}))}));}
 
-export function cohortDetails(store,id){if(!idOk(id))fail('Invalid cohort identifier');return metadata(store,key(id))??null;}
+export function cohortDetails(store,id){
+  if(!idOk(id))fail('Invalid cohort identifier');
+  const cohort=metadata(store,key(id));if(!cohort)return null;
+  const details=history=>(history??[]).map(({urlIndex,...attempt})=>({...attempt,url:cohort.urls[urlIndex]}));
+  return {...cohort,baselineHistory:details(cohort.baselineHistory),rounds:cohort.rounds.map(round=>({...round,history:details(round.history)}))};
+}
 export function overlayHostedCohorts(payload,store,catalog,enabled){
   const summaries=hostedCohortSummaries(store,catalog);
   return {...payload,outcomes:{...payload.outcomes,indexCoverage:(payload.outcomes?.indexCoverage??[]).map(row=>({

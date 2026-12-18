@@ -763,7 +763,7 @@ function indexFollowupForm(row:JsonRecord){
   form.append(element("label",{},[element("span",{},["Cohort ID"]),id]),element("label",{},[element("span",{},["Source revision"]),revision]),element("label",{},[element("span",{},["Fixed URLs"]),urls]),submit,message);
   form.addEventListener("submit",async event=>{
     event.preventDefault();submit.disabled=true;
-    try{const list=urls.value.split("\n").map(value=>value.trim()).filter(Boolean);const result=await api("/v1/index-followups",{method:"POST",body:JSON.stringify({id:id.value,projectId:row.projectId,sourceRevision:revision.value,urls:list})});message.textContent=`${result.total} URLs queued. The production Search Console workflow collects the baseline before scheduling Day 3 and Day 7.`;}
+    try{const list=urls.value.split("\n").map(value=>value.trim()).filter(Boolean);const result=await api("/v1/index-followups",{method:"POST",body:JSON.stringify({id:id.value,projectId:row.projectId,sourceRevision:revision.value,urls:list})});message.textContent=result.created?`${result.total} URLs queued. The production Search Console workflow collects the baseline before scheduling Day 3 and Day 7.`:`Existing cohort: baseline ${result.baselineStatus}${result.rounds.map((round:JsonRecord)=>`; day ${round.days} ${round.status}`).join("")}. Use a new cohort ID for a new measurement.`;}
     catch(error){message.textContent=error instanceof Error?error.message:"Cohort enrollment unavailable.";submit.disabled=false;}
   });
   details.append(element("div",{class:"disclosure-content"},[form]));return details;
