@@ -66,6 +66,8 @@ test('production named Fleet Social refresh completes through the real queue wit
   {projectId:'fleet-social',id:source==='app-health.browser-report'?'monthly-browser-proxy':'monthly-local-proxy',label:'Seeded proxy',value:7,unit:'users',observedAt,window,qualification:'proxy',source,status:'available'},
   {projectId:'fleet-social',id:'high-intent-events',label:'Seeded events',value:11,unit:'events',observedAt,window,qualification:'proxy',source,status:'available'},
  ]);
+ const retainedSeed=seeded.find(row=>row.source==='fleet-social.aggregate-ledger'&&row.id==='high-intent-events');
+ Object.assign(retainedSeed,{value:null,qualification:'unknown',status:'retained',gap:'Last-known 11 events; retained historical value after a previous refresh failure.'});
  const f=await harness({production:true,token:false,projects,seeded});try{
   const request=(scope,projectId)=>f.api('/v1/metric-runs',{family:'usage',scope,projectId});
   assert.equal((await request('project','browser-0')).status,503);
@@ -86,6 +88,8 @@ test('production named Fleet Social refresh completes through the real queue wit
   assert.ok((await evidence()).every(row=>row.value===null&&row.measurement.state==='retained'));
   const published=await f.snapshot('usage');await f.bucket.delete(`evidence/usage/${published.ref.digest}.json`);
   assert.ok((await evidence()).every(row=>row.source==='fleet-social.aggregate-ledger'&&row.value===null&&row.measurement.state==='retained'));
+  const recoveredEvents=(await evidence()).find(row=>row.id==='high-intent-events');
+  assert.equal(recoveredEvents.observedAt,observedAt);assert.equal(recoveredEvents.window,window);assert.match(recoveredEvents.gap,/Last-known 11 events/);
   ops=await operations();assert.notEqual(ops.feeds.find(row=>row.id==='usage:fleet-social').health,'healthy');
  }finally{await f.close();}
 });

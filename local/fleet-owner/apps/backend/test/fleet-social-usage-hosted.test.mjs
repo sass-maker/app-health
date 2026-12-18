@@ -108,5 +108,11 @@ test('canonical ledger supersedes only live browser proxies and survives missing
  }
  meta.delete('cloud:usage-authority:fleet-social');
  assert.ok((await projectRows()).every(row=>row.source===source&&row.status==='retained'&&row.value===null));
+ const alreadyRetained=usageObservations([social],{records:{[social.id]:{...old,status:'retained',lastAttemptAt:today,gap:'Last-known 7 users retained; refresh unavailable.'}}});
+ assert.ok(alreadyRetained.every(row=>row.value===null&&row.status==='retained'));
+ for(const method of [()=>map.delete(key),()=>map.set(key,'{}')]){
+  method();
+  assert.deepEqual(await httpReadinessObservations(store,bucket,[social],alreadyRetained),alreadyRetained);
+ }
  assert.deepEqual(seeded,pristine);
 });

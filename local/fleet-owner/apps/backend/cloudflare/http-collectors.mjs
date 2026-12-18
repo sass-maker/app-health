@@ -176,10 +176,11 @@ export async function httpReadinessObservations(store,bucket,projects,seeded=[],
   const supersededBrowser=row=>fleetSocialAuthority&&row.projectId==='fleet-social'&&row.source==='app-health.browser-report'
     &&['monthly-browser-proxy','high-intent-events'].includes(row.id);
   const replaced=row=>authoritativeKeys.has(key(row))||providerGroups.has(group(row))||supersededBrowser(row);
-  const retained=seeded.filter(row=>replaced(row)&&failedGroups.has(group(row))&&row.value!=null);
+  const retained=seeded.filter(row=>replaced(row)&&failedGroups.has(group(row))&&
+    (row.value!=null||(row.value===null&&row.projectId==='fleet-social'&&fleetSocialLedger(row)&&row.status==='retained')));
   const retainedKeys=new Set(retained.map(key));
   return [...seeded.filter(row=>!replaced(row)),
-    ...retained.map(row=>({...row,value:null,qualification:'unknown',status:'retained',
+    ...retained.map(row=>row.value===null?row:({...row,value:null,qualification:'unknown',status:'retained',
       gap:`Refresh unavailable; last-known seeded ${row.value} ${row.unit??''} observed ${row.observedAt??'at an unknown date'}. ${row.gap??''}`.slice(0,1600)})),
     ...observations.filter(row=>!retainedKeys.has(key(row)))];
 }
