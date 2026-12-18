@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { build } from 'esbuild';
+import { Miniflare } from 'miniflare';
+import { generateKeyPair,exportJWK,SignJWT } from 'jose';
+import { AUTOMATIC_CELL_LIMIT } from '../cloudflare/app-store-cadence.mjs';
+import { validateWorkspace } from '../../web/src/features/app-store/domain.ts';
+
+const packageRoot=fileURLToPath(new URL('../../../',import.meta.url));
+const ownerStoreId='production-app-store-fixture',origin='https://fixture.example',issuer='https://fixture.cloudflareaccess.com';
+const seedDigest='1'.repeat(64),activationDigest='2'.repeat(64),date=now=>new Date(now).toISOString();
+const app={id:'123',name:'Synthetic Notes',developer:'Fixture',url:'https://apps.apple.com/us/app/id123',description:'Private draft basis',genre:'Productivity',rating:0,ratings:0,price:'Free',version:'1'};
+
+async function harness(){
+  const root=await mkdtemp(join(tmpdir(),'app-store-hosted-cadence-'));
+  const bundle=join(root,'worker.mjs');
+  await build({absWorkingDir:packageRoot,entryPoints:['apps/backend/test/fixtures/cloudflare/worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
+  const keys=await generateKeyPair('RS256'),jwk=await exportJWK(keys.publicKey);jwk.kid='fixture';
+  const auth=await new SignJWT({email:'owner@fixture.example'}).setProtectedHeader({alg:'RS256',kid:'fixture'}).setSubject('owner').setIssuer(issuer).setAudience('fixture').setIssuedAt().setExpirationTime('10m').sign(keys.privateKey);
+  const requests=[];let upstreamFailure=false,hold=null;
+  const options={modules:true,modulesRoot:root,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],
+    durableObjects:{DASHBOARD:{className:'DashboardState',useSQLite:true},BRAND:{className:'BrandState',useSQLite:true},APP_STORE:{className:'AppStoreState',useSQLite:true}},durableObjectsPersist:join(root,'objects'),r2Buckets:['EVIDENCE'],r2Persist:join(root,'r2'),
+    bindings:{OWNER_STORE_ID:ownerStoreId,SITE_HEALTH_PUBLIC_ORIGIN:origin,SITE_HEALTH_WRITER_ROLE:'active',SITE_HEALTH_PRODUCTION_SEED_DIGEST:seedDigest,SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:activationDigest,ACCESS_TEAM_DOMAIN:issuer,ACCESS_AUD:'fixture',ACCESS_OWNER_EMAIL:'owner@fixture.example'},
+    serviceBindings:{ASSETS:async()=>new Response('Not found',{status:404})},outboundService:async request=>{
+      if(request.url===issuer+'/cdn-cgi/access/certs')return Response.json({keys:[jwk]});
+      const url=new URL(request.url);assert.equal(url.origin,'https://itunes.apple.com');assert.equal(url.pathname,'/search');requests.push(url.searchParams.get('term'));
+      if(hold){const paused=hold;paused.started();await paused.release;hold=null;}
+      if(upstreamFailure)return Response.json({error:'synthetic unavailable'},{status:503});
+      return Response.json({resultCount:1,results:[{wrapperType:'software',kind:'software',trackId:123,trackName:'Synthetic Notes',artistName:'Fixture',trackViewUrl:app.url,description:'Public metadata',userRatingCount:0,averageUserRating:0}]});
+    }};
+  let mf=new Miniflare(options),clock=Date.now()+60000;
+  const rpc=async(binding,method,...args)=>{const result=await mf.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({binding,name:ownerStoreId,method,args})});const body=await result.json();assert.ok(result.ok,body.error);return body.result;};
+  await rpc('DASHBOARD','test','metadata',{key:'cloud:runtime',value:{ownerStoreId,productionSeedDigest:seedDigest,productionActivationDigest:activationDigest,productionActivationRevision:2,revision:2,collectors:{},externalCollectors:false}});
+  const clockAt=async value=>{clock=value;await rpc('APP_STORE','setCadenceClock',value);};await clockAt(clock);
+  const request=(path,init={})=>mf.dispatchFetch(origin+path,{...init,headers:{'cf-access-jwt-assertion':auth,...init.headers}});
+  const read=async()=>{const response=await request('/v1/owner-workspaces/app-store');assert.equal(response.status,200);const {revision,raw}=await response.json();return {revision,data:raw?JSON.parse(raw):null};};
+  const write=async(data,expectedRevision)=>{const response=await request('/v1/owner-workspaces/app-store',{method:'PUT',headers:{origin,'content-type':'application/json'},body:JSON.stringify({raw:JSON.stringify(data),expectedRevision})});assert.equal(response.status,200);return response.json();};
+  return {rpc,read,write,requests,request,clockAt,get clock(){return clock;},fail(value){upstreamFailure=value;},schedule:async()=>{const result=await mf.dispatchFetch('http://localhost/__test-scheduled');assert.equal(result.status,204);},pause:()=>{let started,release;const waiting=new Promise(resolve=>{started=resolve;});hold={started,release:new Promise(resolve=>{release=resolve;})};return {waiting,release};},restart:async role=>{await mf.dispose();mf=new Miniflare({...options,bindings:{...options.bindings,...(role?{SITE_HEALTH_WRITER_ROLE:role}:{})}});await clockAt(clock);},close:()=>mf.dispose()};
+}
+
+function project(id,clock,enabled=false){return {id,name:id,app,platform:'ios',countries:['us'],keywords:['notes','writing'],limit:20,cadenceHours:24,autoRefresh:enabled,createdAt:date(clock-86400000),updatedAt:date(clock-86400000)};}
+const workspace=(clock,enabled=false)=>validateWorkspace({version:1,projects:[project('enabled',clock,enabled),project('disabled',clock,false)],observations:[],attempts:[],drafts:[]});
+
+test('hosted App Store cadence respects opt-in, shared cache, durable resume, manual changes and standby',async()=>{
+  const f=await harness();
+  try{
+    await f.write(workspace(f.clock),0);
+    await f.schedule();assert.ok(await f.rpc('APP_STORE','cadenceAlarm')>=f.clock);
+    await f.rpc('APP_STORE','runCadenceAlarm');assert.equal(await f.rpc('APP_STORE','cadenceAlarm'),null);assert.equal(f.requests.length,0);
+    const manual=await f.request('/v1/seo/app-store/search?term=notes&country=us&platform=ios&limit=20',{method:'POST',headers:{origin,'content-type':'application/json'},body:'{}'});
+    assert.equal(manual.status,200);const manualCapture=await manual.json();assert.deepEqual(f.requests,['notes']);
+    await f.write(workspace(f.clock,true),1);
+    await f.rpc('APP_STORE','runCadenceAlarm');assert.ok(await f.rpc('APP_STORE','cadenceAlarm')>=f.clock+1000);
+    const claimed=await f.read();assert.equal(claimed.revision,3);assert.equal(claimed.data.projects[0].lastRunAt,date(f.clock));
+    const job=(await f.rpc('APP_STORE','cadenceState')).job;
+    await f.rpc('APP_STORE','runCadenceStep');
+    const first=await f.read();assert.equal(first.data.attempts.length,1);assert.equal(first.data.attempts[0].cache,'hit');assert.equal(first.data.attempts[0].observationId,manualCapture.observation.id);assert.deepEqual(f.requests,['notes']);
+    // Simulate an interruption after the conditional R2 write, before checkpoint advance.
+    const checkpoint=await f.rpc('APP_STORE','cadenceState');checkpoint.job={...job,pending:{attempt:first.data.attempts[0],observation:first.data.observations[0]}};
+    await f.rpc('APP_STORE','restoreCadenceState',checkpoint);
+    await f.restart();await f.clockAt(f.clock+4000);
+    await f.rpc('APP_STORE','runCadenceStep');assert.equal((await f.read()).revision,first.revision);assert.deepEqual(f.requests,['notes']);
+    // Owner's unrelated edit during the provider request is preserved at publication.
+    const paused=f.pause(),processing=f.rpc('APP_STORE','runCadenceStep');await paused.waiting;
+    const edited=await f.read();edited.data.projects[1].name='Owner updated name';await f.write(edited.data,edited.revision);
+    paused.release();await processing;
+    const completed=await f.read();assert.deepEqual(f.requests,['notes','writing']);assert.equal(completed.data.attempts.length,2);assert.equal(completed.data.projects[1].name,'Owner updated name');assert.equal((await f.rpc('APP_STORE','cadenceState')).job,null);
+    assert.equal(await f.rpc('APP_STORE','runCadenceStep'),null);
+    assert.equal(f.requests.length,2);
+    // A due run is claimed, but an opt-out made by the owner stops the next fetch.
+    await f.clockAt(f.clock+86401000);await f.rpc('APP_STORE','runCadenceStep');
+    const current=await f.read();current.data.projects[0].autoRefresh=false;await f.write(current.data,current.revision);
+    await f.rpc('APP_STORE','runCadenceStep');assert.equal(f.requests.length,2);
+    assert.equal((await f.rpc('APP_STORE','cadenceState')).job,null);
+    const beforeStandby=await f.read();await f.restart('production-standby');assert.equal(await f.rpc('APP_STORE','scheduleAutomaticResearch'),false);assert.equal(await f.rpc('APP_STORE','runCadenceStep'),null);assert.deepEqual(await f.read(),beforeStandby);
+  }finally{await f.close();}
+});
+
+test('hosted App Store cadence retries bounded provider failures and waits after daily allowance exhaustion',async()=>{
+  const f=await harness();
+  try{
+    await f.write(workspace(f.clock,true),0);await f.rpc('APP_STORE','runCadenceStep');f.fail(true);
+    for(let index=0;index<3;index++){await f.rpc('APP_STORE','runCadenceStep');await f.clockAt(f.clock+6000);}
+    const failed=await f.read();assert.equal(f.requests.length,3);assert.equal(failed.data.attempts.length,1);assert.equal(failed.data.attempts[0].status,'failure');
+    const state=await f.rpc('APP_STORE','cadenceState');state.used=AUTOMATIC_CELL_LIMIT;await f.rpc('APP_STORE','restoreCadenceState',state);
+    assert.ok(await f.rpc('APP_STORE','runCadenceStep')>f.clock);assert.equal(f.requests.length,3);
+    f.fail(false);await f.clockAt(f.clock+86400000);await f.rpc('APP_STORE','runCadenceStep');
+    const final=await f.read();assert.equal(final.data.attempts.length,2);assert.equal(final.data.attempts.at(-1).status,'success');assert.equal((await f.rpc('APP_STORE','cadenceState')).job,null);
+  }finally{await f.close();}
+});
+
+
+test('a capture in flight cannot mutate a project which was disabled or deleted by the owner',async()=>{
+  const f=await harness();
+  try{
+    await f.write(workspace(f.clock,true),0);await f.rpc('APP_STORE','runCadenceStep');
+    const paused=f.pause(),processing=f.rpc('APP_STORE','runCadenceStep');
+    await paused.waiting;
+    const current=await f.read();current.data.projects=current.data.projects.filter(item=>item.id!=='enabled');await f.write(current.data,current.revision);
+    const expected=await f.read();paused.release();await processing;
+    assert.deepEqual(await f.read(),expected);assert.equal(f.requests.length,1);assert.equal((await f.rpc('APP_STORE','cadenceState')).job,null);
+  }finally{await f.close();}
+});

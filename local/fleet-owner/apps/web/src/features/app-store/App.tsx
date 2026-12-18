@@ -577,7 +577,7 @@ export default function ResearchApp() {
   const due=collectionDue(workspace,active);
   useEffect(() => {
     if (
-      ownerWorkspaceReadOnly() || !ready || saveRecovery!==null || cloudPending || invalidBrowser || extraRecovery!==null ||
+      ownerWorkspaceHosted() || !ready || saveRecovery!==null || cloudPending || invalidBrowser || extraRecovery!==null ||
       !active?.autoRefresh ||
       !active.cadenceHours ||
       !store.current ||
@@ -1095,12 +1095,12 @@ export default function ResearchApp() {
                           <Input
                             type="checkbox"
                             checked={active.autoRefresh}
-                            disabled={busy || !active.cadenceHours || !navigator.locks}
+                            disabled={busy || !active.cadenceHours || ownerWorkspaceReadOnly() || (!ownerWorkspaceHosted()&&!navigator.locks)}
                             onChange={(e) => updateProject({ autoRefresh: e.target.checked })}
                           />
-                          Automatically collect when due while this project is open
+                          {ownerWorkspaceHosted()?'Automatically collect when due in the private cloud':'Automatically collect when due while this project is open'}
                         </label>
-                        {!navigator.locks && (
+                        {!ownerWorkspaceHosted()&&!navigator.locks && (
                           <p className="caption">
                             Automatic collection needs browser Web Locks support. Manual collection
                             remains available.
@@ -1499,7 +1499,7 @@ export default function ResearchApp() {
                       original source time.
                     </p>
                     <p>
-                      Only public Apple captures enter the server cache. Competitor descriptions are omitted from local observation history; the selected app’s description remains available for listing drafts. {ownerWorkspaceHosted()?'Keywords and drafts sync to the private owner workspace.':'Keywords and drafts remain in local browser storage.'} They are sent to AI only when you request a proposal. Automatic collection runs in an open browser under the configured cadence.
+                      Only public Apple captures enter the server cache. Competitor descriptions are omitted from local observation history; the selected app’s description remains available for listing drafts. {ownerWorkspaceHosted()?'Keywords and drafts sync to the private owner workspace.':'Keywords and drafts remain in local browser storage.'} They are sent to AI only when you request a proposal. {ownerWorkspaceHosted()?'Automatic collection is checked hourly in the private cloud using your enabled cadence. Reload this workspace for newly saved captures.':'Automatic collection runs in an open browser under the configured cadence.'}
                     </p>
                     <a href="/api/dashboard/v1/seo/app-store/status" target="_blank" rel="noreferrer">
                       Service status JSON ↗

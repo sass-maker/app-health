@@ -38,7 +38,15 @@ export class DashboardState extends Dashboard {
   }
 }
 export class BrandState extends Brand {}
-export class AppStoreState extends AppStore {}
+export class AppStoreState extends AppStore {
+  cadenceNow(){return this.testCadenceClock??super.cadenceNow();}
+  setCadenceClock(value){this.testCadenceClock=value;this.store.now=()=>this.cadenceNow();return true;}
+  runCadenceStep(){return this.cadence.step();}
+  runCadenceAlarm(){return this.alarm();}
+  cadenceState(){return this.cadence.state();}
+  restoreCadenceState(value){this.cadence.save(value);return true;}
+  async cadenceAlarm(){const at=await this.ctx.storage.getAlarm();await this.ctx.storage.deleteAlarm();return at;}
+}
 export class JobState extends DurableObject {
   constructor(ctx,env) { super(ctx,env); this.database=durableSqlDatabase(ctx.storage); this.transaction=durableTransaction(ctx.storage); this.clock=0; this.jobs=new DurableJobs(this.database,this.transaction,{now:()=>this.clock,leaseMs:1000}); }
   test(action, args) { if (action==='clock') {this.clock=args;return true;} return this.jobs[action](...args); }
