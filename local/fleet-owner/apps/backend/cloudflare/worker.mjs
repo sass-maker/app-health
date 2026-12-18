@@ -1,7 +1,9 @@
 import { createAccessAuthorizer, hostedConfiguration, AccessKeysUnavailable } from '../lib/dashboard-backend/access-authorization.mjs';
 import { readEvidence } from './evidence.mjs';
 import { jsonResponse } from './http.mjs';
-import { seedStaging } from './staging-seed.mjs';
+import { seedStaging, seedProduction } from './staging-seed.mjs';
+import { activateProduction } from './production-activation.mjs';
+import { ownerEnvironment, productionSeedMatches } from '../lib/hosted-owner-identity.mjs';
 import { syncStagingCollectorFeed } from './staging-collector-feed.mjs';
 export { DashboardState, BrandState, AppStoreState } from './objects.mjs';
 
@@ -16,6 +18,8 @@ function authorizer(config) {
 export default {
   async scheduled(_event, env) {
     await seedStaging(env);
+    await seedProduction(env);
+    await activateProduction(env);
     await syncStagingCollectorFeed(env);
   },
   async fetch(request,env) {
@@ -31,6 +35,7 @@ export default {
         if(env.SITE_HEALTH_WRITER_ROLE!=='active')return jsonResponse(503,{error:'Staging and read-only writes are disabled'});
         if (request.headers.get('origin') !== config.origin || !['same-origin','same-site','none',null].includes(request.headers.get('sec-fetch-site'))) return jsonResponse(403,{error:'Unknown dashboard origin'});
         if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return jsonResponse(415,{error:'Browser mutations require application/json'});
+        if (!await env.DASHBOARD.getByName(env.OWNER_STORE_ID).writerAvailable()) return jsonResponse(503,{error:'Production writer is not activated'});
       }
       const mountedApi = url.pathname === '/api/dashboard' || url.pathname.startsWith('/api/dashboard/');
       if (mountedApi) {
@@ -41,7 +46,9 @@ export default {
       // attributed evidence manifest; paths never become arbitrary object keys.
       if (/^\/(?:r2|evidence|internal|migration)(?:\/|$)/.test(url.pathname)) return jsonResponse(404,{error:'route not found'});
       const stagingSeed = env.SITE_HEALTH_WRITER_ROLE === 'staging' && env.SITE_HEALTH_STAGING_SEED_DIGEST;
-      const stagedRuntime = stagingSeed ? await env.DASHBOARD.getByName(env.OWNER_STORE_ID).runtime() : null;
+      const production = ownerEnvironment(env.OWNER_STORE_ID) === 'production';
+      const stagedRuntime = stagingSeed || production ? await env.DASHBOARD.getByName(env.OWNER_STORE_ID).runtime() : null;
+      if (production && !productionSeedMatches(env, stagedRuntime)) return jsonResponse(503,{error:'Production import is pending'});
       if (stagingSeed && stagedRuntime?.stagingSeedDigest !== stagingSeed) return jsonResponse(503,{error:'Staging import is pending'});
       if (mountedApi || url.pathname === '/health' || url.pathname.startsWith('/v1/')) {
         if (url.pathname.startsWith('/v1/seo/app-store/')) return env.APP_STORE.getByName(env.OWNER_STORE_ID).route(request);

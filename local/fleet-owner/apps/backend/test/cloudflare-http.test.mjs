@@ -18,6 +18,9 @@ import { BrandEvidenceStore } from '../lib/brand-evidence/store.mjs';
 import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
 import { AppStoreStore } from '../lib/app-store/store.mjs';
 import { collectorFeedLimit, overlayStagingObservations, qualifiedCollectorFeed } from '../cloudflare/staging-collector-feed.mjs';
+import { prepareProductionSeed } from '../cloudflare/staging-seed.mjs';
+import { prepareProductionActivation } from '../cloudflare/production-activation.mjs';
+import { migrationBundle } from '../lib/store-snapshot.mjs';
 import { boundedStagingBatch } from '../../../scripts/run-staging-collector.mjs';
 const origin='https://dashboard.fixture.example',issuer='https://fixture.cloudflareaccess.com',owner='owner@fixture.example';
 const project={id:'fixture',name:'Fixture',lifecycle:{status:'active'},status:'active',audience:'internal',purposeCategories:['personal-use'],domains:[],family:'fixture'};
@@ -289,4 +292,94 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  } finally {
    await stage.dispose();
  }
+
+ // Production uses a fresh isolated seed and an explicitly digest-pinned activation.
+ const productionId='production-fixture';
+ const productionSeedPath=join(root,'production-seed.json'),policyPath=join(root,'activation-policy.json'),activationPath=join(root,'activation.json');
+ const finalWatermark='final-'+new Date(Date.now()-60_000).toISOString();
+ const productionSeed=prepareProductionSeed(productionId,migrationBundle(seed.migration.stores,
+   {sourceRevision:'2'.repeat(40),watermark:finalWatermark}),seed.evidence);
+ const activation=prepareProductionActivation({ownerStoreId:productionId,seedDigest:productionSeed.digest,
+   sourceRevision:'2'.repeat(40),watermark:finalWatermark,expectedRevision:1,
+   collectors:{clarity:{enabled:true,schedule:false}},externalCollectors:true});
+ await writeFile(productionSeedPath,JSON.stringify(productionSeed));
+ await writeFile(policyPath,JSON.stringify({collectors:activation.collectors,externalCollectors:true}));
+ const activationCommand=['scripts/prepare-production-activation.mjs','--seed',productionSeedPath,'--policy',policyPath,'--output',activationPath];
+ const preparedActivation=JSON.parse(execFileSync(process.execPath,activationCommand,{cwd:packageRoot,encoding:'utf8'}));
+ assert.equal(preparedActivation.digest,activation.digest);
+ assert.equal((await stat(activationPath)).mode & 0o777,0o600);
+ assert.throws(()=>execFileSync(process.execPath,activationCommand,{cwd:packageRoot,encoding:'utf8',stdio:'pipe'}),/EEXIST/);
+ assert.throws(()=>prepareProductionActivation({...activation,expectedRevision:2}),/Invalid production activation/);
+ assert.throws(()=>prepareProductionActivation({...activation,collectors:{clarity:{enabled:false,schedule:true}}}),/collector policy/);
+ const productionOptions={...options,bindings:{...options.bindings,SITE_HEALTH_WRITER_ROLE:'production-standby',
+   OWNER_STORE_ID:productionId,SITE_HEALTH_PRODUCTION_SEED_DIGEST:productionSeed.digest,
+   SITE_HEALTH_PRODUCTION_COLLECTIONS:'1',CLARITY_API_TOKEN_FIXTURE:'synthetic-clarity-token'},r2Buckets:['EVIDENCE','COLLECTOR_TARGETS','COLLECTOR_EXCHANGE'],
+   durableObjectsPersist:join(root,'production-objects'),r2Persist:join(root,'production-evidence')};
+ let production=new Miniflare(productionOptions);
+ const productionRequest=(path,init={})=>production.dispatchFetch(origin+path,{...init,
+   headers:{'cf-access-jwt-assertion':auth,...init.headers}});
+ const productionSchedule=()=>production.dispatchFetch('http://localhost/__test-scheduled');
+ const productionWrite=()=>productionRequest('/v1/readiness/fixture',{method:'PUT',headers:{origin,'content-type':'application/json'},
+   body:JSON.stringify({expectedRevision:0,idempotencyKey:'production-write',state:emptyReadinessState()})});
+ const prodSeedKey=`production-seeds/${productionSeed.digest}.json`;
+ const productionActivationKey=`production-activations/${activation.digest}.json`;
+ const restart=async bindings=>{await production.dispose();production=new Miniflare({...productionOptions,bindings:{...productionOptions.bindings,...bindings}});};
+ try {
+   assert.equal((await productionRequest('/')).status,503);
+   assert.equal((await productionSchedule()).status,503);
+   const bucket=await production.getR2Bucket('EVIDENCE');
+   await bucket.put(prodSeedKey,JSON.stringify(seed));
+   assert.equal((await productionSchedule()).status,503);
+   await bucket.put(prodSeedKey,JSON.stringify(productionSeed));
+   assert.equal((await productionSchedule()).status,204);
+   assert.equal((await productionRequest('/')).status,200);
+   assert.equal((await (await productionRequest('/v1/projects/fixture/brand-evidence')).json()).profile.brandName,'Staged name');
+   assert.equal((await productionWrite()).status,503);
+   await restart({SITE_HEALTH_WRITER_ROLE:'active'});
+   assert.equal((await productionWrite()).status,503);
+   assert.equal(await (await production.getR2Bucket('COLLECTOR_TARGETS')).head(`collectors/${productionId}/targets.json`),null);
+   const activeBindings={SITE_HEALTH_WRITER_ROLE:'active',SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:activation.digest};
+   await restart(activeBindings);
+   assert.equal((await productionSchedule()).status,503);
+   const activateBucket=await production.getR2Bucket('EVIDENCE');
+   await activateBucket.put(productionActivationKey,JSON.stringify({...activation,seedDigest:digest}));
+   assert.equal((await productionSchedule()).status,503);
+   assert.equal((await productionWrite()).status,503);
+   await activateBucket.put(productionActivationKey,JSON.stringify(activation));
+   assert.equal((await productionSchedule()).status,204);
+   assert.equal((await productionWrite()).status,200);
+   const refresh=family=>productionRequest('/v1/metric-runs',{method:'POST',headers:{origin,'content-type':'application/json'},
+     body:JSON.stringify({family,scope:'project',projectId:'fixture'})});
+   assert.equal((await refresh('usage')).status,503);
+   assert.equal((await refresh('clarity')).status,202);
+   const alarm=await production.dispatchFetch('http://localhost/__test',{method:'POST',
+     body:JSON.stringify({name:productionId,method:'runAlarm'})});
+   assert.equal(alarm.status,200);
+   assert.equal((await (await productionRequest('/v1/projects/fixture/clarity')).json()).snapshot.metrics.sessions,9);
+   assert.equal((await productionRequest('/v1/projects/fixture/brand-evidence/profile',{method:'PUT',
+     headers:{origin,'content-type':'application/json'},body:JSON.stringify({brandName:'Production name'})})).status,200);
+   const targets=await (await (await production.getR2Bucket('COLLECTOR_TARGETS')).get(`collectors/${productionId}/targets.json`)).json();
+   assert.equal(targets.format,'app-health.production-targets.v1');
+   assert.equal(targets.seedDigest,productionSeed.digest);
+   const exchange=await production.getR2Bucket('COLLECTOR_EXCHANGE');
+   const feedKey=`collectors/${productionId}/${productionSeed.digest}/domains.json`;
+   const observation={format:'app-health.production-observations.v1',stageId:productionId,seedDigest:productionSeed.digest,
+     family:'domains',finishedAt:new Date().toISOString(),rows:[{domain:'fixture.example',rating:0,observedAt:new Date(Date.now()-60_000).toISOString()}]};
+   const rating=async()=>(await (await productionRequest('/v1/outcomes/domains')).json()).rows[0].signal.value;
+   await exchange.put(feedKey,JSON.stringify({...observation,format:'app-health.staging-observations.v1'}));
+   assert.equal((await productionSchedule()).status,204);
+   assert.equal(await rating(),30);
+   await exchange.put(feedKey,JSON.stringify({...observation,stageId:'staging-fixture'}));
+   assert.equal((await productionSchedule()).status,204);
+   assert.equal(await rating(),30);
+   await exchange.put(feedKey,JSON.stringify(observation));
+   assert.equal((await productionSchedule()).status,204);
+   assert.equal(await rating(),0);
+   await restart(activeBindings);
+   assert.equal((await productionSchedule()).status,204);
+   assert.equal(await rating(),0);
+   assert.equal((await (await productionRequest('/v1/projects/fixture/brand-evidence')).json()).profile.brandName,'Production name');
+   await restart({...activeBindings,SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:'0'.repeat(64)});
+   assert.equal((await productionWrite()).status,503);
+ } finally {await production.dispose();}
 });

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ownerEnvironment } from './hosted-owner-identity.mjs';
 
 export const STORE_TABLES = Object.freeze({
   dashboard: ['schema_migrations', 'events', 'idempotency_keys', 'projection_checkpoints', 'local_metadata'],
@@ -130,8 +131,13 @@ export function verifyMigrationBundle(bundle) {
   return { digest, sourceRevision: bundle.sourceRevision, watermark: bundle.watermark };
 }
 export async function stageMigrationBundle(bundle, namespaces, { stageId } = {}) {
+  if (ownerEnvironment(stageId) !== 'staging') throw new Error('An isolated staging identity is required');
+  return importHostedMigrationBundle(bundle, namespaces, stageId);
+}
+
+export async function importHostedMigrationBundle(bundle, namespaces, stageId) {
   const verified = verifyMigrationBundle(bundle);
-  if (!/^staging-[a-z0-9-]{1,100}$/.test(stageId ?? '')) throw new Error('An isolated staging identity is required');
+  if (!ownerEnvironment(stageId)) throw new Error('An isolated hosted identity is required');
   if (canonicalJson(Object.keys(namespaces).sort()) !== canonicalJson(Object.keys(STORE_TABLES).sort())) throw new Error('All three staging targets are required');
   const targets = Object.fromEntries(Object.entries(namespaces).map(([kind, namespace]) => [kind, namespace.getByName(stageId)]));
   const stores = {};

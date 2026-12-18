@@ -16,6 +16,8 @@ import { DurableJobs } from './jobs.mjs';
 import { HTTP_FAMILIES,clarityRegistry,collectHttpBatch,currentCollectorProjects,prepareBatchPublication,commitBatchPublication,httpReadinessObservations,liveClarityProjection,httpClarityProjections } from './http-collectors.mjs';
 import { readEvidence } from './evidence.mjs';
 import { jsonResponse, readJson, routeResponse } from './http.mjs';
+import { hostedCollectorSeed, ownerEnvironment, productionSeedMatches, productionWriterActive } from '../lib/hosted-owner-identity.mjs';
+import { verifyProductionActivation } from './production-activation.mjs';
 import { collectorFamilies, newerCollectorRecords, overlayStagingObservations } from './staging-collector-feed.mjs';
 const unavailable = message => { throw Object.assign(new Error(message), { statusCode: 503 }); };
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
@@ -24,9 +26,13 @@ class StoreState extends DurableObject {
     super(ctx, env); this.database = durableSqlDatabase(ctx.storage); this.transaction = durableTransaction(ctx.storage);
     this.database.exec('PRAGMA foreign_keys=ON');
   }
+  async writerAvailable() {
+    return this.env.SITE_HEALTH_WRITER_ROLE === 'active'
+      && await this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID).writerAvailable();
+  }
   async route(request, ...args) {
     try {
-      if(!['GET','HEAD'].includes(request.method)&&this.env.SITE_HEALTH_WRITER_ROLE!=='active')unavailable('Staging and read-only writes are disabled');
+      if(!['GET','HEAD'].includes(request.method)&&!await this.writerAvailable())unavailable('Staging and read-only writes are disabled');
       return await this.handleRoute(request, ...args);
     }
     catch (error) { return jsonResponse(error.statusCode ?? (error.code ? 422 : 503), { error: error.statusCode && error.statusCode < 500 ? error.message : 'Site Health cloud operation unavailable', ...(error.code ? {code:error.code} : {}) }); }
@@ -44,11 +50,11 @@ export class DashboardState extends StoreState {
     ctx.blockConcurrencyWhile(() => this.scheduleJobs());
   }
   now() { return new Date().toISOString(); }
-  activeWriter() { return this.env.SITE_HEALTH_WRITER_ROLE==='active'; }
+  activeWriter() { return productionWriterActive(this.env, this.runtime()); }
+  writerAvailable() { return this.activeWriter(); }
   runtime() { return this.store.getMetadata('cloud:runtime')?.value ?? null; }
   stagingCollectorsEnabled(runtime) {
-    return this.env.SITE_HEALTH_WRITER_ROLE === 'staging' && this.env.SITE_HEALTH_STAGING_COLLECTIONS === '1'
-      && !!runtime?.stagingSeedDigest && runtime.stagingSeedDigest === this.env.SITE_HEALTH_STAGING_SEED_DIGEST;
+    return this.env.SITE_HEALTH_WRITER_ROLE === 'staging' && !!hostedCollectorSeed(this.env, runtime);
   }
   collectorPolicy(family, runtime) {
     if (this.activeWriter()) return runtime?.collectors?.[family];
@@ -60,7 +66,8 @@ export class DashboardState extends StoreState {
   applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt }) {
     return this.transaction(() => {
       const runtime = this.runtime();
-      if (!this.stagingCollectorsEnabled(runtime) || runtime.stagingSeedDigest !== seedDigest
+      const expectedSeed = hostedCollectorSeed(this.env, runtime);
+      if (!expectedSeed || expectedSeed !== seedDigest
         || !collectorFamilies.includes(family)) fail('Staging collection is unavailable', 403);
       const key = `cloud:staging-observations:${family}`;
       const attempt = `cloud:staging-attempt:${family}`;
@@ -94,6 +101,33 @@ export class DashboardState extends StoreState {
       return 1;
     });
   }
+  publishProductionRuntime(manifest) {
+    if (this.env.SITE_HEALTH_WRITER_ROLE !== 'production-standby' || !productionSeedMatches(this.env, manifest)) {
+      fail('Production seed publication is unavailable', 403);
+    }
+    return this.transaction(() => {
+      const current = this.runtime();
+      if (current?.ownerStoreId === manifest.ownerStoreId && current.productionSeedDigest === manifest.productionSeedDigest) return current.revision;
+      if (current) fail('Runtime revision conflict', 409);
+      this.store.setMetadata('cloud:runtime', { ...manifest, revision: 1 });
+      return 1;
+    });
+  }
+  async publishProductionActivation(document) {
+    const active = this.transaction(() => {
+      const runtime = this.runtime();
+      const activation = verifyProductionActivation(document, this.env, runtime);
+      if (productionWriterActive(this.env, runtime)) return runtime.revision;
+      if (runtime.revision !== activation.expectedRevision || runtime.productionActivationDigest) fail('Production runtime revision conflict', 409);
+      const revision = runtime.revision + 1;
+      this.store.setMetadata('cloud:runtime', { ...runtime, revision,
+        productionActivationRevision: revision, productionActivationDigest: activation.digest,
+        collectors: activation.collectors, externalCollectors: activation.externalCollectors });
+      return revision;
+    });
+    await this.scheduleJobs();
+    return active;
+  }
   recordJobReceipts(run) {
     const current=readRefreshReceipt(this.store,run.family,run);
     if(!current||(current.runId===run.runId&&current.state==='running'))recordRefreshReceipt(this.store,run);
@@ -108,6 +142,7 @@ export class DashboardState extends StoreState {
   async configureRuntime(manifest, expectedRevision = 0) {
     // Internal RPC only. Publication needs explicit operator preparation; this
     // method never reads arbitrary R2 keys or native filesystem paths.
+    if (ownerEnvironment(this.env.OWNER_STORE_ID) === 'production') fail('Production runtime needs verified activation', 403);
     const configured=this.transaction(() => {
       const previous = this.runtime();
       if ((previous?.revision ?? 0) !== expectedRevision) fail('Runtime revision conflict', 409);
@@ -177,7 +212,7 @@ export class DashboardState extends StoreState {
     if (url.pathname === '/v1/capabilities') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.capabilities, 'capabilities')).payload);
     if (url.pathname === '/v1/spend') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.spend, 'spend')).payload);
     const baseline = (await readEvidence(this.env.EVIDENCE, runtime?.dashboard, 'dashboard')).payload;
-    const payload = runtime.stagingSeedDigest ? overlayStagingObservations(this.store, baseline, this.now()) : baseline;
+    const payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.store, baseline, this.now()) : baseline;
     let clarityByProject=payload.clarityByProject??{};
     if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.store,this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}
     const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.store,this.env.EVIDENCE,projections.projects):{observations:[],authoritativeSources:[]};
@@ -187,11 +222,11 @@ export class DashboardState extends StoreState {
     const outcome = url.pathname.match(/^\/v1\/outcomes\/(domains|search|seo-audit|geo-awareness|ai-awareness|performance)$/);
     if (outcome) return jsonResponse(200, outcomeProjection(payload, outcome[1], {
       receipt: readRefreshReceipt(this.store, OUTCOME_SOURCES[outcome[1]]), now: this.now(),
-      latestPeriod: !!runtime.stagingSeedDigest && outcome[1] === 'search',
+      latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && outcome[1] === 'search',
     }));
     if (url.pathname === '/v1/evidence-status') return jsonResponse(200, { schemaVersion: 'site-health.evidence-status.v1', generatedAt: this.now(),
       sources: Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source]) => [source, outcomeProjection(payload, family, {
-        receipt: readRefreshReceipt(this.store,source), now: this.now(), latestPeriod: !!runtime.stagingSeedDigest && family === 'search',
+        receipt: readRefreshReceipt(this.store,source), now: this.now(), latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && family === 'search',
       }).source])),
       campaigns: payload.campaigns ?? null, capabilities: runtime.collectors ?? {} });
     return jsonResponse(404, { error: 'route not found' });

@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import {
-  collectorFamilies, collectorFeedLimit, qualifiedCollectorFeed, validateCollectorManifest,
+  collectorFamilies, collectorFeedLimit, collectorObservationFormat, qualifiedCollectorFeed, validateCollectorManifest,
 } from '../apps/backend/cloudflare/staging-collector-feed.mjs';
 import { collectDomainRatings, readDomainRatingHistory } from '../apps/backend/lib/domain-rating-collector.mjs';
 import { collectSearchConsoleOutcomes } from '../apps/backend/lib/search-console.mjs';
@@ -138,7 +138,7 @@ async function main([family, input, output], env) {
   const manifest = validateCollectorManifest(JSON.parse(await readFile(input, 'utf8')));
   if (manifest.stageId !== env.FLEET_STAGE_ID) throw new Error('Staging identity mismatch');
   const targets = manifest.targets[family];
-  const feed = { format: 'app-health.staging-observations.v1', stageId: manifest.stageId, seedDigest: manifest.seedDigest, family };
+  const feed = { format: collectorObservationFormat(manifest.stageId), stageId: manifest.stageId, seedDigest: manifest.seedDigest, family };
   let qualified;
   try {
     const rows = targets.length ? await { domains, search, performance: measurePerformance }[family](targets, env) : [];

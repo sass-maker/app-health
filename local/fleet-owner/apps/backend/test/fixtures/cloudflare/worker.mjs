@@ -4,6 +4,7 @@ import { DurableJobs } from '../../../cloudflare/jobs.mjs';
 import { emptyReadinessState } from '../../../lib/dashboard-backend/readiness-model.mjs';
 import { DurableObject } from 'cloudflare:workers';
 export class DashboardState extends Dashboard {
+  activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
   now(){return this.store?.getMetadata('test:clock')?.value??super.now();}
   async scheduleJobs(){if(this.store?.getMetadata('test:pause')?.value){await this.ctx.storage.deleteAlarm();return;}return super.scheduleJobs();}
   async alarm(){this.lastAlarm=super.alarm();return this.lastAlarm;}

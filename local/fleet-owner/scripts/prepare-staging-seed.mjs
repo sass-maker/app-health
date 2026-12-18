@@ -4,13 +4,13 @@ import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 
-import { prepareStagingSeed, STAGING_SEED_MAX_BYTES } from '../apps/backend/cloudflare/staging-seed.mjs';
+import { prepareStagingSeed, prepareProductionSeed, STAGING_SEED_MAX_BYTES } from '../apps/backend/cloudflare/staging-seed.mjs';
 import { exportNativeDashboardSnapshot, exportStoreSnapshot, migrationBundle } from '../apps/backend/lib/store-snapshot.mjs';
 
-const names = ['stage', 'dashboard', 'brand', 'app-store', 'evidence', 'revision', 'watermark', 'output'];
-const { values } = parseArgs({ options: Object.fromEntries(names.map(name => [name, { type: 'string' }])) });
-if (names.some(name => !values[name])) {
-  throw new Error('Required options: ' + names.map(name => '--' + name + ' <value>').join(' '));
+const names = ['dashboard', 'brand', 'app-store', 'evidence', 'revision', 'watermark', 'output'];
+const { values } = parseArgs({ options: Object.fromEntries([...names, 'stage', 'production'].map(name => [name, { type: 'string' }])) });
+if (Boolean(values.stage) === Boolean(values.production) || names.some(name => !values[name])) {
+  throw new Error('Required options: --stage or --production <identity> and ' + names.map(name => '--' + name + ' <value>').join(' '));
 }
 
 const output = resolve(values.output);
@@ -36,7 +36,7 @@ for (const name of ['dashboard', 'brand', 'app-store']) {
   }
 }
 const migration = migrationBundle(stores, { sourceRevision: values.revision, watermark: values.watermark, now });
-const seed = prepareStagingSeed(values.stage, migration, JSON.parse(readFileSync(values.evidence, 'utf8')));
+const seed = (values.production ? prepareProductionSeed : prepareStagingSeed)(values.production ?? values.stage, migration, JSON.parse(readFileSync(values.evidence, 'utf8')));
 const document = JSON.stringify(seed);
 if (Buffer.byteLength(document) > STAGING_SEED_MAX_BYTES) throw new Error('Staging seed exceeds the import bound');
 const temporary = mkdtempSync(join(realpathSync(dirname(output)), '.staging-seed-'));

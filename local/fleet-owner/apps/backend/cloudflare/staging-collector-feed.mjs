@@ -1,4 +1,5 @@
 import { readEvidence } from './evidence.mjs';
+import { hostedCollectorSeed, ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
 import { EVIDENCE_POLICIES } from '../lib/dashboard-backend/evidence-freshness.mjs';
 import { canonicalTimestamp, observationFreshness } from '../lib/dashboard-backend/measurement-contract.mjs';
 import { PERFORMANCE_TARGET } from '../lib/dashboard-backend/performance-policy.mjs';
@@ -7,7 +8,6 @@ import { searchConsoleProviderUrl, selectSearchConsoleProperty } from '../lib/se
 export const collectorFamilies = ['domains', 'search', 'performance'];
 export const collectorFeedLimit = 512 * 1024;
 export const collectorManifestLimit = 256 * 1024;
-const stagePattern = /^staging-[a-z0-9-]{1,100}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const numeric = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const readingTime = value => Date.parse(canonicalTimestamp(value) ?? '');
@@ -93,8 +93,13 @@ function searchDetails(record, period) {
   return { dailySeries: daily, searchTerms: terms, indexInspection, searchTermSample, previousPeriod };
 }
 
+export const collectorObservationFormat = identity => `app-health.${ownerEnvironment(identity)}-observations.v1`;
+
 export function buildCollectorManifest(stageId, runtime, projection) {
-  const manifest = { format: 'app-health.staging-targets.v1', stageId, seedDigest: runtime.stagingSeedDigest };
+  const environment = ownerEnvironment(stageId);
+  if (!environment) throw new Error('Invalid collector identity');
+  const manifest = { format: `app-health.${environment}-targets.v1`, stageId,
+    seedDigest: environment === 'staging' ? runtime.stagingSeedDigest : runtime.productionSeedDigest };
   const outcomes = projection.outcomes ?? {};
   manifest.targets = {
     domains: (outcomes.domains ?? []).filter(row => validHost(row.domain)).map(row => ({ domain: row.domain })),
@@ -109,7 +114,8 @@ export function buildCollectorManifest(stageId, runtime, projection) {
 }
 
 export function validateCollectorManifest(manifest) {
-  if (manifest?.format !== 'app-health.staging-targets.v1' || !stagePattern.test(manifest.stageId ?? '')
+  const environment = ownerEnvironment(manifest?.stageId);
+  if (!environment || manifest?.format !== `app-health.${environment}-targets.v1`
     || !digestPattern.test(manifest.seedDigest ?? '')) throw new Error('Invalid staging collector manifest');
   for (const family of collectorFamilies) {
     const rows = manifest.targets?.[family];
@@ -128,7 +134,7 @@ export function validateCollectorManifest(manifest) {
 
 export function qualifiedCollectorFeed(feed, manifest, now) {
   const finishedAt = canonicalTimestamp(feed?.finishedAt);
-  if (feed?.format !== 'app-health.staging-observations.v1' || feed.stageId !== manifest.stageId
+  if (!ownerEnvironment(manifest?.stageId) || feed?.format !== collectorObservationFormat(manifest.stageId) || feed.stageId !== manifest.stageId
     || feed.seedDigest !== manifest.seedDigest || !collectorFamilies.includes(feed.family)
     || !Array.isArray(feed.rows) || feed.rows.length > 100 || !finishedAt
     || readingTime(finishedAt) > Date.parse(now) + 5 * 60_000) throw new Error('Invalid staging collector feed');
@@ -269,21 +275,23 @@ export function overlayStagingObservations(store, payload, now) {
 }
 
 export async function syncStagingCollectorFeed(env) {
-  if (env.SITE_HEALTH_WRITER_ROLE !== 'staging' || env.SITE_HEALTH_STAGING_COLLECTIONS !== '1') return;
   const stageId = env.OWNER_STORE_ID;
-  if (!stagePattern.test(stageId ?? '')) throw new Error('Invalid stage identity');
+  if (env.SITE_HEALTH_WRITER_ROLE === 'staging' && env.SITE_HEALTH_STAGING_COLLECTIONS === '1') {
+    if (ownerEnvironment(stageId) !== 'staging') throw new Error('Invalid stage identity');
+  } else if (env.SITE_HEALTH_WRITER_ROLE !== 'active' || ownerEnvironment(stageId) !== 'production') return;
   const dashboard = env.DASHBOARD.getByName(stageId);
   const runtime = await dashboard.runtime();
-  if (!runtime?.stagingSeedDigest || runtime.stagingSeedDigest !== env.SITE_HEALTH_STAGING_SEED_DIGEST) return;
+  const seedDigest = hostedCollectorSeed(env, runtime);
+  if (!seedDigest) return;
   await dashboard.scheduleJobs();
   if (!env.COLLECTOR_TARGETS || !env.COLLECTOR_EXCHANGE) throw new Error('Staging collector buckets unavailable');
   const projection = (await readEvidence(env.EVIDENCE, runtime.dashboard, 'dashboard')).payload;
   const manifest = buildCollectorManifest(stageId, runtime, projection);
-  const prefix = `collectors/${stageId}/${runtime.stagingSeedDigest}`;
+  const prefix = `collectors/${stageId}/${seedDigest}`;
   const exchange = env.COLLECTOR_EXCHANGE;
   const manifestKey = `collectors/${stageId}/targets.json`;
-  if ((await env.COLLECTOR_TARGETS.head(manifestKey))?.customMetadata?.seed !== runtime.stagingSeedDigest) {
-    await env.COLLECTOR_TARGETS.put(manifestKey, JSON.stringify(manifest), { customMetadata: { seed: runtime.stagingSeedDigest } });
+  if ((await env.COLLECTOR_TARGETS.head(manifestKey))?.customMetadata?.seed !== seedDigest) {
+    await env.COLLECTOR_TARGETS.put(manifestKey, JSON.stringify(manifest), { customMetadata: { seed: seedDigest } });
   }
   for (const family of collectorFamilies) {
     const object = await exchange.get(`${prefix}/${family}.json`);
@@ -293,7 +301,7 @@ export async function syncStagingCollectorFeed(env) {
       const document = await object.json();
       if (document.family !== family) throw new Error('Observation family mismatch');
       const feed = qualifiedCollectorFeed(document, manifest, new Date().toISOString());
-      await dashboard.applyStagingCollectorFeed(runtime.stagingSeedDigest, feed);
+      await dashboard.applyStagingCollectorFeed(seedDigest, feed);
     } catch {
       console.warn(`Staging collector feed rejected for ${family}`);
     }

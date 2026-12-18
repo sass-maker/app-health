@@ -64,8 +64,8 @@ The runtime manifest enables individual HTTP families through `collectors` entri
 (`enabled`, optional `schedule: true`). Credential binding names are
 `APP_HEALTH_READ_TOKEN` and `CLARITY_API_TOKEN_<NORMALIZED_PROJECT_ID>`; no secret is
 stored in catalog/evidence/job payloads. `SITE_HEALTH_WRITER_ROLE` defaults to
-staging: mutations and alarms are disabled unless explicitly set to `active`.
-Activation and complete cloud recovery remain separate migration gates.
+staging. Production owner mutations and scheduled HTTP collection require the
+verified production seed and activation described below.
 
 Internally queued jobs retain the existing public `running` state so the unchanged
 clients poll and reconnect to the same run. Headerless starts coalesce active
@@ -170,6 +170,37 @@ the runner image and Chrome and Lighthouse versions alongside the measurements.
 The pull request canary uses the loopback fixture and requires neither owner
 data nor cloud credentials. The stage retains its last accepted readings when
 collection or publication fails.
+
+## Production seed and activation
+
+Use a fresh `production-…` owner-store identity, private hostname, Access audience,
+DO namespaces and private buckets for production. Freeze native writers and take
+fresh snapshots and evidence at the final watermark; use
+`prepare-staging-seed.mjs --production <identity>` with the same other inputs as
+above and `--watermark final-<ISO timestamp>`. Upload the private result to
+`production-seeds/<digest>.json`. Configure `OWNER_STORE_ID`,
+`SITE_HEALTH_PRODUCTION_SEED_DIGEST`, and `SITE_HEALTH_WRITER_ROLE=production-standby`.
+The scheduled handler verifies the seed and publishes runtime revision 1. Verify
+owner reads and rejected mutations against the standby deployment.
+
+Prepare a reviewed private policy JSON with `collectors` entries for `clarity`,
+`usage`, and `provider-revenue` as applicable (each requires explicit boolean
+`enabled` and `schedule` values), and a boolean `externalCollectors`. Omitted
+families remain disabled. Use
+`node scripts/prepare-production-activation.mjs --seed <file> --policy <file> --output <file>`.
+Upload the private result to `production-activations/<digest>.json`. Set
+`SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST` and `SITE_HEALTH_WRITER_ROLE=active`,
+then run the scheduled handler. A matching activation verifies the seed,
+identity, source revision, final watermark and runtime revision before permitting
+owner mutations or the explicit HTTP collector policy. An absent, mismatched or
+unverified activation keeps mutations and scheduled collectors disabled.
+
+For external collectors, configure `SITE_HEALTH_PRODUCTION_COLLECTIONS=1` as well
+as `externalCollectors: true` in the activation policy. Production manifests
+and observations use distinct production formats, seed digest and identity.
+Use separate private targets and exchange buckets. The production importer
+rejects staging feeds. The existing GitHub staging workflow still targets staging;
+production acquisition workflows and live provider qualification are separate work.
 
 ## Cutover and recovery sequence
 
