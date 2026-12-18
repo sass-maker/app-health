@@ -1,6 +1,7 @@
 import worker, { DashboardState as Dashboard, BrandState as Brand, AppStoreState as AppStore } from '../../../cloudflare/worker.mjs';
 import { durableSqlDatabase, durableTransaction } from '../../../cloudflare/sql-adapter.mjs';
 import { DurableJobs } from '../../../cloudflare/jobs.mjs';
+import { exportStoreSnapshot } from '../../../lib/store-snapshot.mjs';
 import { emptyReadinessState } from '../../../lib/dashboard-backend/readiness-model.mjs';
 import { commitOwnerWorkspaceRecord } from '../../../cloudflare/owner-workspaces.mjs';
 import { DurableObject } from 'cloudflare:workers';
@@ -8,7 +9,7 @@ export { FleetOwnerMcp } from '../../../cloudflare/worker.mjs';
 export class DashboardState extends Dashboard {
   activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
   now(){return this.readOnlyDashboardStore()?.getMetadata('test:clock')?.value??super.now();}
-  async scheduleJobs(){if(this.store?.getMetadata('test:fail-schedule')?.value){this.store.setMetadata('test:fail-schedule',false);throw new Error('Synthetic scheduling failure');}if(this.store?.getMetadata('test:pause')?.value){await this.ctx.storage.deleteAlarm();return;}return super.scheduleJobs();}
+  async scheduleJobs(){this.scheduleCalls=(this.scheduleCalls??0)+1;if(this.env.TEST_PARK_BACKGROUND_ALARMS==='1')throw new Error('Unexpected scheduler initialization during named MCP read');if(this.store?.getMetadata('test:fail-schedule')?.value){this.store.setMetadata('test:fail-schedule',false);throw new Error('Synthetic scheduling failure');}if(this.store?.getMetadata('test:pause')?.value){await this.ctx.storage.deleteAlarm();return;}return super.scheduleJobs();}
   async alarm(){if(this.env.TEST_PARK_BACKGROUND_ALARMS==='1')return;this.lastAlarm=super.alarm();return this.lastAlarm;}
   runAlarm(){return this.alarm();}
   idle(){return this.lastAlarm??Promise.resolve();}
@@ -21,8 +22,8 @@ export class DashboardState extends Dashboard {
     try{this.runtime();return false;}catch(error){return error.message==="Synthetic schema failure";}finally{this.database.exec=exec;}
   }
   async recoverDashboardInitialization(){await this.route(new Request("https://fixture.example/v1/projects"),null,[]);return this.jobs.nextAlarm()===null&&this.database.prepare("SELECT name FROM sqlite_schema WHERE name='_cloud_schedules'").get()?.name==="_cloud_schedules";}
-  insertMcpProbeSchedule(){this.database.prepare("INSERT OR REPLACE INTO _cloud_schedules VALUES(?,?,?)").run("clarity",123456,86400000);return true;}
-  mcpReadOnlyState(){const names=this.database.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row=>row.name);return this.ctx.storage.getAlarm().then(alarm=>({names,alarm,schedules:names.includes('_cloud_schedules')?this.database.prepare('SELECT * FROM _cloud_schedules ORDER BY family').all():[]}));}
+  mcpReadOnlyTables(){return durableTransaction(this.ctx.storage)(()=>exportStoreSnapshot(this.database,'dashboard')).tables;}
+  mcpReadOnlyState(){const names=this.database.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row=>row.name);return this.ctx.storage.getAlarm().then(alarm=>({names,alarm,scheduleCalls:this.scheduleCalls??0,schedules:names.includes('_cloud_schedules')?this.database.prepare('SELECT * FROM _cloud_schedules ORDER BY family').all():[]}));}
   control(){return {publications:this.database.prepare('SELECT * FROM _cloud_publications ORDER BY job_id,batch_id').all(),schedules:this.database.prepare('SELECT * FROM _cloud_schedules ORDER BY family').all(),metadata:this.store.listMetadata()};}
 
   async interleavedCatalog(firstHasProject) {

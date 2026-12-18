@@ -550,7 +550,6 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await productionWrite()).status,200);
    const dashboardReadiness=await (await productionRequest('/v1/readiness')).text();
    assert.match(dashboardReadiness,/synthetic-private-note-marker/);assert.match(dashboardReadiness,/synthetic-private-evidence-marker/);
-   const snapshotTables=async()=>{const response=await production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({name:productionId,method:'exportSnapshot'})});assert.equal(response.status,200);return (await response.json()).result.tables;};
 
    // Actual named Worker RPC binding: independent Auth0 owner identity plus
    // canonical production runtime. Public fetch must never expose the route.
@@ -561,22 +560,21 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await productionRequest('/api/dashboard/v1/fleet-owner/mcp',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(toolList)})).status,404);
    assert.equal((await namedMcp(toolList,auth)).status,401);
    assert.equal((await namedMcp(toolList,originalBearer,mcpAudience+'?different=1')).status,404);
-   const beforeMcp=await snapshotTables();
-   // Restart active runtime and insert a stale schedule via test-only raw SQL.
-   // A named read must neither initialize schema nor reconcile schedules/alarms.
+   // Separate key-service fixture restarts from the deterministic cold-read
+   // probe. The probe rejects any scheduler initialization directly and
+   // snapshots persisted state without invoking ordinary dashboard getters.
    assert.equal(await dashboardState('parkMcpProbeAlarm'),null);
-   // Independent scheduler delivery is parked only for this cold-read probe.
-   // Any scheduler initialization caused by an MCP method still executes.
+   // Independent background alarms are parked only for the named MCP probe.
    const mcpProbeBindings={...activeBindings,TEST_PARK_BACKGROUND_ALARMS:'1'};
    await restart(mcpProbeBindings);
-   await dashboardState('insertMcpProbeSchedule');
-   const coldActiveBefore=await dashboardState('mcpReadOnlyState');
-   assert.equal(coldActiveBefore.schedules[0].next_due,123456);
    auth0Unavailable=true;assert.equal((await namedMcp(toolList)).status,503);auth0Unavailable='network';assert.equal((await namedMcp(toolList)).status,503);auth0Unavailable=false;
    auth0MalformedKey=true;assert.equal((await namedMcp(toolList)).status,503);auth0MalformedKey=false;
    const wrongSigningKey=await generateKeyPair('RS256');
    auth0SecondKey={...await exportJWK(wrongSigningKey.publicKey),kid:'rotation-fixture',alg:'RS256'};
    await restart(mcpProbeBindings);
+   const coldActiveBefore=await dashboardState('mcpReadOnlyState');
+   assert.equal(coldActiveBefore.scheduleCalls,0);
+   const beforeMcp=await dashboardState('mcpReadOnlyTables');
    assert.equal((await namedMcp(toolList,await auth0Token({},keys.privateKey,null))).status,401);
    assert.equal((await namedMcp(toolList,await auth0Token({},wrongSigningKey.privateKey))).status,401);
    assert.equal((await namedMcp(toolList,await auth0Token({},keys.privateKey,'unknown-fixture-key'))).status,401);
@@ -616,7 +614,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    for(const response of mcpResponses){assert.ok(!response.includes('synthetic-private-note-marker'));assert.ok(!response.includes('synthetic-private-evidence-marker'));}
    assert.deepEqual({appleCalls,aiCalls,clarityCalls},providerBefore);
    assert.deepEqual(await dashboardState('mcpReadOnlyState'),coldActiveBefore);
-   assert.deepEqual(await snapshotTables(),beforeMcp);
+   assert.deepEqual(await dashboardState('mcpReadOnlyTables'),beforeMcp);
    await restart(activeBindings);
 
    const workspacePath=kind=>`/api/dashboard/v1/owner-workspaces/${kind}`;
