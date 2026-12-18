@@ -24,7 +24,7 @@ export const EVIDENCE_POLICIES = Object.freeze({
   psi: { maximumAgeMs: 7 * DAY_MS, cadence: 'weekly', provenance: 'provider' },
   usage: { maximumAgeMs: DAY_MS, cadence: 'daily', provenance: 'provider' },
   search: { maximumAgeMs: DAY_MS, cadence: 'daily', provenance: 'provider' },
-  indexing:{maximumAgeMs:7*DAY_MS,cadence:'weekly',provenance:'public-probe'},
+  'sitemap-inventory':{maximumAgeMs:7*DAY_MS,cadence:'weekly',provenance:'public-probe'},
   // seo-audit and geo-observatory both probe public surfaces on a weekly cadence rather than
   // reading a provider API, so their provenance is the probe, not a vendor of record.
   seo: { maximumAgeMs: 7 * DAY_MS, cadence: 'weekly', provenance: 'public-probe' },

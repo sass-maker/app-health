@@ -3,6 +3,7 @@ import { createClarityRegistry } from '../lib/dashboard-backend/clarity-core.mjs
 import { readinessObservations } from '../lib/dashboard-backend/readiness.mjs';
 import { outcomeProjection, OUTCOME_SOURCES } from '../lib/dashboard-backend/outcome-projection.mjs';
 import { buildCollectorManifest, overlayStagingObservations } from './staging-collector-feed.mjs';
+import { validateSeedInventorySummaries } from './sitemap-inventory.mjs';
 import { evidenceReference, writeEvidence } from './evidence.mjs';
 import { ownerEnvironment, validDigest } from '../lib/hosted-owner-identity.mjs';
 import { canonicalJson, snapshotDigest, importHostedMigrationBundle, verifyMigrationBundle } from '../lib/store-snapshot.mjs';
@@ -78,6 +79,7 @@ function prepareHostedSeed(stageId, migration, evidence) {
     ||!object(clarity)||!Array.isArray(clarity.journeys?.projects))throw new Error('Invalid hosted runtime evidence payload');
   qualifiedSeededReadiness(dashboard.readinessObservations===undefined?[]:dashboard.readinessObservations,{strict:true});
   createClarityRegistry(clarity.registry,clarity.capabilities,new Map(clarity.journeys.projects.map(row=>[row.id,row])));
+  validateSeedInventorySummaries(catalog,dashboard);
   const preview=overlayStagingObservations({getMetadata:()=>null},dashboard,dashboard.generatedAt);
   readinessObservations(catalog.projects,preview,preview.clarityByProject??{});
   for(const family of Object.keys(OUTCOME_SOURCES))outcomeProjection(preview,family,{now:dashboard.generatedAt});

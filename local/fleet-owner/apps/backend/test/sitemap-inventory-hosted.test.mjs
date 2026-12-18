@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync,writeFileSync,existsSync,unlinkSync,rmdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { collectInventoryTarget } from '../../../scripts/run-sitemap-inventory.mjs';
-import { reserveInventory,completeInventory,pinInventory,acceptInventory,inventoryPruneCandidates,finishInventoryPrune } from '../cloudflare/inventory-registry.mjs';
+import { reserveInventory,completeInventory,pinInventory,acceptInventory,inventoryPruneCandidates,beginInventoryPrune,finishInventoryPrune } from '../cloudflare/inventory-registry.mjs';
 import { validateInventoryArtifact,inventoryArtifactDigest } from '../cloudflare/sitemap-inventory.mjs';
+import { parseSitemapXml } from '../lib/sitemap-xml.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 
 const target={projectId:'fixture',surfaceUrl:'https://fixture.example/docs/'};
@@ -28,22 +34,49 @@ test('hosted sitemap collection preserves the exact public path scope and refuse
   assert.equal(await collectInventoryTarget(target,{fetchImpl,now:timestamp}),null);
 });
 
-test('artifact capacity is bounded before R2 writes and retirement preserves current and previous sets',()=>{
+test('artifact capacity retains both accepted generations and a pending lease; abandoned reservations can retire',()=>{
   const values=new Map();
   const store={getMetadata:key=>values.has(key)?{value:structuredClone(values.get(key))}:null,setMetadata:(key,value)=>values.set(key,structuredClone(value)),listMetadata:()=>Array.from(values,([key,value])=>({key,value:structuredClone(value)}))};
   const digest=index=>String(index).repeat(64),clock=index=>new Date(Date.parse(timestamp)+index*1000).toISOString();
   const row=index=>({...target,artifactDigest:digest(index)});
   const upload=(index,time)=>{reserveInventory(store,target,digest(index),clock(time));completeInventory(store,target,digest(index),clock(time));};
-  const accept=(index,time)=>{pinInventory(store,[row(index)],clock(time),clock(time));acceptInventory(store,[row(index)],clock(time));};
-  upload(1,1);accept(1,2);upload(2,3);accept(2,4);upload(3,5);
+  const accept=(index,time)=>{pinInventory(store,[row(index)],clock(time));acceptInventory(store,[row(index)]);};
+  upload(1,1);accept(1,2);upload(2,3);accept(2,4);
+  reserveInventory(store,target,digest(3),clock(5)); // Interrupted before R2 commit.
   assert.throws(()=>reserveInventory(store,target,digest(4),clock(6)),/retention capacity/);
-  assert.throws(()=>finishInventoryPrune(store,target,digest(1)),/referenced/);
-  accept(3,7);
-  assert.deepEqual(inventoryPruneCandidates(store),[{...target,digest:digest(1)}]);
-  assert.throws(()=>reserveInventory(store,target,digest(1),clock(8)),/being retired/);
-  finishInventoryPrune(store,target,digest(1));
-  assert.deepEqual(inventoryPruneCandidates(store),[]);
-  upload(4,9);
-  assert.throws(()=>reserveInventory(store,target,digest(5),clock(10)),/retention capacity/);
-  upload(4,10); // Retry of the same pending content consumes no additional slot.
+  assert.equal(beginInventoryPrune(store,target,digest(1),clock(10_000)),false);
+  assert.deepEqual(inventoryPruneCandidates(store,clock(300)),[]); // Future-skewed import cannot expire server lease.
+  assert.deepEqual(inventoryPruneCandidates(store,clock(7300)),[{...target,digest:digest(3)}]);
+  assert.equal(beginInventoryPrune(store,target,digest(3),clock(7300)),true);
+  assert.throws(()=>reserveInventory(store,target,digest(3),clock(7301)),/being retired/);
+  finishInventoryPrune(store,target,digest(3));
+  upload(4,7302); // Interrupted after R2 commit; available but not yet accepted.
+  accept(2,7303);assert.deepEqual(inventoryPruneCandidates(store,clock(7600)),[]);
+  assert.deepEqual(inventoryPruneCandidates(store,clock(14600)),[{...target,digest:digest(4)}]);
+  accept(4,14601); // A committed exchange can safely pin and import after the lease, before retirement.
+  assert.deepEqual(inventoryPruneCandidates(store,clock(14602)),[{...target,digest:digest(1)}]);
+  assert.equal(beginInventoryPrune(store,target,digest(1),clock(14602)),true);finishInventoryPrune(store,target,digest(1));
+  assert.deepEqual(inventoryPruneCandidates(store,clock(14603)),[]);
+});
+
+test('strict sitemap XML ignores extension locations and rejects incomplete, ambiguous and unbounded documents',async()=>{
+  const valid='<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"><url><loc>https://fixture.example/docs/a?x=1&amp;y=2</loc><image:image><image:loc>https://fixture.example/docs/image.png</image:loc></image:image></url></urlset>';
+  assert.deepEqual(parseSitemapXml(valid).locations,['https://fixture.example/docs/a?x=1&y=2']);
+  for(const xml of [valid.slice(0,-9),'<urlset><url><loc>https://fixture.example/docs/a</loc><loc>https://fixture.example/docs/b</loc></url></urlset>','<!DOCTYPE urlset [<!ENTITY a SYSTEM "file:///private">]><urlset/>','<urlset><url><loc>&unknown;</loc></url></urlset>','<urlset>'+ '<loc>'.repeat(100_000)])assert.throws(()=>parseSitemapXml(xml),/Invalid sitemap XML|work limit/);
+  assert.throws(()=>parseSitemapXml(valid,{signal:AbortSignal.abort()}),/abort/i);
+  assert.throws(()=>parseSitemapXml(valid,{deadline:Date.now()-1}),/deadline/);
+  const inventory=await collectInventoryTarget(target,{fetchImpl:async url=>new Response(url.endsWith('robots.txt')?'':valid),now:timestamp});
+  assert.equal(inventory.urls.length,1);
+  assert.equal(await collectInventoryTarget(target,{fetchImpl:async url=>new Response(url.endsWith('robots.txt')?'':valid.slice(0,-9)),now:timestamp}),null);
+});
+
+
+test('an enabled sitemap runner fails with a legacy manifest that has no inventory targets',()=>{
+  const directory=mkdtempSync(join(tmpdir(),'inventory-empty-manifest-')),input=join(directory,'targets.json'),output=join(directory,'result.json');
+  const stageId='staging-fixture';
+  try{
+    writeFileSync(input,JSON.stringify({format:'app-health.staging-targets.v1',stageId,seedDigest:'1'.repeat(64),targets:{domains:[],search:[],performance:[]}}));
+    const child=spawnSync(process.execPath,[fileURLToPath(new URL('../../../scripts/run-sitemap-inventory.mjs',import.meta.url)),input,output],{env:{...process.env,FLEET_STAGE_ID:stageId},encoding:'utf8'});
+    assert.equal(child.status,1);assert.match(child.stderr,/failed before qualified publication/);assert.equal(existsSync(output),false);
+  }finally{unlinkSync(input);if(existsSync(output))unlinkSync(output);rmdirSync(directory);}
 });

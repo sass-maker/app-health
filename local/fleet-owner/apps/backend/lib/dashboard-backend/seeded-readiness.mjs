@@ -16,8 +16,12 @@ export function qualifiedSeededReadiness(rows,{strict=false}={}){
       if(strict)throw new Error('Invalid hosted runtime evidence payload');continue;
     }
     if(row.source!==browserSource){other.push(row);continue;}
-    const observedAt=time(row);
-    const valid=row.value===null&&row.observedAt===null||Number.isSafeInteger(row.value)&&row.value>=0&&observedAt!==null&&observedAt<=Date.now()+CLOCK_TOLERANCE_MS;
+    // A producer can explicitly report an invalid evaluation window. Retain it
+    // in the immutable seed artifact but never select it as an observation.
+    if(row.status==='invalid')continue;
+    const observedAt=time(row),validTime=observedAt!==null&&observedAt<=Date.now()+CLOCK_TOLERANCE_MS;
+    const unknown=row.value===null&&(row.observedAt===null||validTime&&(row.qualification==='unknown'||['unknown','retained','failed','unmapped'].includes(row.status)));
+    const valid=unknown||Number.isSafeInteger(row.value)&&row.value>=0&&validTime;
     if(!valid){if(strict)throw new Error('Invalid hosted runtime evidence payload');continue;}
     const key=`${identity(row)}\0${observedAt??'unknown'}`;
     if(browser.has(key)&&canonicalJson(browser.get(key))!==canonicalJson(row)){

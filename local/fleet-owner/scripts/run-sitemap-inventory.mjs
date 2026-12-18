@@ -41,7 +41,7 @@ export function boundedInventoryFetch(host){
 export async function collectInventoryTarget(target,{fetchImpl,now=new Date().toISOString()}={}){
   const surface=safeCoverageUrl(target.surfaceUrl);
   if(!surface||surface.href!==target.surfaceUrl)throw new Error('Invalid canonical inventory surface');
-  const inventory=await inventorySitemap({...target,domain:surface.hostname},{fetchImpl:fetchImpl??boundedInventoryFetch(surface.hostname),maxUrls:inventoryUrlLimit,signal:AbortSignal.timeout(180_000),now});
+  const inventory=await inventorySitemap({...target,domain:surface.hostname},{fetchImpl:fetchImpl??boundedInventoryFetch(surface.hostname),maxUrls:inventoryUrlLimit,signal:AbortSignal.timeout(180_000),deadline:Date.now()+180_000,now});
   return inventory.complete?inventory:null;
 }
 
@@ -49,6 +49,7 @@ async function main([input,output],env){
   const manifest=validateCollectorManifest(JSON.parse(await readFile(input,'utf8')));
   if(manifest.stageId!==env.FLEET_STAGE_ID)throw new Error('Inventory collector identity mismatch');
   const targets=manifest.targets['sitemap-inventory']??[];
+  if(!targets.length)throw new Error('Inventory target policy is unavailable');
   const rows=[];
   const exchangeScript=fileURLToPath(new URL('./github-performance-exchange.mjs',import.meta.url)),execute=promisify(execFile);
   for(let start=0;start<targets.length;start+=4){

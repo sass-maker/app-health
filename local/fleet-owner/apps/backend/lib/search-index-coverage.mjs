@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { parseSitemapXml } from './sitemap-xml.mjs';
 import { safeCoverageUrl as safeUrl, urlInCoverageScope } from './search-index-scope.mjs';
 export { urlInCoverageScope } from './search-index-scope.mjs';
 import { inspectSearchConsoleUrl, selectSearchConsoleProperty } from './search-console.mjs';
@@ -186,8 +187,7 @@ export function summarizeIndexCoverage(record, { now = new Date().toISOString(),
     canonicalMismatch, reasons, lastCrawlTime: crawlDates.sort().at(-1) ?? null, provenance: 'Google URL Inspection of discovered sitemap URLs',
   };
 }
-const decodeXml = value => value.replace(/&(?:amp|lt|gt|quot|apos);/g, token => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" })[token]);
-export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, maxRequests = 40, maxUrls = DEFAULT_MAX_SITEMAP_URLS, maxBytes = 2000000, maxDepth = 5, signal, now = new Date().toISOString() } = {}) {
+export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, maxRequests = 40, maxUrls = DEFAULT_MAX_SITEMAP_URLS, maxBytes = 2000000, maxDepth = 5, signal, deadline=Infinity, now = new Date().toISOString() } = {}) {
   validateSitemapUrlLimit(maxUrls);
   const host = target.domain;
   const failures = [];
@@ -221,7 +221,7 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
     } catch { /* robots is optional; the bounded conventional sitemap is next. */ }
     if (!queue.length) queue.push({ url: `https://${host}/sitemap.xml`, depth: 0 });
   }
-  while (queue.length && !signal?.aborted) {
+  while (queue.length && !signal?.aborted && Date.now()<=deadline) {
     const entry = queue.shift();
     const url = safeUrl(entry.url, host)?.href;
     if (!url) { failures.push({ url: entry.url, reason: 'Outside canonical sitemap host' }); continue; }
@@ -230,10 +230,8 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
     seen.add(url);
     try {
       const xml = await document(url);
-      const isIndex = /<(?:\w+:)?sitemapindex(?:\s|>)/i.test(xml);
-      if (!isIndex && !/<(?:\w+:)?urlset(?:\s|>)/i.test(xml)) throw new Error('Expected sitemap XML');
-      for (const match of xml.matchAll(/<(?:\w+:)?loc(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?loc\s*>/gi)) {
-        const location = decodeXml(match[1].trim().replace(/^<!\[CDATA\[([\s\S]*)\]\]>$/, '$1'));
+      const {isIndex,locations}=parseSitemapXml(xml,{signal,deadline:Math.min(deadline,Date.now()+3000)});
+      for (const location of locations) {
         const safe = safeUrl(location, host);
         if (isIndex) {
           if (safe) queue.push({ url: safe.href, depth: entry.depth + 1 });
@@ -246,8 +244,8 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
     } catch (error) { failures.push({ url, reason: error.message }); }
   }
   const sorted = [...urls].sort();
-  return { urls: sorted, observedAt: now, complete: failures.length === 0 && !truncated && !signal?.aborted && seen.size > 0,
-    truncated: truncated || Boolean(signal?.aborted), failures, sitemaps: [...seen], fingerprint: createHash('sha256').update(JSON.stringify(sorted)).digest('hex') };
+  return { urls: sorted, observedAt: now, complete: failures.length === 0 && !truncated && !signal?.aborted && Date.now()<=deadline && seen.size > 0,
+    truncated: truncated || Boolean(signal?.aborted) || Date.now()>deadline, failures, sitemaps: [...seen], fingerprint: createHash('sha256').update(JSON.stringify(sorted)).digest('hex') };
 }
 
 export async function collectIndexCoverage({ catalog, previous = null, inventoryOnly = false, maxInspections = 0, maxSitemapUrls = DEFAULT_MAX_SITEMAP_URLS,

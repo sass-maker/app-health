@@ -191,6 +191,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const appStore=new AppStoreStore({databasePath:appStorePath});
  try {
    dashboard.setMetadata('fixture:imported',{preserved:true});
+   dashboard.setMetadata('evidence-refresh:indexing:portfolio',{state:'succeeded',source:'indexing',lastAttemptAt:'2026-12-18T00:00:00.000Z',lastSuccessAt:'2026-12-18T00:00:00.000Z'});
    dashboard.database.exec('ALTER TABLE events ADD COLUMN mission_id TEXT');
    dashboard.append({type:'visibility.run-recorded',actor:{type:'owner',id:'fixture'},idempotencyKey:'staging-fixture',
      projectId:'fixture',payload:{runId:'fixture-run',promptSetId:'synthetic',coverage:{},cost:{},metrics:{},citations:[],attempts:[]},evidence:[]});
@@ -207,7 +208,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    dashboard:document('dashboard',{generatedAt:observedAt,catalogRevision:'a'.repeat(64),outcomes:{
      domains:[{domain:'fixture.example',observedAt,projects:[{projectId:'fixture'}],signal:{value:30,observedAt}}],
      search:[{projectId:'fixture',surfaceUrl:'https://fixture.example/',observedAt}],
-     indexCoverage:[{projectId:'fixture',domain:'https://fixture.example/',indexCoverage:{total:5,googleReport:{totalKnownCount:5,indexedCount:3,observedAt},observedAt}}],
+     indexCoverage:[{projectId:'fixture',domain:'https://fixture.example/',indexCoverage:{total:5,indexedPercentage:60,indexed:3,checked:5,inventoryComplete:true,inventoryObservedAt:observedAt,googleReport:{totalKnownCount:5,indexedCount:3,observedAt},observedAt,hostedInventory:{projectId:'fixture',surfaceUrl:'https://fixture.example/',observedAt,complete:true,fingerprint:'b'.repeat(64),total:4,sitemapCount:1,archiveDigest:'c'.repeat(64),provenance:'migration-public-probe'}}}],
      seoAudit:[{projectId:'fixture',url:'https://fixture.example/',observedAt,pass:{value:2},fail:{value:0},warn:{value:0},failedChecks:[],warningChecks:[]}],
      performance:[{projectId:'fixture',name:'Fixture',audience:'public',url:'https://fixture.example/',observedAt},
        {projectId:'internal-fixture',name:'Internal fixture',audience:'internal',url:'https://internal.fixture.example/',observedAt}],
@@ -253,6 +254,8 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,brokenCollections),/collection evidence/);
  brokenCollections.catalog.payload.collections=[{id:'fixture',name:{broken:true},description:'fixture',websiteUrl:'https://fixture.example/',rootDomain:'fixture.example',projectIds:['fixture'],priority:null}];
  assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,brokenCollections),/collection evidence/);
+ const invalidInventory=structuredClone(seed.evidence);invalidInventory.dashboard.payload.outcomes.indexCoverage[0].indexCoverage.hostedInventory.surfaceUrl='https://other.example/';
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,invalidInventory),/seeded sitemap inventory/);
  const invalidSurface=structuredClone(seed.evidence);invalidSurface.catalog.payload.collectorTargets.search[0].surfaceUrl='https://fixture.example/docs/';
  invalidSurface.dashboard.payload.outcomes.search[0].surfaceUrl='https://fixture.example/docs/';
  assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,invalidSurface),/Invalid staging collector targets/);
@@ -627,6 +630,8 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const seoRow=(await (await productionRequest('/v1/outcomes/seo-audit')).json()).rows[0];
    assert.equal(seoRow.pass.value,12);assert.equal(seoRow.fail.value,1);assert.deepEqual(seoRow.failedChecks,['canonical']);
 
+   const seededInventoryResult=await (await productionRequest('/v1/outcomes/search')).json();
+   assert.equal(seededInventoryResult.inventorySource.lastSuccessAt,observedAt);assert.equal(seededInventoryResult.inventorySource.state,'stale');
    const inventoryBase='/_internal/fleet-collectors/sitemap-inventory';
    const inventoryWorkflow={workflow_ref:'sass-maker/app-health/.github/workflows/fleet-production-sitemap-inventory.yml@refs/heads/main'};
    const inventoryTargets=await (await machineRequest(production,inventoryBase+'/targets',await githubToken('production','GET',inventoryBase+'/targets',inventoryWorkflow))).json();
@@ -650,6 +655,9 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const inventoryCoverage=inventoryResult.indexCoverage[0].indexCoverage;
    assert.equal(inventoryCoverage.total,5);assert.equal(inventoryCoverage.googleReport.totalKnownCount,5);
    assert.equal(inventoryCoverage.hostedInventory.total,2);assert.equal(inventoryResult.inventorySource.state,'fresh');
+   const readiness=(await (await productionRequest('/v1/readiness')).json()).projects.find(row=>row.id==='fixture');
+   const inspection=readiness.evidence.find(row=>row.id.startsWith('indexCoverage:inventory:'));
+   assert.equal(inspection.measurement.state,'retained');assert.equal(inspection.context.denominator,5);assert.match(inspection.label,/Historical/);
    assert.ok(await (await production.getR2Bucket('EVIDENCE')).head(inventoryArtifactKey(productionId,productionSeed.digest,artifactDigest)));
 
    await restart(activeBindings);

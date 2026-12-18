@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { inventoryArtifactLimit,validateInventoryArtifact,verifyInventoryReference } from './sitemap-inventory.mjs';
+import { inventoryArtifactLimit,validateInventoryArtifact } from './sitemap-inventory.mjs';
 import { hostedCollectorSeed, ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
 import { collectorFamilies, boundedCollectorBatch, collectorFeedLimit, collectorManifestLimit, qualifiedCollectorFeed, validateCollectorManifest } from './staging-collector-feed.mjs';
 import { jsonResponse, readJson } from './http.mjs';
@@ -132,11 +132,9 @@ export async function collectorExchange(request, env, origin) {
   try{bounded=boundedCollectorBatch(header,merged);}catch{return jsonResponse(413,{error:'Collector observations exceed the upload limit'});}
   const {encoded,count}=bounded;
   if(count!==merged.length||new TextEncoder().encode(encoded).length>collectorFeedLimit)return jsonResponse(413,{error:'Collector observations exceed the upload limit'});
-  if(family==='sitemap-inventory'){for(const row of merged)await verifyInventoryReference(env.EVIDENCE,identity,digest,row);await dashboard.pinInventoryArtifacts(digest,merged,qualified.finishedAt);}
-  const written = await bucket.put(key, encoded, {
-    onlyIf: current ? { etagMatches: current.etag } : { etagDoesNotMatch: '*' },
-    ...(family==='sitemap-inventory'?{customMetadata:{qualifiedDigest:snapshotDigest(JSON.parse(encoded))}}:{}),
-  });
+  const written = family==='sitemap-inventory'
+    ? await dashboard.commitInventoryExchange(digest,merged,encoded,current?.etag??null)
+    : await bucket.put(key,encoded,{onlyIf:current?{etagMatches:current.etag}:{etagDoesNotMatch:'*'}});
   if (!written) return jsonResponse(409, { error: 'Observation batch changed; retry' });
   return jsonResponse(200, { accepted: true });
 }

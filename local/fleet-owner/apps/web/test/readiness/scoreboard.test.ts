@@ -1048,3 +1048,10 @@ it('confidence audit and original value changes are visible history revisions',(
   const reordered=structuredClone(second);reordered.projects[0].scores.product.confidenceAudit={remainingHighConfidenceGates:{result:'other gate',effort:'gate'},assessedAt:'2026-10-22'};
   expect(changes(second,reordered)).toBe('unchanged');
 });
+
+
+it('local backup parsing rejects malformed optional evidence hashes before rendering',()=>{
+  const workspace=createWorkspace(fixture());
+  (workspace.snapshot.projects[0].scores.product.evidence[0] as {sha256?:unknown}).sha256={unexpected:true};
+  expect(()=>parseWorkspace(JSON.stringify(workspace))).toThrow(/dated evidence/);
+});

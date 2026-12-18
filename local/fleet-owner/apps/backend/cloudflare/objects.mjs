@@ -10,7 +10,7 @@ import { createAppStoreRoutes } from '../lib/app-store/routes.mjs';
 import { buildReadinessProjection, readinessObservations, saveReadiness } from '../lib/dashboard-backend/readiness.mjs';
 import { outcomeProjection, OUTCOME_SOURCES } from '../lib/dashboard-backend/outcome-projection.mjs';
 import { readRefreshReceipt, recordRefreshReceipt, buildEvidenceEnvelope } from '../lib/dashboard-backend/evidence-freshness.mjs';
-import { exportStoreSnapshot, importStoreSnapshot } from '../lib/store-snapshot.mjs';
+import { exportStoreSnapshot, importStoreSnapshot,snapshotDigest } from '../lib/store-snapshot.mjs';
 import { durableSqlDatabase, durableTransaction } from './sql-adapter.mjs';
 import { DurableJobs } from './jobs.mjs';
 import { HTTP_FAMILIES,clarityRegistry,collectHttpBatch,currentCollectorProjects,prepareBatchPublication,commitBatchPublication,httpReadinessObservations,liveClarityProjection,httpClarityProjections } from './http-collectors.mjs';
@@ -18,9 +18,9 @@ import { readEvidence } from './evidence.mjs';
 import { jsonResponse, readJson, routeResponse } from './http.mjs';
 import { hostedCollectorSeed, ownerEnvironment, productionSeedMatches, productionWriterActive } from '../lib/hosted-owner-identity.mjs';
 import { verifyProductionActivation } from './production-activation.mjs';
-import { inventoryArtifactDigest,inventoryArtifactKey,writeInventoryArtifact } from './sitemap-inventory.mjs';
-import { reserveInventory,completeInventory,pinInventory,acceptInventory,inventoryPruneCandidates,finishInventoryPrune } from './inventory-registry.mjs';
-import { collectorFamilies, newerCollectorRecords, overlayStagingObservations } from './staging-collector-feed.mjs';
+import { inventoryArtifactDigest,inventoryArtifactKey,writeInventoryArtifact,verifyInventoryReference } from './sitemap-inventory.mjs';
+import { reserveInventory,completeInventory,pinInventory,acceptInventory,inventoryPruneCandidates,beginInventoryPrune,finishInventoryPrune } from './inventory-registry.mjs';
+import { collectorFamilies,collectorFeedLimit, newerCollectorRecords, overlayStagingObservations } from './staging-collector-feed.mjs';
 const unavailable = message => { throw Object.assign(new Error(message), { statusCode: 503 }); };
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
 class StoreState extends DurableObject {
@@ -66,29 +66,49 @@ export class DashboardState extends StoreState {
     return null;
   }
   inventoryRegistryAllowed(seedDigest){if(hostedCollectorSeed(this.env,this.runtime())!==seedDigest)fail('Inventory artifact exchange unavailable',403);}
-  #inventoryOperations = new Map();
-  async #inventoryOperation(target,operation){
-    const key=JSON.stringify([target.projectId,target.surfaceUrl]);
-    const previous=this.#inventoryOperations.get(key)??Promise.resolve();
-    const current=previous.catch(()=>{}).then(operation);
-    this.#inventoryOperations.set(key,current);
-    try{return await current;}finally{if(this.#inventoryOperations.get(key)===current)this.#inventoryOperations.delete(key);}
+  #inventoryPending=Promise.resolve();
+  #inventoryOperation(operation){
+    const current=this.#inventoryPending.catch(()=>{}).then(operation);
+    this.#inventoryPending=current;return current;
   }
-  publishInventoryArtifact(seedDigest,artifact){return this.#inventoryOperation(artifact,async()=>{
+  #inventoryExchangeKey(seedDigest){return `collectors/${this.env.OWNER_STORE_ID}/${seedDigest}/sitemap-inventory.json`;}
+  async #inventoryExchangeReferences(seedDigest){
+    const object=await this.env.COLLECTOR_EXCHANGE.get(this.#inventoryExchangeKey(seedDigest));
+    if(!object)return new Set();
+    if(object.size>collectorFeedLimit)return new Set();
+    let doc;try{doc=await object.json();}catch(error){if(error instanceof SyntaxError)return new Set();throw error;}
+    if(doc?.stageId!==this.env.OWNER_STORE_ID||doc.seedDigest!==seedDigest||doc.family!=='sitemap-inventory'||!Array.isArray(doc.rows)
+      ||object.customMetadata?.qualifiedDigest!==snapshotDigest(doc))return new Set();
+    return new Set(doc.rows.map(row=>row.artifactDigest));
+  }
+  async #retireInventory(seedDigest,target,references){
+    if(references.has(target.digest)||!this.transaction(()=>beginInventoryPrune(this.store,target,target.digest,this.now())))return;
+    await this.env.EVIDENCE.delete(inventoryArtifactKey(this.env.OWNER_STORE_ID,seedDigest,target.digest));
+    this.transaction(()=>finishInventoryPrune(this.store,target,target.digest));
+  }
+  publishInventoryArtifact(seedDigest,artifact){return this.#inventoryOperation(async()=>{
     this.inventoryRegistryAllowed(seedDigest);
     const digest=inventoryArtifactDigest(artifact);
+    const candidates=inventoryPruneCandidates(this.store,this.now(),artifact);
+    if(candidates.length){const references=await this.#inventoryExchangeReferences(seedDigest);for(const candidate of candidates)await this.#retireInventory(seedDigest,candidate,references);}
     this.transaction(()=>reserveInventory(this.store,artifact,digest,this.now()));
     await writeInventoryArtifact(this.env.EVIDENCE,artifact,this.env.OWNER_STORE_ID,seedDigest);
     this.transaction(()=>completeInventory(this.store,artifact,digest,this.now()));
     return digest;
   });}
-  pinInventoryArtifacts(seedDigest,rows,finishedAt){this.inventoryRegistryAllowed(seedDigest);return this.transaction(()=>pinInventory(this.store,rows,finishedAt,this.now()));}
-  inventoryPrunes(seedDigest){this.inventoryRegistryAllowed(seedDigest);return inventoryPruneCandidates(this.store);}
-  pruneInventoryArtifact(seedDigest,target){return this.#inventoryOperation(target,async()=>{
+  commitInventoryExchange(seedDigest,rows,encoded,etag){return this.#inventoryOperation(async()=>{
     this.inventoryRegistryAllowed(seedDigest);
-    if(!inventoryPruneCandidates(this.store).some(row=>row.projectId===target.projectId&&row.surfaceUrl===target.surfaceUrl&&row.digest===target.digest))return;
-    await this.env.EVIDENCE.delete(inventoryArtifactKey(this.env.OWNER_STORE_ID,seedDigest,target.digest));
-    this.transaction(()=>finishInventoryPrune(this.store,target,target.digest));
+    for(const row of rows)await verifyInventoryReference(this.env.EVIDENCE,this.env.OWNER_STORE_ID,seedDigest,row);
+    this.transaction(()=>pinInventory(this.store,rows,this.now()));
+    return !!await this.env.COLLECTOR_EXCHANGE.put(this.#inventoryExchangeKey(seedDigest),encoded,{
+      onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'},customMetadata:{qualifiedDigest:snapshotDigest(JSON.parse(encoded))},
+    });
+  });}
+  pruneInventoryArtifacts(seedDigest){return this.#inventoryOperation(async()=>{
+    this.inventoryRegistryAllowed(seedDigest);
+    const candidates=inventoryPruneCandidates(this.store,this.now());if(!candidates.length)return;
+    const references=await this.#inventoryExchangeReferences(seedDigest);
+    for(const candidate of candidates)await this.#retireInventory(seedDigest,candidate,references);
   });}
   collectorAttempt(seedDigest,family){
     if(hostedCollectorSeed(this.env,this.runtime())!==seedDigest||!collectorFamilies.includes(family))return null;
@@ -107,12 +127,12 @@ export class DashboardState extends StoreState {
       const merged = newerCollectorRecords(this.store.getMetadata(key)?.value ?? {}, records, family);
       if (merged) this.store.setMetadata(key, merged, { now: finishedAt });
       if(family==='sitemap-inventory'){const accepted=merged??this.store.getMetadata(key)?.value??{};
-        acceptInventory(this.store,Object.entries(accepted).filter(([key])=>Object.hasOwn(records,key)).map(([,row])=>row),finishedAt);}
+        acceptInventory(this.store,Object.entries(accepted).filter(([key])=>Object.hasOwn(records,key)).map(([,row])=>row));}
       this.store.setMetadata(attempt, finishedAt, { now: finishedAt });
       const tier=ownerEnvironment(this.env.OWNER_STORE_ID);
       const label=tier==='production'?'Production':'Staging';
       recordRefreshReceipt(this.store, {
-        family: family==='sitemap-inventory'?'indexing':OUTCOME_SOURCES[family], scope: 'portfolio', runId: `${tier}-${family}-${Date.parse(finishedAt)}`,
+        family: family==='sitemap-inventory'?'sitemap-inventory':OUTCOME_SOURCES[family], scope: 'portfolio', runId: `${tier}-${family}-${Date.parse(finishedAt)}`,
         state: !targetCount ? 'unavailable' : resultCount < targetCount ? 'failed' : 'succeeded',
         startedAt: finishedAt, finishedAt, resultCount,
         ...(resultCount < targetCount ? { code: `${tier.toUpperCase()}_COLLECTION_INCOMPLETE` } : {}),
@@ -253,8 +273,8 @@ export class DashboardState extends StoreState {
     if (url.pathname === '/v1/readiness') return jsonResponse(200, buildReadinessProjection({ ...projections,
       uiCoverage: runtime?.uiLibrary ? (await readEvidence(this.env.EVIDENCE, runtime.uiLibrary, 'ui-library')).payload.coverage : null,
       generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...httpEvidence] }));
-    const indexingReceipt=readRefreshReceipt(this.store,'indexing');
-    const inventorySource=()=>buildEvidenceEnvelope({family:'indexing',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:indexingReceipt,now:this.now()});
+    const inventoryReceipt=readRefreshReceipt(this.store,'sitemap-inventory');
+    const inventorySource=()=>buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:this.now()});
     const outcome = url.pathname.match(/^\/v1\/outcomes\/(domains|search|seo-audit|geo-awareness|ai-awareness|performance)$/);
     if (outcome) {const result=outcomeProjection(payload, outcome[1], {
       receipt: readRefreshReceipt(this.store, OUTCOME_SOURCES[outcome[1]]), now: this.now(),
@@ -263,7 +283,7 @@ export class DashboardState extends StoreState {
     if (url.pathname === '/v1/evidence-status') return jsonResponse(200, { schemaVersion: 'site-health.evidence-status.v1', generatedAt: this.now(),
       sources:{...Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source]) => [source, outcomeProjection(payload, family, {
         receipt: readRefreshReceipt(this.store,source), now: this.now(), latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && family === 'search',
-      }).source])),indexing:inventorySource()},
+      }).source])),'sitemap-inventory':inventorySource()},
       campaigns: payload.campaigns ?? null, capabilities: runtime.collectors ?? {} });
     return jsonResponse(404, { error: 'route not found' });
   }

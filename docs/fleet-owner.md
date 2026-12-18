@@ -93,8 +93,7 @@ conflicting revision requires reconciliation before retrying a save.
 Hosted qualification depends on the configured provider lanes. Clarity, usage
 and provider revenue have durable HTTP collection support. Domain Rating, Search
 Console and Lighthouse use bounded target and observation exchange contracts with
-isolated credentials and identities. The production Lighthouse workflow uses
-GitHub OIDC. Actual measurements require the corresponding active environment and
+isolated credentials and identities. The hosted workflows use exact per-family GitHub OIDC. Actual measurements require the corresponding active environment and
 provider qualification. Technical SEO has a bounded public-probe workflow. Public sitemap inventory has a separate bounded credentialless workflow; historical Google inspection denominators are retained. Native-only signals, authenticated indexing follow-up,
 manual GEO/AI inputs and durable brand/community/brief collection have remaining
 acquisition gaps. The former native application MCP adapter is local. The runtime

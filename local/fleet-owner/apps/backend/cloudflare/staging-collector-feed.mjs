@@ -324,18 +324,17 @@ export function overlayStagingObservations(store, payload, now) {
   let generatedAt = payload.generatedAt;
   for (const family of collectorFamilies) {
     const records = store.getMetadata(`cloud:staging-observations:${family}`)?.value ?? {};
-    if (family !== 'domains' && !Object.keys(records).length) continue;
     if(family==='sitemap-inventory'){
       outcomes.indexCoverage=(outcomes.indexCoverage??[]).map(row=>{
-        const latest=records[targetKey(family,row)];
-        if(!latest||row.indexCoverage?.state==='no-public-surface')return row;
-        const previous=row.indexCoverage?.hostedInventory;
-        if(previous&&readingTime(previous.observedAt)>=readingTime(latest.observedAt))return row;
-        if(readingTime(latest.observedAt)>(readingTime(generatedAt)||0))generatedAt=latest.observedAt;
-        return {...row,indexCoverage:{...row.indexCoverage,hostedInventory:{...latest,state:observationFreshness(latest.observedAt,now,EVIDENCE_POLICIES.indexing.maximumAgeMs)==='current'?'fresh':'stale'}}};
+        const latest=records[targetKey(family,row)],previous=row.indexCoverage?.hostedInventory;
+        const selected=latest&&(!previous||readingTime(latest.observedAt)>readingTime(previous.observedAt))?latest:previous;
+        if(!selected||row.indexCoverage?.state==='no-public-surface')return row;
+        if(readingTime(selected.observedAt)>(readingTime(generatedAt)||0))generatedAt=selected.observedAt;
+        return {...row,indexCoverage:{...row.indexCoverage,hostedInventory:{...selected,state:observationFreshness(selected.observedAt,now,EVIDENCE_POLICIES['sitemap-inventory'].maximumAgeMs)==='current'?'fresh':'stale'}}};
       });
       continue;
     }
+    if (family !== 'domains' && !Object.keys(records).length) continue;
     const outcomeKey=family==='seo-audit'?'seoAudit':family;
     outcomes[outcomeKey] = (outcomes[outcomeKey] ?? []).map(row => {
       const key = targetKey(family, row);
@@ -438,10 +437,7 @@ export async function syncStagingCollectorFeed(env) {
     }
   }
   if(manifest.targets['sitemap-inventory'].length){
-    for(const target of await dashboard.inventoryPrunes(seedDigest)){
-      try{await dashboard.pruneInventoryArtifact(seedDigest,target);}
-      catch{console.warn('Sitemap inventory retirement deferred');}
-    }
+    try{await dashboard.pruneInventoryArtifacts(seedDigest);}catch{console.warn('Sitemap inventory retirement deferred');}
   }
 
 }

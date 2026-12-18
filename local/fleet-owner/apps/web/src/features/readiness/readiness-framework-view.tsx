@@ -153,7 +153,7 @@ function ProductWorkspace({ product, area, view, onSaved }: { product: Readiness
   useEffect(() => { const warn = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = ''; } }; const guardLink = (event: MouseEvent) => {
       if (!dirty || !(event.target instanceof Element)) return;
       const anchor = event.target.closest('a[href]');
-      if (!anchor) return;
+      if (!anchor || anchor.hasAttribute('download')) return;
       const url = new URL(anchor.getAttribute('href')!, window.location.href);
       if (url.pathname === '/readiness' && url.searchParams.get('project') === product.id && !frameworkRoute(url.searchParams).historical) return;
       if (!window.confirm('Leave this product and discard unsaved assessment changes?')) { event.preventDefault(); event.stopPropagation(); }

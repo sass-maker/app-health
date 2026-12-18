@@ -29,6 +29,20 @@ export function inventorySummary(target,row){
     ||!Number.isSafeInteger(row.total)||row.total<0||row.total>inventoryUrlLimit||!Number.isSafeInteger(row.sitemapCount)||row.sitemapCount<1||row.sitemapCount>inventorySitemapLimit)throw new Error('Invalid sitemap inventory summary');
   return {artifactDigest:row.artifactDigest,fingerprint:row.fingerprint,total:row.total,sitemapCount:row.sitemapCount,complete:true};
 }
+export function validateSeedInventorySummaries(catalog,dashboard){
+  const targets=new Map((catalog.collectorTargets?.['sitemap-inventory']??[]).map(target=>[target.projectId,target]));
+  const now=new Date().toISOString();
+  const rows=dashboard.outcomes.indexCoverage??[];
+  for(const row of rows){
+    const summary=row.indexCoverage?.hostedInventory;if(summary===undefined)continue;
+    const target=targets.get(row.projectId),observedAt=canonicalTimestamp(summary?.observedAt);
+    if(!target||summary?.projectId!==target.projectId||summary.surfaceUrl!==target.surfaceUrl||!observedAt||Date.parse(observedAt)>Date.parse(now)+5*60_000
+      ||summary.provenance!=='migration-public-probe'||!validDigest(summary.archiveDigest))throw new Error('Invalid seeded sitemap inventory summary');
+    const sanitized=inventorySummary(target,{...summary,artifactDigest:summary.archiveDigest});
+    const fields=['projectId','surfaceUrl','observedAt','complete','fingerprint','total','sitemapCount','archiveDigest','provenance'];
+    if(Object.keys(summary).length!==fields.length||fields.some(field=>!Object.hasOwn(summary,field))||sanitized.complete!==true)throw new Error('Invalid seeded sitemap inventory summary');
+  }
+}
 function metadata(identity,seedDigest,digest,row){return {ownerStoreId:identity,seedDigest,artifactDigest:digest,projectId:row.projectId,
   surfaceDigest:snapshotDigest(row.surfaceUrl),fingerprint:row.fingerprint,total:String(row.total),sitemapCount:String(row.sitemapCount)};}
 const immutableInventory=({observedAt,...document})=>document;

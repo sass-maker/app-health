@@ -561,7 +561,8 @@ function validateReading(s: unknown): asserts s is Score {
   requireValue(
     Array.isArray(s.evidence) &&
       s.evidence.length > 0 &&
-      s.evidence.every((e) => isObject(e) && isText(e.source) && isDate(e.date) && isText(e.note)),
+      s.evidence.every((e) => isObject(e) && isText(e.source) && isDate(e.date) && isText(e.note)
+        && (e.sha256===undefined||typeof e.sha256==='string'&&/^[a-f0-9]{64}$/u.test(e.sha256))),
     'Every score needs dated evidence or an explicit evidence-gap record.'
   );
 }
