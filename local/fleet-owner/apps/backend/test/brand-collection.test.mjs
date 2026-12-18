@@ -6,7 +6,7 @@ import { refreshBrandEvidence, dueCommunityProjects, startBrandEvidenceScheduler
 
 const now = () => '2026-10-25T12:00:00.000Z';
 const profile = { brandName: 'Alphatool', aliases: ['Alpha Tool'], keywords: ['uptime'],
-  brandUrl: 'https://alpha.example', communities: [], schedule: 'daily' };
+  brandUrl: 'https://1.1.1.1/', communities: [], schedule: 'daily' };
 const hit = { objectID: '123', title: 'Alphatool uptime monitoring', created_at: '2026-10-24T10:00:00Z', author: 'sample', points: 4 };
 const hnCollector = () => ({
   async collect(target) {
@@ -65,6 +65,9 @@ test('denied provider is not queried again, malformed data is an error, website 
     assert.equal(result.status, 'completed');
     assert.equal(result.payload.textExcerpt, 'Alphatool monitors uptime.');
     assert.deepEqual(result.payload.matchedTerms, ['Alphatool', 'uptime']);
+    store.saveProfile('alpha',{...profile,brandUrl:'https://127.0.0.1/private-path'});
+    const rejected=await collectWebsiteEvidence({store,projectId:'alpha',collectorFactory:()=>{throw Error('Must not construct collector');},now});
+    assert.equal(rejected.status,'error');assert.doesNotMatch(JSON.stringify(store.listCollections('alpha')), /127\.0\.0\.1|private-path/);
   } finally { store.close(); }
 });
 
@@ -72,6 +75,8 @@ test('scheduled collection respects current projects and cadence; manual double 
   const store = new BrandEvidenceStore({ databasePath: ':memory:' });
   store.saveProfile('alpha', profile);
   store.saveProfile('retired', profile);
+  store.saveProfile('string-active',profile);
+  store.saveProfile('string-inactive',profile);
   let requests = 0;
   const collectorFactory = () => ({
     collect: async (target) => {
@@ -87,18 +92,21 @@ test('scheduled collection respects current projects and cadence; manual double 
     assert.equal(first, second);
     await first;
     assert.equal(requests, 5);
-    assert.deepEqual(dueCommunityProjects(store, { now: now() }), ['retired']);
+    assert.deepEqual(dueCommunityProjects(store, { now: now() }), ['retired','string-active','string-inactive']);
     // A URL-only page read must not postpone the next community refresh.
     store.saveProfile('website-only', profile);
     const pageRun = store.startCollection('website-only', 'website', profile.brandUrl, now());
     store.finishCollection(pageRun, { status: 'completed', received: 1 }, now());
-    assert.deepEqual(dueCommunityProjects(store, { now: now() }), ['retired', 'website-only']);
+    assert.deepEqual(dueCommunityProjects(store, { now: now() }), ['retired','string-active','string-inactive','website-only']);
     const scheduler = startBrandEvidenceScheduler({ store, projectsProvider: () => [
       { id: 'alpha', lifecycle: { status: 'active' } }, { id: 'retired', lifecycle: { status: 'inactive' } },
+      {id:'string-active',lifecycle:'active'},{id:'string-inactive',lifecycle:'inactive',status:'active'},
     ], now, collectorFactory, env: {}, intervalMs: 1_000_000 });
     await scheduler.tick();
     await scheduler.stop();
     assert.equal(store.listCollections('retired').length, 0);
+    assert.ok(store.listCollections('string-active').length>0);
+    assert.equal(store.listCollections('string-inactive').length,0);
     assert.equal(store.listChecks('alpha').length, 0); // missing key creates no invented answer
   } finally { store.close(); }
 });

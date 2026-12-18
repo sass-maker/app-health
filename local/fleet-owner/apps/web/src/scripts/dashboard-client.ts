@@ -1121,7 +1121,7 @@ function brandEvidenceSetup(projectId: string, view: JsonRecord, project: JsonRe
   ]);
   schedule.value = profile.schedule ?? ""; inputs.schedule = schedule;
   form.append(element("label", {}, [element("span", {}, ["Refresh cadence"]), schedule]));
-  const message = element("p", { role: "status", class: "measurement-boundary-note" }, ["Scheduled refreshes run while Site Health’s backend is open. Community collection covers the latest 30 days; API checks need an available model connection."]);
+  const message = element("p", { role: "status", class: "measurement-boundary-note" }, [`${view.readiness?.schedule ?? "Saved schedule unavailable."} Community collection covers the latest 30 days; API checks need an available model connection.`]);
   const save = createUiControl("button", { type: "submit", class: "secondary-action" }, ["Save brand"], { variant: "outline" });
   form.append(save, message);
   const lines = (key: string) => inputs[key].value.split("\n").map((value) => value.trim()).filter(Boolean);
@@ -1317,9 +1317,17 @@ async function renderBrandEvidence() {
   let busy = false;
   const show = async () => {
     const version = ++generation;
+    if (checkButton) checkButton.disabled = true;
+    if (collectButton) collectButton.disabled = true;
     const projectId = select.value;
     const url = new URL(window.location.href); url.searchParams.set("project", projectId); window.history.replaceState(null, "", url);
-    const view = await api(brandEvidencePath(projectId));
+    replace("brand-evidence", empty("Reading saved brand evidence…"));
+    let view: JsonRecord;
+    try { view = await api(brandEvidencePath(projectId)); }
+    catch {
+      if (version === generation && projectId === select.value) replace("brand-evidence", empty("Brand evidence unavailable"));
+      return;
+    }
     if (version !== generation || projectId !== select.value) return;
     const project = projects.find((item) => item.projectId === projectId)!;
     if (view.profile && !profiles.some((profile) => profile.projectId === projectId)) profiles.push(view.profile);
@@ -1330,32 +1338,33 @@ async function renderBrandEvidence() {
       checkButton.disabled = busy || !view.readiness?.api?.ready || !(view.prompts ?? []).length || !project.active;
       checkButton.title = view.readiness?.api?.reason ?? "Run saved prompts through the configured API model";
     }
-    if (collectButton) collectButton.disabled = busy || !view.profile || !project.active;
+    if (collectButton) { collectButton.disabled = busy || !view.profile || !project.active || view.readiness?.community?.ready === false; collectButton.title = view.readiness?.community?.ready === false ? "Community collection unavailable for this project or runtime" : "Collect public community and website evidence"; }
+    const refreshCurrent = async () => { if (version === generation && projectId === select.value) await show(); };
     const growthSlot = element("div", {}, ["Reading saved growth cycle…"]);
     replace("brand-evidence", element("div", { class: "brand-evidence" }, [
       brandEvidenceSummary(view),
       brandEvidenceProfile(view.profile),
-      createUiControl("details", { class: "brand-evidence__group" }, [createUiControl("summary", {}, [document.body.dataset.fleetPreview === "true" ? "Saved community research" : "Find communities and prepare a contribution"]), element("div", { class: "disclosure-content" }, [brandCommunityComposer(projectId, view, project, show)])]),
-      brandEvidenceSetup(projectId, view, project, show),
+      createUiControl("details", { class: "brand-evidence__group" }, [createUiControl("summary", {}, [document.body.dataset.fleetPreview === "true" ? "Saved community research" : "Find communities and prepare a contribution"]), element("div", { class: "disclosure-content" }, [brandCommunityComposer(projectId, view, project, refreshCurrent)])]),
+      brandEvidenceSetup(projectId, view, project, refreshCurrent),
       view.profile && !view.readiness?.api?.ready ? element("p", { class: "measurement-boundary-note" }, ["API checks need an available model connection. Web evidence and saved history remain available."]) : null,
       brandEvidenceGroup("Collection history", (view.collections ?? []).length, brandCollectionHistory(view.collections ?? [])),
       brandWebsiteEvidence(view.collections ?? []),
       brandEvidenceGroup("Answers", (view.observations ?? []).length, (view.observations ?? []).length
-        ? element("div", { class: "brand-evidence__items" }, view.observations.slice(0, 25).map((observation: JsonRecord) => brandEvidenceObservation(projectId, observation, show)))
+        ? element("div", { class: "brand-evidence__items" }, view.observations.slice(0, 25).map((observation: JsonRecord) => brandEvidenceObservation(projectId, observation, refreshCurrent)))
         : element("p", { class: "brand-evidence__empty" }, ["No answers recorded for this project."])),
-      brandEvidenceGroup("Follow-ups", (view.actions ?? []).length, brandEvidenceActions(projectId, view.actions ?? [], show)),
+      brandEvidenceGroup("Follow-ups", (view.actions ?? []).length, brandEvidenceActions(projectId, view.actions ?? [], refreshCurrent)),
       brandEvidenceGroup("Community findings", (view.findings ?? []).length, (view.findings ?? []).length
-        ? element("div", { class: "brand-evidence__items" }, view.findings.slice(0, 25).map((finding: JsonRecord) => brandEvidenceFinding(projectId, finding, show)))
+        ? element("div", { class: "brand-evidence__items" }, view.findings.slice(0, 25).map((finding: JsonRecord) => brandEvidenceFinding(projectId, finding, refreshCurrent)))
         : element("p", { class: "brand-evidence__empty" }, ["No matching Hacker News or Reddit findings recorded. Check collection history for source availability."])),
       brandEvidenceGroup("Check history", (view.checks ?? []).length, brandEvidenceChecks(view.checks ?? [])),
       element("section", { class: "brand-evidence__group" }, [element("h3", {}, ["Growth cycle"]), growthSlot]),
     ]));
     try {
-      const growth = await brandGrowth(projectId, show);
+      const growth = await brandGrowth(projectId, refreshCurrent);
       if (version === generation && projectId === select.value) growthSlot.replaceChildren(growth);
     } catch { growthSlot.textContent = "Saved growth cycle unavailable."; }
   };
-  select.onchange = () => { if (status) status.textContent = ""; void show().catch(() => replace("brand-evidence", empty("Brand evidence unavailable"))); };
+  select.onchange = () => { if (status) status.textContent = ""; void show(); };
   const run = async (kind: "checks" | "collect") => {
     const projectId = select.value; busy = true;
     if (checkButton) checkButton.disabled = true;
@@ -1365,7 +1374,7 @@ async function renderBrandEvidence() {
     try {
       const result = await api(brandEvidencePath(projectId, `/${kind}`), { method: "POST", body: "{}" });
       if (status) status.textContent = kind === "checks" ? (result.reason ?? result.summary ?? result.status)
-        : `Collection ${result.status} · ${(result.results ?? []).filter((item: JsonRecord) => item.status === "completed").length} successful searches. See source details below.`;
+        : `Community ${result.status} · ${(result.results ?? []).filter((item: JsonRecord) => item.status === "completed").length} successful searches · Website ${result.website?.status ?? "unavailable"}. See source details below.`;
     } catch (error) { if (status) status.textContent = error instanceof Error ? error.message : "Unavailable"; }
     finally { busy = false; select.disabled = false; await show(); }
   };

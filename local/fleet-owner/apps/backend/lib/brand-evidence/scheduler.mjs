@@ -1,3 +1,6 @@
+import { isCurrentPortfolioProject } from '../dashboard-backend/domain-scope.mjs';
+import { dueCommunityProjects } from './schedule-core.mjs';
+export { dueCommunityProjects };
 import { collectCommunityEvidence, collectWebsiteEvidence } from './collection.mjs';
 import { runApiModelCheck, dueProjects } from './runner.mjs';
 
@@ -25,16 +28,6 @@ export function refreshBrandEvidence({ store, projectId, scope = 'all', ...optio
   return work;
 }
 
-export function dueCommunityProjects(store, { now = new Date().toISOString() } = {}) {
-  return store.listProfiles().filter((profile) => {
-    if (!profile.schedule) return false;
-    if (profile.schedule === 'weekly' && new Date(now).getUTCDay() !== 1) return false;
-    const last = store.listCollections(profile.projectId).find((run) => run.source !== 'website');
-    const elapsed = last ? Date.parse(now) - Date.parse(last.startedAt) : Infinity;
-    return elapsed >= (profile.schedule === 'daily' ? 23 * 3_600_000 : 6 * 86_400_000);
-  }).map((profile) => profile.projectId);
-}
-
 export function dueBrandProjects(store, options = {}) {
   const api = new Set(dueProjects(store, options));
   const community = new Set(dueCommunityProjects(store, options));
@@ -51,8 +44,7 @@ export function startBrandEvidenceScheduler({
   const attempted = new Map();
   async function runTick() {
     {
-      const current = new Set(projectsProvider().filter((p) =>
-        ['primary', 'active'].includes(p.lifecycle?.status ?? p.status)).map((p) => p.id));
+      const current = new Set(projectsProvider().filter(isCurrentPortfolioProject).map((p) => p.id));
       for (const { projectId, scope } of dueBrandProjects(store, { now: now() })) {
         if (stopped || !current.has(projectId)) continue;
         // Missing AI credentials are skipped, with a bounded hourly retry.
