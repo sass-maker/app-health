@@ -142,7 +142,7 @@ export function geoProjectionForBatch(batch, policy, baseline, previous, now, pr
     const prior = baseline.outcomes?.geoAwareness?.find(row => row.projectId === root.projectId);
     const base = prior?.domain === root.rootDomain && prior.coverage?.scope === 'root-search' ? prior : {
       projectId: root.projectId, domain: root.rootDomain, name: projects.find(project=>project.id===root.projectId)?.name??prior?.name??root.projectId,
-      observedAt:null,queries:root.queries.length,runCount:0,coverage:{scope:'root-search',expected:root.queries.length,observed:0,missing:root.queries.map(query=>query.id),legacy:prior?.coverage?.scope==='legacy-panel'?prior.coverage:null},observations:[],
+      observedAt:null,queries:root.queries.length,runCount:0,coverage:{scope:'root-search',expected:root.queries.length,observed:0,missing:root.queries.map(query=>query.id),legacy:prior?.coverage?.scope==='legacy-panel'?prior.coverage:prior?.coverage?.legacy??null},observations:[],
     };
     const latest = previous.find(row => row.projectId === root.projectId && row.domain === root.rootDomain) ?? base;
     const samePanel = matchesPanel(latest, root);
@@ -247,6 +247,12 @@ export async function replayAcceptedGeoBatch(bucket,store,identity,seedDigest,in
   return {...run,created:false};
 }
 
+function withRetainedHistory(latest,historical,baseline){
+  const hosted=[latest.retainedGeo,historical].filter(row=>row?.hostedImport?.date);
+  const retained=hosted.sort((a,b)=>b.hostedImport.date.localeCompare(a.hostedImport.date))[0]
+    ??latest.retainedGeo??historical??historicalReading(baseline);
+  return retained?{...latest,retainedGeo:retained}:latest;
+}
 export function overlayHostedGeo(store, payload, now = new Date().toISOString(), configuredPolicyDigest, projects=[]) {
   const current = state(store), runtime=store.getMetadata('cloud:runtime')?.value;
   if(ownerEnvironment(runtime?.ownerStoreId)!=='production'||!validDigest(runtime?.productionSeedDigest))return payload;
@@ -268,11 +274,11 @@ export function overlayHostedGeo(store, payload, now = new Date().toISOString(),
     if(latest){
       const comparable=matchesPanel(row,{rootDomain:latest.domain,queries:latest.observations.map(query=>({id:query.qid,text:query.query}))});
       if(!comparable||Date.parse(latest.observedAt)>(Date.parse(row.observedAt)||0))
-        return {...latest,...(historical||!comparable?{retainedGeo:historical??latest.retainedGeo??historicalReading(row)}:{})};
+        return withRetainedHistory(latest,historical,comparable?null:row);
     }
     return historical??row;
   });
-  for(const [id,row] of currentRows)if(!seen.has(id)){geoAwareness.push(row);seen.add(id);}
+  for(const [id,row] of currentRows)if(!seen.has(id)){geoAwareness.push(withRetainedHistory(row,historicalRows.get(id),null));seen.add(id);}
   for(const [id,row] of historicalRows)if(!seen.has(id))geoAwareness.push(row);
   const rootBatch = { date:latest.date,digest:latest.digest,policyDigest:latest.policyDigest,observations:latest.observations,roots:latest.roots,observedAt:latest.observedAt,acceptedAt:latest.acceptedAt,provenance:latest.provenance,scope:active?latest.scope:'historical-policy',coverage:{expected:latest.observations,observed:latest.observations,complete:true},
     state: !active?'historical':observationFreshness(latest.observedAt, now, EVIDENCE_POLICIES.geo.maximumAgeMs) === 'current' ? 'fresh' : 'stale' };
