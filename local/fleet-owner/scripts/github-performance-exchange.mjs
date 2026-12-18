@@ -9,7 +9,7 @@ if (!['targets','observations','artifacts'].includes(mode) || !file || originUrl
   throw new Error('Collector exchange needs an exact HTTPS origin, mode and private file');
 }
 const family=process.env.FLEET_COLLECTOR_FAMILY??'performance';
-if(!['performance','domains','search','seo-audit','sitemap-inventory'].includes(family))throw new Error('Unknown collector family');
+if(!['performance','domains','search','seo-audit','sitemap-inventory','ui-source'].includes(family))throw new Error('Unknown collector family');
 if(mode==='artifacts'&&(family!=='sitemap-inventory'||!receiptFile))throw new Error('Inventory artifact publication needs a receipt file');
 const method = mode === 'targets' ? 'GET' : 'POST';
 const path = `/_internal/fleet-collectors/${family}/${mode}`;

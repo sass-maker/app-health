@@ -355,6 +355,38 @@ and observed timestamps. The Search surface shows current inventory separately
 from historical Google Page Indexing and URL Inspection cohorts. Authenticated
 Google inspection follow-up requires its own qualified provider collector.
 
+## Production committed UI source evidence
+
+The weekly `fleet-production-ui-source.yml` workflow is enabled by
+`FLEET_PRODUCTION_UI_SOURCE=enabled` as a repository-level variable. The job runs
+in the protected production environment.
+Its exact GitHub OIDC identity can access only the GET `ui-source/targets` and
+POST `ui-source/observations` suffixes of `/_internal/fleet-collectors`. Configure
+those exact machine paths independently of owner browser authentication. The
+source revision in the upload must match the signed workflow commit.
+
+Set `SITE_HEALTH_PRODUCTION_UI_TARGETS_DIGEST` to the canonical SHA-256 of the
+owner-qualified `app-health.production-ui-source-targets.v1` document and place
+that document in `COLLECTOR_TARGETS` at
+`collectors/<production identity>/<seed digest>/ui-source-targets-<digest>.json`.
+It binds to the active seed's catalog revision, exact active project identities,
+public GitHub repository URLs, independently verified immutable repository IDs,
+source prefixes and exclusions, and the pinned shared source scanner revision.
+The document is private operational evidence. A changed policy receives a new
+digest and exchange key. Existing production seed data does not need replacement.
+
+The runner verifies current public visibility and identity using GitHub metadata,
+then clones committed main source anonymously without checking out or executing
+consumer repositories. It uses four concurrent scans, a 512 MiB per repository
+and 3 GiB aggregate metadata size budget, bounded subprocess time and output, and
+one weekly run. The exact App Health workflow commit is measured using the
+existing page-source audit and pinned parser. No provider keys or metered models
+are required. Uploads are limited to 512 KiB, and merged exchange and durable state to
+1,100,000 bytes. The exchange keeps the latest attempt and latest qualified
+per-project evidence, with an independent retained page audit. Failures retain
+previous values and their dates with explicit stale status. Measurements describe
+source call sites; runtime visual coverage remains a separate observation.
+
 ## Historical migration archives
 
 The verified production import can expose the two immutable, private migration

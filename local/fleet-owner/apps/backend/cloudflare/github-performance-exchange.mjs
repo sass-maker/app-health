@@ -3,6 +3,7 @@ import { inventoryArtifactLimit,validateInventoryArtifact } from './sitemap-inve
 import { hostedCollectorSeed, ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
 import { collectorFamilies, boundedCollectorBatch, collectorFeedLimit, collectorManifestLimit, qualifiedCollectorFeed, validateCollectorManifest, performanceAttemptHistory } from './staging-collector-feed.mjs';
 import { jsonResponse, readJson } from './http.mjs';
+import { uiSourceExchange } from './ui-source-feed.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 
 const issuer = 'https://token.actions.githubusercontent.com';
@@ -22,6 +23,7 @@ export const collectorAudience = (origin, method, pathname) => `${origin}${pathn
 
 function lane(identity,family) {
   const tier = ownerEnvironment(identity);
+  if(family==='ui-source')return tier==='production'?{environment:'fleet-production',workflow:`${repository}/.github/workflows/fleet-production-ui-source.yml@${ref}`}:null;
   if (!tier||!collectorFamilies.includes(family)) return null;
   const file=family==='performance'?(tier==='staging'?'fleet-staging-collectors.yml':'fleet-production-performance.yml'):
     `fleet-${tier}-${family==='domains'?'domain-rating':family==='search'?'search-console':family==='seo-audit'?'seo-audit':'sitemap-inventory'}.yml`;
@@ -39,7 +41,7 @@ export async function verifyCollectorToken(token, { origin, method, pathname, id
     const now = Math.floor(Date.now() / 1000);
     const subjects = [`repo:${repository}:environment:${expected.environment}`,
       `repo:sass-maker@${ownerId}/app-health@${repoId}:environment:${expected.environment}`];
-    return payload.aud === audience && subjects.includes(payload.sub)
+    const verified=payload.aud === audience && subjects.includes(payload.sub)
       && payload.repository === repository && payload.repository_id === repoId
       && payload.repository_owner === 'sass-maker' && payload.repository_owner_id === ownerId
       && payload.ref === ref && payload.ref_type === 'branch' && payload.environment === expected.environment
@@ -49,6 +51,8 @@ export async function verifyCollectorToken(token, { origin, method, pathname, id
       && Number.isSafeInteger(payload.iat) && Number.isSafeInteger(payload.nbf) && Number.isSafeInteger(payload.exp)
       && payload.iat >= now - tokenLifetime - clockTolerance && payload.iat <= now + clockTolerance
       && payload.nbf <= payload.exp && payload.exp > payload.iat && payload.exp - payload.iat <= tokenLifetime;
+    if(family==='ui-source')return verified&&typeof payload.sha==='string'&&/^[a-f0-9]{40}$/.test(payload.sha)?payload.sha:false;
+    return verified;
   } catch (error) {
     if (error instanceof TypeError || ['ERR_JWKS_TIMEOUT', 'ERR_JWKS_INVALID', 'ERR_JOSE_GENERIC'].includes(error?.code)) {
       throw Object.assign(new Error('Collector authentication unavailable'), { statusCode: 503 });
@@ -59,7 +63,7 @@ export async function verifyCollectorToken(token, { origin, method, pathname, id
 
 export async function collectorExchange(request, env, origin) {
   const { pathname, search } = new URL(request.url);
-  const route=pathname.match(/^\/_internal\/fleet-collectors\/(performance|domains|search|seo-audit|sitemap-inventory)\/(targets|observations|artifacts)$/);
+  const route=pathname.match(/^\/_internal\/fleet-collectors\/(performance|domains|search|seo-audit|sitemap-inventory|ui-source)\/(targets|observations|artifacts)$/);
   if(!route||search||(route[2]==='targets'?request.method!=='GET':request.method!=='POST'))return jsonResponse(404,{error:'route not found'});
   const family=route[1];
   if(route[2]==='artifacts'&&family!=='sitemap-inventory')return jsonResponse(404,{error:'route not found'});
@@ -72,11 +76,13 @@ export async function collectorExchange(request, env, origin) {
   }
   const authorization = request.headers.get('authorization');
   const token = authorization?.length <= 16 * 1024 + 7 ? authorization.match(/^Bearer ([A-Za-z0-9._-]+)$/)?.[1] : null;
-  if (!await verifyCollectorToken(token, { origin, method: request.method, pathname, identity, family })) return jsonResponse(401, { error: 'Collector authentication required' });
+  const verified=await verifyCollectorToken(token, { origin, method: request.method, pathname, identity, family });
+  if (!verified) return jsonResponse(401, { error: 'Collector authentication required' });
   const dashboard=env.DASHBOARD.getByName(identity);
   const runtime=await dashboard.runtime();
   const digest = hostedCollectorSeed(env, runtime);
   if (!digest || !env.COLLECTOR_TARGETS || !env.COLLECTOR_EXCHANGE) return jsonResponse(503, { error: 'Collector exchange unavailable' });
+  if(family==='ui-source')return uiSourceExchange(request,env,runtime,verified);
   const targetObject = await env.COLLECTOR_TARGETS.get(`collectors/${identity}/targets.json`);
   if (!targetObject || targetObject.size > collectorManifestLimit) return jsonResponse(503, { error: 'Collector targets unavailable' });
   const stored = validateCollectorManifest(await targetObject.json());

@@ -1,7 +1,9 @@
 import worker, { DashboardState as Dashboard, BrandState as Brand, AppStoreState as AppStore } from '../../../cloudflare/worker.mjs';
 import { durableSqlDatabase, durableTransaction } from '../../../cloudflare/sql-adapter.mjs';
 import { DurableJobs } from '../../../cloudflare/jobs.mjs';
-import { exportStoreSnapshot } from '../../../lib/store-snapshot.mjs';
+import { exportStoreSnapshot,importStoreSnapshot } from '../../../lib/store-snapshot.mjs';
+import { SqlDashboardStore } from '../../../lib/dashboard-backend/store-core.mjs';
+import dashboardSchema from '../../../lib/dashboard-backend/migrations/001-initial.sql';
 import { emptyReadinessState } from '../../../lib/dashboard-backend/readiness-model.mjs';
 import { commitOwnerWorkspaceRecord } from '../../../cloudflare/owner-workspaces.mjs';
 import { DurableObject } from 'cloudflare:workers';
@@ -15,7 +17,15 @@ export class DashboardState extends Dashboard {
   idle(){return this.lastAlarm??Promise.resolve();}
   alarmAt(){return this.ctx.storage.getAlarm();}
   async startPinned(input){const runtime=this.runtime();const catalog=(await this.env.EVIDENCE.get(`evidence/catalog/${runtime.catalog.digest}.json`));return this.enqueueHttp(input,runtime,(await catalog.json()).payload.projects);}
-  async parkMcpProbeAlarm(){await this.idle();await this.ctx.storage.deleteAlarm();return this.ctx.storage.getAlarm();}
+  prepareMcpColdProbe(snapshot){
+    if(this.env.TEST_PARK_BACKGROUND_ALARMS!=='1')throw new Error('Synthetic probe configuration required');
+    const transaction=durableTransaction(this.ctx.storage);
+    new SqlDashboardStore({database:this.database,transaction,migrationSql:dashboardSchema});
+    importStoreSnapshot(this.database,transaction,snapshot,'dashboard');
+    this.database.exec("CREATE TABLE _cloud_schedules(family TEXT PRIMARY KEY,next_due INTEGER NOT NULL,cadence INTEGER NOT NULL)");
+    this.database.prepare("INSERT INTO _cloud_schedules VALUES(?,?,?)").run('clarity',123456,86400000);
+    return true;
+  }
   failDashboardInitialization(){
     const exec=this.database.exec.bind(this.database);
     this.database.exec=sql=>{if(sql.includes("CREATE TABLE IF NOT EXISTS _cloud_publications"))throw new Error("Synthetic schema failure");return exec(sql);};

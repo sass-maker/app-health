@@ -1,3 +1,4 @@
+import { uiSourceMetadataKey,overlayUiSource,hostedUiCoverage,reconcileUiSourceFeed } from './ui-source-feed.mjs';
 import { DurableObject } from 'cloudflare:workers';
 import dashboardSchema from '../lib/dashboard-backend/migrations/001-initial.sql';
 import brandSchema from '../lib/brand-evidence/schema.sql';
@@ -136,6 +137,19 @@ export class DashboardState extends StoreState {
     const references=await this.#inventoryExchangeReferences(seedDigest);
     for(const candidate of candidates)await this.#retireInventory(seedDigest,candidate,references);
   });}
+  applyUiSourceFeed(manifestDigest,feed){
+    return this.transaction(()=>{
+      const runtime=this.runtime(),seedDigest=hostedCollectorSeed(this.env,runtime);
+      if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!seedDigest||manifestDigest!==this.env.SITE_HEALTH_PRODUCTION_UI_TARGETS_DIGEST||feed.attempt?.seedDigest!==seedDigest||feed.attempt?.stageId!==this.env.OWNER_STORE_ID||feed.attempt?.manifestDigest!==manifestDigest)fail('UI source publication unavailable',403);
+      const current=this.dashboardStore().getMetadata(uiSourceMetadataKey)?.value;
+      if(current?.attempt?.manifestDigest===manifestDigest&&Date.parse(current.attempt.finishedAt)>=Date.parse(feed.attempt.finishedAt))return false;
+      this.dashboardStore().setMetadata(uiSourceMetadataKey,reconcileUiSourceFeed(current,feed),{now:feed.attempt.finishedAt});return true;
+    });
+  }
+  async uiSourceProjection(runtime,projects,store=this.dashboardStore()){
+    const baseline=(await readEvidence(this.env.EVIDENCE,runtime.uiLibrary,'ui-library')).payload;
+    return overlayUiSource(baseline,store.getMetadata(uiSourceMetadataKey)?.value,this.env.SITE_HEALTH_PRODUCTION_UI_TARGETS_DIGEST,this.now(),projects);
+  }
   collectorAttempt(seedDigest,family){
     if(hostedCollectorSeed(this.env,this.runtime())!==seedDigest||!collectorFamilies.includes(family))return null;
     return this.dashboardStore().getMetadata(`cloud:staging-attempt:${family}`)?.value??null;
@@ -312,7 +326,7 @@ export class DashboardState extends StoreState {
     if(runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(store,this.env.EVIDENCE,selected,runtime,at)};}catch{/* Retained seed remains available. */}}
     const httpEvidence=await httpReadinessObservations(store,this.env.EVIDENCE,selected,payload.readinessObservations??[],false);
     const full=buildReadinessProjection({...projections,projects:selected,
-      uiCoverage:runtime.uiLibrary?(await readEvidence(this.env.EVIDENCE,runtime.uiLibrary,'ui-library')).payload.coverage:null,
+      uiCoverage:runtime.uiLibrary?await this.uiSourceProjection(runtime,selected,store):null,coverageProvider:hostedUiCoverage,
       generatedAt:at,observations:[...readinessObservations(selected,payload,clarityByProject),...httpEvidence]});
     return mcpReadinessResult(full,args);
   }
@@ -370,7 +384,7 @@ export class DashboardState extends StoreState {
     const clarity = url.pathname.match(/^\/v1\/projects\/([^/]+)\/clarity$/);
     if (clarity) { const id = decodeURIComponent(clarity[1]); if (!projects.some(p => p.id === id)) fail('project not found',404); return jsonResponse(200, await liveClarityProjection(this.dashboardStore(),this.env.EVIDENCE,id,runtime,this.now())); }
     if (url.pathname === '/v1/ui-library') {
-      const ui = (await readEvidence(this.env.EVIDENCE, runtime.uiLibrary, 'ui-library')).payload;
+      const ui = await this.uiSourceProjection(runtime,projects);
       return jsonResponse(200, url.searchParams.get('summary') === '1' ? { siteHealth: ui.siteHealth ? { total: ui.siteHealth.total, current: ui.siteHealth.current, stale: ui.siteHealth.stale } : null } : ui);
     }
     if (url.pathname === '/v1/capabilities') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.capabilities, 'capabilities')).payload);
@@ -381,7 +395,7 @@ export class DashboardState extends StoreState {
     if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.dashboardStore(),this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}
     const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.dashboardStore(),this.env.EVIDENCE,projections.projects,payload.readinessObservations??[],this.activeWriter()):[];
     if (url.pathname === '/v1/readiness') return jsonResponse(200, buildReadinessProjection({ ...projections,
-      uiCoverage: runtime?.uiLibrary ? (await readEvidence(this.env.EVIDENCE, runtime.uiLibrary, 'ui-library')).payload.coverage : null,
+      uiCoverage: runtime?.uiLibrary ? await this.uiSourceProjection(runtime,projections.projects) : null,coverageProvider:hostedUiCoverage,
       generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...httpEvidence] }));
     const inventoryReceipt=readRefreshReceipt(this.dashboardStore(),'sitemap-inventory');
     const inventorySource=()=>buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:this.now()});
