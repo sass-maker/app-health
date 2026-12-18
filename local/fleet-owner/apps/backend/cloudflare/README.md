@@ -449,6 +449,16 @@ the approved website. Deployed global fetch also enforces [Cloudflare outbound I
 Unavailable sources produce explicit failures and retain prior evidence. The
 private brand interface continues to show saved findings and owner edits.
 
+Bind `FREE_AI` to the same-account `free-ai-gateway` Worker named entrypoint
+`AppHealthGateway` to enable API model checks and owner-requested community
+brief drafting. This binding accepts only App Health model-auto chat requests;
+no custom endpoint or API key is forwarded. Saved prompts retain their original
+daily or weekly cadence (maximum 16 prompts per project run), and drafts retain
+the existing evidence/affiliation checks. A private daily budget reserves before
+each model request (200 calls/day) and honors a provider cooldown; a missing
+binding or unavailable allowance records no new model measurement. Drafts are
+editable private suggestions and no posting endpoint is added.
+
 ## Private Fleet owner MCP reader
 
 The named `FleetOwnerMcp` Worker entrypoint is available only over a named

@@ -1,5 +1,8 @@
 import { SqlBrandEvidenceStore,BrandEvidenceError } from '../lib/brand-evidence/store-core.mjs';
 import { collectCommunityEvidence,collectWebsiteEvidence } from '../lib/brand-evidence/collection-core.mjs';
+import { runApiModelCheck,dueProjects } from '../lib/brand-evidence/runner.mjs';
+import { prepareCommunityBrief } from '../lib/brand-evidence/community-brief-core.mjs';
+import { HostedBrandAiBudget,hostedBrandCheckSource,hostedBrandAsk } from './brand-ai.mjs';
 import { dueCommunityProjects } from '../lib/brand-evidence/schedule-core.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { DurableJobs } from './jobs.mjs';
@@ -41,34 +44,51 @@ export class HostedBrandEvidenceStore extends SqlBrandEvidenceStore {
 }
 export class HostedBrandCadence {
   #active;
-  constructor({store,database,transaction,allowed,catalog,now=()=>Date.now(),fetchImpl=fetch}){
+  constructor({store,database,transaction,env={},allowed,catalog,now=()=>Date.now(),fetchImpl=fetch}){
+    this.env=env;this.aiBudget=new HostedBrandAiBudget(database,transaction,now);
     this.store=store;this.allowed=allowed;this.catalog=catalog;this.now=now;this.fetchImpl=fetchImpl;
     this.database=database;
     this.jobs=new DurableJobs(database,transaction,{now,leaseMs:10*minute,maxBatchAttempts:2});
     database.exec('CREATE TABLE IF NOT EXISTS _cloud_brand_occurrences(scope TEXT NOT NULL,project_id TEXT NOT NULL,last_started INTEGER NOT NULL,PRIMARY KEY(scope,project_id))');
   }
   timestamp(){return new Date(this.now()).toISOString();}
-  async refresh(projectId,scope,trigger='manual',expectedDigest=null){
+  checkSource(profile){return hostedBrandCheckSource(profile,this.env,this.aiBudget);}
+  digest(projectId,scope){const profile=this.store.getProfile(projectId);return scope==='api'?snapshotDigest({profile,prompts:this.store.listPrompts(projectId)}):profileDigest(profile);}
+  sourceOptions(project,projectId,scope,trigger,digest){
+    const assertCurrent=()=>{const latest=this.store.getProfile(projectId);if(this.digest(projectId,scope)!==digest||trigger==='scheduled'&&!latest?.schedule)throw new BrandEvidenceError('Brand collection policy changed',409);};
+    const now=()=>this.timestamp(),authorizeWebsite=value=>approvedBrandWebsite(value,project),collectorFactory=()=>hostedBrandCollector(project,{fetchImpl:this.fetchImpl,assertCurrent,now,allowed:this.allowed});
+    return {now,collectorFactory,assertCurrent,authorizeWebsite,sourceResolver:profile=>this.checkSource(profile),ask:hostedBrandAsk(this.env,this.aiBudget,{allowed:this.allowed,assertCurrent})};
+  }
+  async acquire(projectId,scope,trigger,expectedDigest,work){
     if(!await this.allowed())throw new BrandEvidenceError('Hosted brand collection unavailable; previous evidence retained',503);
-    if(scope!=='community')throw new BrandEvidenceError('Hosted AI checks unavailable; saved evidence retained',503);
     this.store.recoverHostedRuns(this.timestamp());
     const projects=await this.catalog(),project=projects.find(row=>row.id===projectId&&activeProject(row)),profile=this.store.getProfile(projectId);
-    if(!project||!profile)throw new BrandEvidenceError('Current project and brand profile required',404);
-    const digest=profileDigest(profile);
+    if(!project||scope!=='brief'&&!profile)throw new BrandEvidenceError('Current project and brand profile required',404);
+    const digest=this.digest(projectId,scope);
     if(expectedDigest&&expectedDigest!==digest||trigger==='scheduled'&&!scheduleOpen(profile,this.now()))throw new BrandEvidenceError('Brand collection policy changed',409);
     const current=this.#active;
     if(current){
-      if(current.projectId===projectId&&current.scope===scope&&current.digest===digest)return current.promise;
+      if(scope!=='brief'&&current.projectId===projectId&&current.scope===scope&&current.digest===digest)return current.promise;
       throw new BrandEvidenceError('Another hosted brand refresh is running; retry shortly',409);
     }
-    const assertCurrent=()=>{const latest=this.store.getProfile(projectId);if(profileDigest(latest)!==digest||trigger==='scheduled'&&!latest?.schedule)throw new BrandEvidenceError('Brand collection policy changed',409);};
-    const now=()=>this.timestamp(),authorizeWebsite=value=>approvedBrandWebsite(value,project),collectorFactory=()=>hostedBrandCollector(project,{fetchImpl:this.fetchImpl,assertCurrent,now,allowed:this.allowed});
-    const work=(async()=>{
-      assertCurrent();const community=await collectCommunityEvidence({store:this.store,projectId,now,collectorFactory,assertCurrent});
-      assertCurrent();const website=await collectWebsiteEvidence({store:this.store,projectId,now,collectorFactory,assertCurrent,authorizeWebsite});
+    const options=this.sourceOptions(project,projectId,scope,trigger,digest);
+    const promise=Promise.resolve().then(()=>work(options,project)).finally(()=>{this.#active=null;});
+    this.#active={projectId,scope,digest,promise};return promise;
+  }
+  refresh(projectId,scope,trigger='manual',expectedDigest=null){
+    if(!['community','api'].includes(scope))throw new BrandEvidenceError('Unsupported hosted brand scope');
+    return this.acquire(projectId,scope,trigger,expectedDigest,async options=>{
+      if(scope==='api')return {projectId,api:await runApiModelCheck({store:this.store,projectId,trigger,env:this.env,...options,maxPrompts:16,stopOnError:error=>error?.code==='HOSTED_AI_UNAVAILABLE'})};
+      options.assertCurrent();const community=await collectCommunityEvidence({store:this.store,projectId,...options});
+      options.assertCurrent();const website=await collectWebsiteEvidence({store:this.store,projectId,...options});
       return {projectId,community,website};
-    })().finally(()=>{this.#active=null;});
-    this.#active={projectId,scope,digest,promise:work};return work;
+    });
+  }
+  brief(projectId,url){
+    return this.acquire(projectId,'brief','manual',null,async(options,project)=>{
+      approvedBrandWebsite(url,project);
+      return prepareCommunityBrief({store:this.store,projectId,url,env:this.env,...options});
+    });
   }
   async step(setRecovery){
     if(!await this.allowed())return null;
@@ -78,14 +98,15 @@ export class HostedBrandCadence {
     let claimed=this.jobs.claim();
     if(claimed?.exhausted)return this.now()+minute;
     if(!claimed){
-      const due=dueCommunityProjects(this.store,{now:this.timestamp()}).filter(id=>current.has(id));
-      for(const projectId of due){
+      const due=[...dueCommunityProjects(this.store,{now:this.timestamp()}).map(projectId=>({projectId,scope:'community'})),...dueProjects(this.store,{now:this.timestamp()}).map(projectId=>({projectId,scope:'api'}))].filter(row=>current.has(row.projectId));
+      for(const {projectId,scope} of due){
         const profile=this.store.getProfile(projectId);if(!profile?.schedule)continue;
-        const previous=this.database.prepare('SELECT last_started FROM _cloud_brand_occurrences WHERE scope=? AND project_id=?').get('community',projectId);
+        if(scope==='api'&&(!this.checkSource(profile).ready||!this.store.listPrompts(projectId).length||this.store.listPrompts(projectId).length>16))continue;
+        const previous=this.database.prepare('SELECT last_started FROM _cloud_brand_occurrences WHERE scope=? AND project_id=?').get(scope,projectId);
         const cadence=profile.schedule==='daily'?23*hour:6*24*hour;
         if(previous&&this.now()-previous.last_started<cadence)continue;
-        const digest=profileDigest(profile),started=this.now(),input={family:'brand-community',projectId,scope:'community',profileDigest:digest};
-        const job=this.jobs.start(input,`brand:community:${projectId}:${started}`,()=>this.database.prepare('INSERT INTO _cloud_brand_occurrences VALUES(?,?,?) ON CONFLICT(scope,project_id) DO UPDATE SET last_started=excluded.last_started').run('community',projectId,started));
+        const digest=this.digest(projectId,scope),started=this.now(),input={family:`brand-${scope}`,projectId,scope,profileDigest:digest};
+        const job=this.jobs.start(input,`brand:${scope}:${projectId}:${started}`,()=>this.database.prepare('INSERT INTO _cloud_brand_occurrences VALUES(?,?,?) ON CONFLICT(scope,project_id) DO UPDATE SET last_started=excluded.last_started').run(scope,projectId,started));
         if(job.phase==='queued'||job.phase==='running'){claimed=this.jobs.claim();if(claimed)break;}
       }
     }
@@ -94,9 +115,9 @@ export class HostedBrandCadence {
     await setRecovery(this.now()+10*minute);
     try{
       const profile=this.store.getProfile(job.projectId);
-      if(!current.has(job.projectId)||!scheduleOpen(profile,this.now())||profileDigest(profile)!==job.profileDigest){this.jobs.finish(job.runId,token,{state:'failed',summary:'Owner brand policy changed'});return this.now()+minute;}
+      if(!current.has(job.projectId)||!scheduleOpen(profile,this.now())||this.digest(job.projectId,job.scope)!==job.profileDigest){this.jobs.finish(job.runId,token,{state:'failed',summary:'Owner brand policy changed'});return this.now()+minute;}
       const result=await this.refresh(job.projectId,job.scope,'scheduled',job.profileDigest);
-      const statuses=[result.community?.status,result.website?.status];
+      const statuses=job.scope==='api'?[result.api?.status]:[result.community?.status,result.website?.status];
       const complete=statuses.every(status=>['completed','skipped'].includes(status))&&statuses.includes('completed');
       this.jobs.finish(job.runId,token,{state:complete?'succeeded':'failed',summary:complete?'Hosted brand evidence collected':statuses.every(status=>status==='skipped')?'No eligible public sources configured':'One or more public sources unavailable; previous evidence retained'});
     }catch(error){

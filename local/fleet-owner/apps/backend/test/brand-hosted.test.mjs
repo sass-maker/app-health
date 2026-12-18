@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { DatabaseSync } from 'node:sqlite';
+import { HostedBrandAiBudget } from '../cloudflare/brand-ai.mjs';
 import { Miniflare } from 'miniflare';
 import { evidenceReference,writeEvidence } from '../cloudflare/evidence.mjs';
 import { approvedBrandWebsite } from '../cloudflare/brand-http.mjs';
@@ -29,22 +31,22 @@ test('approved website hosts and owned path scopes exclude redirects, aliases ou
 test('actual Workerd brand routes and durable schedule retain evidence on public source failure, opt-out and interrupted runs',async()=>{
  const root=await mkdtemp(join(tmpdir(),'app-health-brand-hosted-')),bundle=join(root,'worker.mjs');
  await build({absWorkingDir:packageRoot,entryPoints:['apps/backend/test/fixtures/cloudflare/brand-worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
- let hits=0,reddit=0,website=0,snapshotGets=0,snapshotMode=false,redirectWebsite=false,blockedRelease,blockedAdmit,blockNext=false;
+ let hits=0,reddit=0,website=0,snapshotGets=0,snapshotMode=false,redirectWebsite=false,briefMode=false,blockedRelease,blockedAdmit,blockNext=false;
  const options={modules:true,modulesRoot:root,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],durableObjects:{DASHBOARD:{className:'DashboardState',useSQLite:true},BRAND:{className:'BrandState',useSQLite:true}},durableObjectsPersist:join(root,'objects'),r2Buckets:['EVIDENCE'],r2Persist:join(root,'evidence'),bindings:binding,outboundService:async request=>{
    const url=new URL(request.url);assert.equal(request.method,'GET');
    if(url.hostname==='hn.algolia.com'){
      hits++;if(blockNext){blockNext=false;blockedAdmit();await new Promise(resolve=>{blockedRelease=resolve;});}
      return Response.json({hits:[{objectID:'fixture-thread',title:'Discussion of Example Product',story_text:'Public Example Product evidence',created_at:'2026-12-11T00:00:00.000Z',points:2}]});
    }
-   if(url.hostname==='reddit-insights.highsignal.app'){if(url.pathname.endsWith('/catalog')&&snapshotMode)return Response.json({schema:'reddit-insights.catalog.v1',entries:['saas','webdev'].map(subreddit=>({subreddit,date:'2026-12-21',source:{revision:'a'.repeat(12)},expiresAt:'2026-12-28T00:00:00Z',capturedAt:'2026-12-21T00:00:00Z'}))});snapshotGets++;return new Response('rate limited',{status:429});}
-   if(url.hostname==='www.reddit.com'){reddit++;return new Response('blocked',{status:429});}
+   if(url.hostname==='reddit-insights.highsignal.app'){if(url.pathname.endsWith('/catalog')&&briefMode)return Response.json({schema:'reddit-insights.catalog.v1',entries:[]});if(url.pathname.endsWith('/catalog')&&snapshotMode)return Response.json({schema:'reddit-insights.catalog.v1',entries:['saas','webdev'].map(subreddit=>({subreddit,date:'2026-12-21',source:{revision:'a'.repeat(12)},expiresAt:'2026-12-28T00:00:00Z',capturedAt:'2026-12-21T00:00:00Z'}))});snapshotGets++;return new Response('rate limited',{status:429});}
+   if(url.hostname==='www.reddit.com'){reddit++;if(briefMode){if(url.pathname.endsWith('about.json'))return Response.json({data:{display_name:'SaaS',public_description:'Software teams'}});if(url.pathname.endsWith('about/rules.json'))return Response.json({rules:[{short_name:'Be useful',description:'Disclose affiliations.'}]});if(url.pathname.endsWith('search.json'))return Response.json({data:{children:[{data:{id:'thread-1',title:'How do teams keep alerts useful?',selftext:'We need practical advice.',permalink:'/r/SaaS/comments/thread1/useful/',created_utc:Date.parse('2026-12-21T00:00:00.000Z')/1000-3600,num_comments:3}}]}});}return new Response('blocked',{status:429});}
    if(url.href===project.websiteUrl){website++;if(redirectWebsite)return new Response(null,{status:302,headers:{location:'https://private.example/'}});return new Response('<html><head><title>Example Product</title><meta name="description" content="A useful product"></head><body><h1>Example Product</h1><script>Hidden secret text</script><p>Public product description.</p></body></html>',{headers:{'content-type':'text/html; charset=utf-8'}});}
    throw Error('Unexpected public source request');
  }};
  let mf=new Miniflare(options);
  const call=(suffix='',method='GET',body)=>mf.dispatchFetch(origin+path+suffix,{method,headers:{'content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
  const control=async(method,...args)=>{const response=await mf.dispatchFetch(origin+'/__test',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({method,args})});const value=await response.json();assert.equal(response.status,200,JSON.stringify(value));return value.result;};
- const restart=async overrides=>{await mf.dispose();mf=new Miniflare({...options,bindings:{...binding,...overrides}});};
+ const restart=async(overrides,serviceBindings)=>{await mf.dispose();mf=new Miniflare({...options,bindings:{...binding,...overrides},...(serviceBindings?{serviceBindings}:{})});};
  try{
    const bucket=await mf.getR2Bucket('EVIDENCE');await writeEvidence(bucket,evidence);
    await control('clock',Date.parse('2026-12-07T00:00:00.000Z'));
@@ -53,7 +55,7 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
    assert.equal(result.status,'partial');assert.equal(result.website.status,'completed');assert.equal(result.website.payload.title,'Example Product');assert.ok(result.website.payload.matchedTerms.includes('Example Product'));assert.doesNotMatch(result.website.payload.textExcerpt,/Hidden secret/);
    assert.equal(hits,1);assert.equal(reddit,1);assert.equal(website,1);
    const saved=await (await call()).json();assert.equal(saved.findings.length,1);assert.equal(saved.readiness.community.ready,true);
-   assert.equal((await call('/checks','POST',{})).status,503);
+   const missingModel=await (await call('/checks','POST',{})).json();assert.equal(missingModel.status,'skipped');assert.match(missingModel.reason,/gateway unavailable/);
    await control('clock',Date.now()+60_000);assert.equal(await control('scheduleHostedBrand'),true);assert.ok(await control('parkedAlarm'));await control('clock',Date.parse('2026-12-14T00:00:00.000Z'));
    redirectWebsite=true;
    await control('step');assert.equal(hits,2);assert.equal(website,2);assert.equal(reddit,2);
@@ -79,9 +81,33 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
    const rejected=await (await call('/collect','POST',{})).json();assert.equal(rejected.website.status,'error');assert.equal((await call('/profile','PUT',{...profile,schedule:null})).status,200);assert.doesNotMatch(JSON.stringify((await (await call()).json()).collections),/synthetic-secret/);
    snapshotMode=true;assert.equal((await call('/profile','PUT',{...profile,schedule:null,communities:['saas','webdev']})).status,200);await call('/collect','POST',{});assert.equal(snapshotGets,1);snapshotMode=false;
    const websiteBefore=website;assert.equal((await call('/profile','PUT',{...profile,brandName:'X',schedule:'daily'})).status,200);await control('clock',Date.parse('2026-12-23T00:00:00Z'));await control('step');assert.equal(website,websiteBefore+1);await control('clock',Date.parse('2026-12-23T01:00:00Z'));await control('step');assert.equal(website,websiteBefore+1);
+   let gatewayCalls=0,rateLimited=false;
+   const gateway=async request=>{
+     assert.equal(request.url,'https://fleet-gateway.internal/v1/chat/completions');assert.equal(request.method,'POST');assert.equal(request.headers.get('x-gateway-project-id'),'app-health');assert.equal(request.headers.get('authorization'),null);assert.equal(request.headers.get('x-gateway-force-model'),null);
+     const body=await request.json();assert.equal(body.project_id,'app-health');assert.equal(body.model,'auto');assert.equal(body.stream,false);assert.ok(body.max_tokens<=2400);gatewayCalls++;
+     if(rateLimited)return new Response('quota',{status:429,headers:{'retry-after':'3600'}});
+     let content='Example Product is a useful option.';
+     if(body.response_format){const context=JSON.parse(body.messages.at(-1).content);content=JSON.stringify(context.task.includes('Analyze this website')?{brandName:'Example Product',summary:'Public product description',targetCustomer:'Software teams',keywords:['alerts'],prompts:[],communities:[{name:'SaaS',reason:'Software teams'}]}:{posts:[{subreddit:'SaaS',title:'Useful alerts',body:'I maintain Example Product. Keep alerts useful.'}],comments:[{threadId:'thread-1',fitReason:'The thread asks about alerts.',relevance:5,body:'Start with a clear alert threshold.'}]});}
+     return Response.json({model:'fixture-free-model',choices:[{message:{content}}]});
+   };
+   await restart({}, {FREE_AI:gateway});await control('clock',Date.parse('2026-12-21T00:00:00.000Z'));
+   assert.equal((await call('/profile','PUT',{...profile,schedule:null})).status,200);assert.equal((await call('/prompts','POST',{promptText:'Which monitoring product is useful?'})).status,201);
+   const checked=await (await call('/checks','POST',{})).json();assert.equal(checked.status,'completed');assert.equal(checked.completed,1);assert.equal(gatewayCalls,1);
+   assert.equal((await (await call()).json()).readiness.api.ready,true);
+   redirectWebsite=false;briefMode=true;
+   const brief=await (await call('/community-brief','POST',{url:project.websiteUrl})).json();assert.equal(brief.status,'completed');assert.equal(brief.drafts.length,2);assert.equal(brief.provider,'free-ai');assert.equal(gatewayCalls,4);
+   assert.equal((await call('/prompts','POST',{promptText:'What is another use?'})).status,201);
+   rateLimited=true;const quota=await (await call('/checks','POST',{})).json();assert.equal(quota.attempted,1);assert.equal(quota.failed,1);assert.equal(gatewayCalls,5);
+   assert.equal((await (await call('/checks','POST',{})).json()).status,'skipped');assert.equal(gatewayCalls,5);
+
    const anotherInterrupted=await control('interrupted');
 
    const callsBeforeDisabled=hits;await restart({SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS:'0'});assert.equal(await control('scheduleHostedBrand'),false);const disabledView=await (await call()).json();assert.equal(disabledView.collections.find(row=>row.id===anotherInterrupted).status,'error');assert.equal((await call('/collect','POST',{})).status,503);assert.equal(hits,callsBeforeDisabled);
    await restart({SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:'0'.repeat(64)});assert.equal((await call('/collect','POST',{})).status,503);
  }finally{await mf.dispose();}
+});
+
+test('hosted AI budget reserves before calls, persists daily cap and honors cross-midnight cooldown',()=>{
+ const db=new DatabaseSync(':memory:');let now=Date.parse('2026-12-20T23:59:30.000Z');const transaction=work=>{db.exec('BEGIN');try{const result=work();db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}};
+ try{const budget=new HostedBrandAiBudget(db,transaction,()=>now);for(let i=0;i<200;i++)budget.reserve();assert.equal(budget.available(),false);assert.throws(()=>budget.reserve(),/allowance/);budget.block('3600');now+=60_000;assert.equal(budget.available(),false);now+=3_600_000;assert.equal(budget.available(),true);budget.reserve();assert.equal(budget.state().calls,1);}finally{db.close();}
 });

@@ -519,7 +519,7 @@ export class BrandState extends StoreState {
     super(ctx, env); this.kind='brand';
     this.store = new HostedBrandEvidenceStore({ database:this.database, transaction:this.transaction, schemaSql:brandSchema });
     this.growth = new GrowthCycleStore(this.store);
-    this.brandCadence=new HostedBrandCadence({store:this.store,database:this.database,transaction:this.transaction,allowed:()=>this.hostedBrandAllowed(),catalog:()=>this.hostedBrandCatalog(),now:()=>this.brandNow()});
+    this.brandCadence=new HostedBrandCadence({store:this.store,database:this.database,transaction:this.transaction,env:this.env,allowed:()=>this.hostedBrandAllowed(),catalog:()=>this.hostedBrandCatalog(),now:()=>this.brandNow()});
   }
   brandNow(){return Date.now();}
   async hostedBrandWriter(){return ownerEnvironment(this.env.OWNER_STORE_ID)==='production'&&await this.writerAvailable();}
@@ -556,11 +556,11 @@ export class BrandState extends StoreState {
     const writer=await this.hostedBrandWriter();if(writer)this.store.recoverHostedRuns(new Date(this.brandNow()).toISOString());
     const enabled=writer&&this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS==='1';
     const routes = createBrandEvidenceRoutes({ store:this.store, env:this.env,
-      checkReadiness: () => ({ready:false,reason:'Hosted AI checks unavailable; saved evidence retained'}),
+      checkReadiness: (profile,project)=>enabled&&project&&isCurrentBrandProject(project)?this.brandCadence.checkSource(profile):{ready:false,reason:'Hosted AI checks unavailable; saved evidence retained'},
       communityReadiness:(profile,project)=>Boolean(enabled&&profile&&project&&isCurrentBrandProject(project)),
       scheduleDescription: enabled?'Public community and website collection runs on each saved daily or weekly production schedule.':'Hosted brand collection disabled; saved evidence retained.',
       refreshBrandEvidence: ({projectId,scope,trigger})=>this.brandCadence.refresh(projectId,scope,trigger),
-      prepareCommunityBrief: async () => unavailable('Cloud community brief model collector unavailable; drafts retained'),
+      prepareCommunityBrief: ({projectId,url})=>this.brandCadence.brief(projectId,url),
     });
     return await routeResponse((response,helpers) => method === 'GET'
       ? routes.read(url,projects,response,helpers.json)

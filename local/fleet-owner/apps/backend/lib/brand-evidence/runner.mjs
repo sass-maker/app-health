@@ -99,23 +99,29 @@ export async function runApiModelCheck({
   env = process.env,
   fetchImpl = fetch,
   now = () => new Date().toISOString(),
+  sourceResolver=resolveCheckSource,ask=askProvider,assertCurrent=()=>{},maxPrompts=Infinity,stopOnError=()=>false,
 }) {
+  assertCurrent();
   const profile = store.getProfile(projectId);
   const prompts = store.listPrompts(projectId);
-  const source = resolveCheckSource(profile, env);
+  const source = sourceResolver(profile, env);
   if (!source.ready) return { status: 'skipped', reason: source.reason };
+  if(prompts.length>maxPrompts)return {status:'skipped',reason:`Saved prompts exceed the hosted limit of ${maxPrompts}.`};
   if (prompts.length === 0) return { status: 'skipped', reason: 'Add at least one prompt before running AI checks.' };
 
   const checkId = store.createCheck({ projectId, channel: 'api-model', trigger, startedAt: now() });
   let completed = 0;
   let failed = 0;
-  let mentioned = 0;
+  let mentioned = 0,attempted=0,interrupted=false;
+  const current=()=>{try{assertCurrent();return true;}catch{return false;}};
   for (const prompt of prompts) {
     if (store.stopping) break;
+    if(!current()){interrupted=true;break;}
     const observedAt = now();
     try {
-      const result = await askProvider(source, prompt.promptText, fetchImpl, { signal: store.shutdownController.signal });
+      attempted++;const result = await ask(source, prompt.promptText, fetchImpl, { signal: store.shutdownController.signal });
       if (store.stopping) break;
+      if(!current()){interrupted=true;break;}
       if (!result.answer.trim()) {
         failed += 1;
         store.recordObservation({
@@ -140,12 +146,15 @@ export async function runApiModelCheck({
       if (analysis.brandMentioned) mentioned += 1;
     } catch (error) {
       if (store.stopping) break;
+      if(error?.unattempted){attempted--;interrupted=true;break;}
+      if(!current()){interrupted=true;break;}
       failed += 1;
       store.recordObservation({
         projectId, checkId, channel: 'api-model', provider: source.provider, model: source.model,
         promptId: prompt.id, promptText: prompt.promptText, status: 'error',
         errorMessage: safeProviderError(error), observedAt,
       });
+      if(stopOnError(error)){interrupted=true;break;}
     }
   }
   if (store.stopping) {
@@ -161,15 +170,15 @@ export async function runApiModelCheck({
     return { status: check.status, checkId, attempted: check.attempted, completed: check.completed,
       failed: check.failed, mentionRate: check.mentionRate, summary: check.summary };
   }
-  const status = completed === 0 ? 'failed' : failed > 0 ? 'partial' : 'completed';
+  const status = completed === 0 ? 'failed' : failed > 0||interrupted ? 'partial' : 'completed';
   const mentionRate = completed > 0 ? mentioned / completed : null;
-  const summary = completed > 0
+  const summary = interrupted?`Hosted check interrupted after ${attempted}/${prompts.length} attempted prompts; earlier qualified observations retained.`:completed > 0
     ? `Brand mentioned in ${mentioned}/${completed} available answers; ${failed} provider ${failed === 1 ? 'call was' : 'calls were'} unavailable.`
     : `Provider unavailable for all ${failed} attempted prompts.`;
   store.finishCheck(checkId, {
-    status, attempted: prompts.length, completed, failed, mentionRate, summary, finishedAt: now(),
+    status, attempted, completed, failed, mentionRate, summary, finishedAt: now(),
   });
-  return { status, checkId, attempted: prompts.length, completed, failed, mentionRate, summary };
+  return { status, checkId, attempted, completed, failed, mentionRate, summary };
 }
 
 // MentionPilot's cron semantics: daily runs skip a project checked within 23h;

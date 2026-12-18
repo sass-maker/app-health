@@ -27,13 +27,14 @@ function approvedCommunity(value){
   throw Error('Community source is outside the approved collector endpoints');
 }
 function blocked(response){return Object.assign(Error('Public source unavailable'),{code:'upstream_blocked',status:response.status});}
-export async function boundedBrandResponse(response,limit=byteLimit){
+export async function boundedBrandResponse(response,limit=byteLimit,signal){
   const declared=response.headers.get('content-length');
   if(declared&&(!/^\d+$/u.test(declared)||Number(declared)>limit)){void response.body?.cancel().catch(()=>{});throw Error('Source body exceeds limit');}
   if(!response.body)throw Error('Source body unavailable');
   const reader=response.body.getReader(),chunks=[];let bytes=0;
-  try{for(;;){const {value,done}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>limit)throw Error('Source body exceeds limit');chunks.push(value);}}
-  catch(error){void reader.cancel().catch(()=>{});throw error;}finally{reader.releaseLock();}
+  const abort=()=>void reader.cancel().catch(()=>{});signal?.addEventListener('abort',abort,{once:true});
+  try{if(signal?.aborted)throw new DOMException('Source timed out','AbortError');for(;;){const {value,done}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>limit)throw Error('Source body exceeds limit');chunks.push(value);}if(signal?.aborted)throw new DOMException('Source timed out','AbortError');}
+  catch(error){void reader.cancel().catch(()=>{});throw error;}finally{signal?.removeEventListener('abort',abort);reader.releaseLock();}
   return new Uint8Array(Buffer.concat(chunks,bytes));
 }
 async function extractWebsite(body,base){
@@ -68,7 +69,7 @@ export function hostedBrandCollector(project,{fetchImpl=fetch,assertCurrent=()=>
       if(response.status!==200||response.redirected){void response.body?.cancel().catch(()=>{});throw Error('Public source unavailable or redirected');}
       const contentType=response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()??'';
       if(extractor==='json'&&!/^(?:application\/json|application\/[\w.+-]+\+json)$/u.test(contentType)||extractor==='page'&&!['text/html','application/xhtml+xml'].includes(contentType)){void response.body?.cancel().catch(()=>{});throw Error('Unexpected public source type');}
-      const bytes=await boundedBrandResponse(response);assertCurrent();if(!await allowed())throw Error('Owner collection authorization changed');assertCurrent();
+      const bytes=await boundedBrandResponse(response,byteLimit,signal);assertCurrent();if(!await allowed())throw Error('Owner collection authorization changed');assertCurrent();
       const data=extractor==='json'?JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)):await extractWebsite(bytes,url.href);
       const fetchedAt=now();return {sourceUrl:url.href,finalUrl:url.href,fetchedAt,checkedAt:fetchedAt,data};
     },
