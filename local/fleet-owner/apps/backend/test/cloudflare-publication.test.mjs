@@ -11,15 +11,16 @@ import {clarityPolicy} from './fixtures/cloudflare/policy.mjs';
 const origin='https://dashboard.fixture.example',issuer='https://fixture.cloudflareaccess.com';
 const project=id=>({id,name:id,status:'active',lifecycle:{status:'active'},audience:'internal',purposeCategories:['personal-use'],domains:[],family:id});
 const deferred=()=>{let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};};
-async function harness({projects=[project('fixture')],role='active',token=true,seeded=[],collectors={usage:{enabled:true},clarity:{enabled:true},'provider-revenue':{enabled:true}}}={}){
+async function harness({projects=[project('fixture')],role='active',token=true,seeded=[],collectors={usage:{enabled:true},clarity:{enabled:true},'provider-revenue':{enabled:true}},production=false}={}){
  const root=await mkdtemp(join(tmpdir(),'site-health-publication-')),bundle=join(root,'worker.mjs');
  await build({entryPoints:['apps/backend/test/fixtures/cloudflare/worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
  const keys=await generateKeyPair('RS256'),jwk=await exportJWK(keys.publicKey);jwk.kid='fixture';
  const state={clock:new Date().toISOString(),fail:new Set(),visitors:0,hold:null,requests:[],claritySessions:9,redirect:false};
  const bindings={SITE_HEALTH_WRITER_ROLE:role,SITE_HEALTH_PUBLIC_ORIGIN:origin,ACCESS_TEAM_DOMAIN:issuer,ACCESS_AUD:'audience',ACCESS_OWNER_EMAIL:'owner@fixture.example',OWNER_STORE_ID:'fixture'};
+ if(production)Object.assign(bindings,{OWNER_STORE_ID:'production-publication-fixture',SITE_HEALTH_PRODUCTION_SEED_DIGEST:'a'.repeat(64),SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:'b'.repeat(64),TEST_FLEET_SOCIAL_USAGE:'1'});
  if(token){bindings.APP_HEALTH_READ_TOKEN='synthetic-read-token';for(const row of projects)bindings[`CLARITY_API_TOKEN_${row.id.toUpperCase().replace(/[^A-Z0-9]/g,'_')}`]='synthetic-clarity-token';}
- const options={modules:true,modulesRoot:root,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],bindings,durableObjects:{DASHBOARD:{className:'DashboardState',useSQLite:true},BRAND:{className:'BrandState',useSQLite:true},APP_STORE:{className:'AppStoreState',useSQLite:true}},r2Buckets:['EVIDENCE'],durableObjectsPersist:join(root,'durable'),r2Persist:join(root,'r2'),
- serviceBindings:{ASSETS:async()=>new Response('Not found',{status:404})},outboundService:async request=>{
+ const options={...(production?{name:'publication-fixture'}:{}),modules:true,modulesRoot:root,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],bindings,durableObjects:{DASHBOARD:{className:'DashboardState',useSQLite:true},BRAND:{className:'BrandState',useSQLite:true},APP_STORE:{className:'AppStoreState',useSQLite:true}},r2Buckets:['EVIDENCE'],durableObjectsPersist:join(root,'durable'),r2Persist:join(root,'r2'),
+ serviceBindings:{ASSETS:async()=>new Response('Not found',{status:404}),...(production?{FLEET_SOCIAL_USAGE:{name:'publication-fixture',entrypoint:'TestFleetSocialUsageAggregate'}}:{})},outboundService:async request=>{
    const url=new URL(request.url);
    if(url.href===issuer+'/cdn-cgi/access/certs')return Response.json({keys:[jwk]});
    state.requests.push(url.pathname+'?'+url.searchParams);
@@ -43,17 +44,60 @@ async function harness({projects=[project('fixture')],role='active',token=true,s
  }};
  let mf=new Miniflare(options);
  const auth=await new SignJWT({email:'owner@fixture.example'}).setProtectedHeader({alg:'RS256',kid:'fixture'}).setSubject('owner').setIssuer(issuer).setAudience('audience').setIssuedAt().setExpirationTime('10m').sign(keys.privateKey);
- const rpc=async(method,...args)=>{const response=await mf.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({method,args})});const result=await response.json();if(!response.ok)throw new Error(result.error);return result.result;};
+ const rpc=async(method,...args)=>{const response=await mf.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({method,args,name:bindings.OWNER_STORE_ID})});const result=await response.json();if(!response.ok)throw new Error(result.error);return result.result;};
  const api=async(path,body)=>{const response=await mf.dispatchFetch(origin+'/api/dashboard'+path,{method:body===undefined?'GET':'POST',headers:{'cf-access-jwt-assertion':auth,...(body===undefined?{}:{origin,'content-type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});return {status:response.status,body:await response.json()};};
  let bucket=await mf.getR2Bucket('EVIDENCE');
  const evidence=(family,payload)=>writeEvidence(bucket,{schema:'site-health.cloud-evidence.v1',family,source:'synthetic-fixture',provenance:'source-observation',observedAt:state.clock,payload});
  const manifest={catalog:await evidence('catalog',{projects,collections:[]}),dashboard:await evidence('dashboard',{generatedAt:state.clock,outcomes:{domains:[],search:[],performance:[],seoAudit:[],geoAwareness:[],aiAwareness:[]},readinessObservations:seeded}),clarityPolicy:await evidence('policy',clarityPolicy(projects)),uiLibrary:await evidence('ui-library',{siteHealth:{total:3,current:2,stale:1},projects:[],coverage:null}),capabilities:await evidence('capabilities',{skills:[],sources:{}}),spend:await evidence('spend',{state:'not-measured'}),collectors};
- await rpc('test','metadata',{key:'test:clock',value:state.clock});await rpc('configureRuntime',manifest);
+ await rpc('test','metadata',{key:'test:clock',value:state.clock});
+ if(production){
+   await rpc('test','metadata',{key:'test:pause',value:true});
+   await rpc('test','metadata',{key:'cloud:runtime',value:{...manifest,ownerStoreId:bindings.OWNER_STORE_ID,productionSeedDigest:bindings.SITE_HEALTH_PRODUCTION_SEED_DIGEST,productionActivationDigest:bindings.SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST,revision:2,productionActivationRevision:2}});
+ }else await rpc('configureRuntime',manifest);
  const clock=async value=>{state.clock=value;await rpc('test','metadata',{key:'test:clock',value});};
  const wait=async id=>{for(let i=0;i<500;i++){const run=(await api('/v1/metric-runs/'+id)).body;if(run.state!=='running')return run;if(run.phase==='queued')await rpc('runAlarm');await new Promise(done=>setTimeout(done,10));}throw new Error('Synthetic collector did not finish');};
  const snapshot=async family=>{const control=await rpc('control');const ref=control.metadata.find(row=>row.key==='cloud:source:'+family)?.value;return ref?{ref,payload:(await (await bucket.get(`evidence/${family}/${ref.digest}.json`)).json()).payload}:null;};
  return {get mf(){return mf;},state,projects,get bucket(){return bucket;},manifest,rpc,api,evidence,clock,wait,snapshot,restart:async()=>{await mf.dispose();mf=new Miniflare(options);bucket=await mf.getR2Bucket('EVIDENCE');},close:()=>{state.hold?.release.resolve();return mf.dispose();}};
 }
+test('production named Fleet Social refresh completes through the real queue without browser credentials',async()=>{
+ const projects=[...Array.from({length:5},(_,i)=>project('browser-'+i)),project('fleet-social')];
+ const observedAt=new Date().toISOString(),window=`${new Date(Date.parse(observedAt)-30*86400000).toISOString()} to ${observedAt}`;
+ const seeded=['app-health.browser-report','fleet-social.aggregate-ledger'].flatMap(source=>[
+  {projectId:'fleet-social',id:source==='app-health.browser-report'?'monthly-browser-proxy':'monthly-local-proxy',label:'Seeded proxy',value:7,unit:'users',observedAt,window,qualification:'proxy',source,status:'available'},
+  {projectId:'fleet-social',id:'high-intent-events',label:'Seeded events',value:11,unit:'events',observedAt,window,qualification:'proxy',source,status:'available'},
+ ]);
+ const f=await harness({production:true,token:false,projects,seeded});try{
+  const request=(scope,projectId)=>f.api('/v1/metric-runs',{family:'usage',scope,projectId});
+  assert.equal((await request('project','browser-0')).status,503);
+  const started=await request('project','fleet-social');assert.equal(started.status,202);
+  assert.equal((await f.wait(started.body.runId)).state,'succeeded');
+  const evidence=async()=> (await f.api('/v1/readiness')).body.projects.find(row=>row.id==='fleet-social').evidence.filter(row=>['monthly-browser-proxy','monthly-local-proxy','high-intent-events'].includes(row.id));
+  const operations=()=>f.rpc('fleetOperations',projects.map(({id})=>({id,kind:'web'})));
+  assert.deepEqual((await evidence()).map(row=>[row.id,row.value,row.source]),[['monthly-local-proxy',3,'fleet-social.aggregate-ledger'],['high-intent-events',8,'fleet-social.aggregate-ledger']]);
+  let ops=await operations();
+  assert.match(ops.feeds.find(row=>row.id==='usage:fleet-social').summary,/3 users/);
+  assert.equal(ops.feeds.find(row=>row.id==='collector:usage').health,'healthy');
+  const portfolio=await request('portfolio');assert.equal(portfolio.status,202);
+  const completed=await f.wait(portfolio.body.runId);assert.equal(completed.state,'failed');
+  assert.deepEqual(completed.progress,{completed:6,failed:5,total:6});
+  assert.equal(await (await f.bucket.get('test-fleet-social-read-count')).text(),'2');assert.equal(f.state.requests.length,0);
+  await f.bucket.put('test-fleet-social-disabled','1');
+  const disabled=await request('project','fleet-social');assert.equal((await f.wait(disabled.body.runId)).state,'failed');
+  assert.ok((await evidence()).every(row=>row.value===null&&row.measurement.state==='retained'));
+  const published=await f.snapshot('usage');await f.bucket.delete(`evidence/usage/${published.ref.digest}.json`);
+  assert.ok((await evidence()).every(row=>row.source==='fleet-social.aggregate-ledger'&&row.value===null&&row.measurement.state==='retained'));
+  ops=await operations();assert.notEqual(ops.feeds.find(row=>row.id==='usage:fleet-social').health,'healthy');
+ }finally{await f.close();}
+});
+test('scheduled production Fleet Social collection admits the named ledger with no browser credential',async()=>{
+ const f=await harness({production:true,token:false,projects:[project('fleet-social')],collectors:{usage:{enabled:true,schedule:true}}});try{
+  await f.rpc('test','metadata',{key:'test:pause',value:false});
+  await f.rpc('scheduleJobs');await f.rpc('runAlarm');
+  const receipt=(await f.rpc('control')).metadata.find(row=>row.key==='evidence-refresh:usage:portfolio')?.value;
+  assert.ok(receipt?.runId);assert.equal((await f.wait(receipt.runId)).state,'succeeded');
+  assert.equal(await (await f.bucket.get('test-fleet-social-read-count')).text(),'1');assert.equal(f.state.requests.length,0);
+ }finally{await f.close();}
+});
 test('actual dashboard polling completes queued durable HTTP batches and publishes fresh zero/revenue/Clarity evidence',async()=>{
  const f=await harness({projects:Array.from({length:17},(_,i)=>project('project-'+i))});try{
    const source=await readFile('apps/web/src/scripts/dashboard-client.ts','utf8');const fragment=source.slice(source.indexOf('async function completeMetricRun('),source.indexOf('async function runRefreshPlans('));

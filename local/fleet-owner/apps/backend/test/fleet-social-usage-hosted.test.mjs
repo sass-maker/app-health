@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectHttpBatch,prepareBatchPublication,httpReadinessObservations } from '../cloudflare/http-collectors.mjs';
+import { collectHttpBatch,prepareBatchPublication,commitBatchPublication,httpReadinessObservations } from '../cloudflare/http-collectors.mjs';
 import { usageObservations,mergeUsageSnapshots } from '../lib/dashboard-backend/usage-evidence-core.mjs';
 import { FLEET_SOCIAL_USAGE_PROVIDER } from '../lib/dashboard-backend/measurement-contract.mjs';
 import { readEvidence } from '../cloudflare/evidence.mjs';
@@ -42,6 +42,13 @@ test('browser reports for other products retain existing semantics; no ledger re
  requests=[];await collect([browser,{...social,lifecycle:{status:'inactive'}}],reader,{APP_HEALTH_READ_TOKEN:'synthetic'},fetcher);assert.equal(reads,1);
  const stage=await collect([social],reader,{OWNER_STORE_ID:'staging-fixture',SITE_HEALTH_WRITER_ROLE:'staging',APP_HEALTH_READ_TOKEN:'synthetic'},fetcher);assert.equal(reads,1);assert.equal(stage.snapshot.records[social.id].status,'unmapped');
 });
+test('a credential-free mixed portfolio can continue earlier browser-only batches without opening the ordinary token gate',async()=>{
+ const options={family:'usage',projects:[browser],env:{OWNER_STORE_ID:'production-fixture',SITE_HEALTH_WRITER_ROLE:'active'},now,fetcher:unavailable};
+ await assert.rejects(collectHttpBatch(options),/read token binding unavailable/);
+ const {snapshot}=await collectHttpBatch({...options,tokenlessUsagePortfolio:true});
+ assert.equal(snapshot.records[browser.id].status,'failed');
+ await assert.rejects(collectHttpBatch({...options,tokenlessUsagePortfolio:true,env:{OWNER_STORE_ID:'staging-fixture',SITE_HEALTH_WRITER_ROLE:'staging'}}),/read token binding unavailable/);
+});
 test('unavailable, disabled, invalid, missing and stale aggregates remain same-source failed evidence, not measured zero',async()=>{
  const badRows=[missing,{...missing,reason:'disabled',actionEvents:null},{...missing,reason:'scan-limit-exceeded',actionEvents:null},
   {...available,count:0,actionEvents:0},{...available,actionEvents:2},{...available,unit:'devices'},{...available,sampled:true},
@@ -74,4 +81,32 @@ test('named aggregate publication retains old seeded source on first failure, th
  store.setMetadata('cloud:source:usage',published.reference);
  const current=await httpReadinessObservations(store,bucket,[social],seeded);
  assert.deepEqual(current.map(row=>row.value),[3,8]);assert.ok(current.every(row=>row.source===source&&row.context.scope==='Fleet Social production ledger'));
+});
+test('canonical ledger supersedes only live browser proxies and survives missing or corrupt evidence as retained historical readings',async()=>{
+ const map=new Map(),meta=new Map(),bucket={put:async(key,body)=>map.set(key,body),get:async key=>map.has(key)?{size:Buffer.byteLength(map.get(key)),json:async()=>JSON.parse(map.get(key))}:null};
+ const store={getMetadata:key=>meta.has(key)?{value:meta.get(key)}:null,setMetadata:(key,value)=>meta.set(key,value)};
+ const database={prepare:()=>({get:()=>null,run:()=>{}})};
+ const seeded=[...usageObservations([social,browser],{records:{[social.id]:{...old,source:'app-health.browser-report'},[browser.id]:{...old,source:'app-health.browser-report'}}}),
+  ...usageObservations([social],{records:{[social.id]:old}})];
+ const pristine=structuredClone(seeded),job={runId:'fixture',family:'usage',targets:[social.id]};
+ const good=await collect([social],async()=>available),publication=await prepareBatchPublication({store,bucket,job,batch:good,now:today});
+ commitBatchPublication({store,database,job,publication,now:today});
+ assert.equal(meta.get('cloud:usage-authority:fleet-social'),source);
+ const projectRows=async()=> (await httpReadinessObservations(store,bucket,[social,browser],seeded)).filter(row=>row.projectId===social.id);
+ assert.deepEqual((await projectRows()).map(row=>[row.id,row.source,row.value]),[['monthly-local-proxy',source,3],['high-intent-events',source,8]]);
+ assert.deepEqual((await httpReadinessObservations(store,bucket,[social,browser],seeded)).filter(row=>row.projectId===browser.id),seeded.filter(row=>row.projectId===browser.id));
+ const failed=await collect([social],async()=>missing),failedPublication=await prepareBatchPublication({store,bucket,job:{...job,runId:'failed'},batch:failed,now:today});
+ commitBatchPublication({store,database,job:{...job,runId:'failed'},publication:failedPublication,now:today});
+ assert.ok((await projectRows()).every(row=>row.source===source&&row.status==='retained'&&row.value===null));
+ const key=`evidence/usage/${failedPublication.reference.digest}.json`;
+ for(const replacement of [null,'{}']){
+  if(replacement===null)map.delete(key);else map.set(key,replacement);
+  const restored=await projectRows();
+  assert.equal(restored.length,2);assert.ok(restored.every(row=>row.source===source&&row.status==='retained'&&row.value===null));
+  const browserOnly=(await httpReadinessObservations(store,bucket,[social],seeded.filter(row=>row.source==='app-health.browser-report'))).filter(row=>row.projectId===social.id);
+  assert.ok(browserOnly.every(row=>row.source===source&&row.status==='failed'&&row.value===null));
+ }
+ meta.delete('cloud:usage-authority:fleet-social');
+ assert.ok((await projectRows()).every(row=>row.source===source&&row.status==='retained'&&row.value===null));
+ assert.deepEqual(seeded,pristine);
 });
