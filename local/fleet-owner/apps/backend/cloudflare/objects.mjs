@@ -7,6 +7,7 @@ import { SqlAppStoreStore } from '../lib/app-store/store-core.mjs';
 import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
 import { createBrandEvidenceRoutes } from '../lib/brand-evidence/routes-core.mjs';
 import { createAppStoreRoutes } from '../lib/app-store/routes.mjs';
+import { HostedAppStoreCadence } from './app-store-cadence.mjs';
 import { buildReadinessProjection, readinessObservations, saveReadiness } from '../lib/dashboard-backend/readiness.mjs';
 import { outcomeProjection, OUTCOME_SOURCES } from '../lib/dashboard-backend/outcome-projection.mjs';
 import { readRefreshReceipt, recordRefreshReceipt, buildEvidenceEnvelope } from '../lib/dashboard-backend/evidence-freshness.mjs';
@@ -463,9 +464,30 @@ export class BrandState extends StoreState {
 export class AppStoreState extends StoreState {
   constructor(ctx,env) {
     super(ctx,env); this.kind='app-store'; this.store = new SqlAppStoreStore({ database:this.database, transaction:this.transaction });
+    this.cadence=new HostedAppStoreCadence({database:this.database,store:this.store,env,allowed:()=>this.automaticResearchAllowed(),now:()=>this.cadenceNow()});
+  }
+  cadenceNow(){return Date.now();}
+  async automaticResearchAllowed(){return ownerEnvironment(this.env.OWNER_STORE_ID)==='production'&&await this.writerAvailable();}
+  async scheduleAutomaticResearch(){
+    if(!await this.automaticResearchAllowed())return false;
+    if(await this.ctx.storage.getAlarm()===null)await this.ctx.storage.setAlarm(this.cadenceNow()+1000);
+    return true;
+  }
+  #cadenceRunning=false;
+  async alarm(){
+    if(this.#cadenceRunning)return;
+    this.#cadenceRunning=true;
+    try{
+      if(!await this.automaticResearchAllowed()){await this.ctx.storage.deleteAlarm();return;}
+      // Install a recovery alarm before awaiting a provider or R2 operation.
+      await this.ctx.storage.setAlarm(this.cadenceNow()+60_000);
+      const next=await this.cadence.step();
+      if(next===null)await this.ctx.storage.deleteAlarm();else await this.ctx.storage.setAlarm(next);
+    }catch{console.warn('App Store automatic research will retry');await this.ctx.storage.setAlarm(this.cadenceNow()+300_000);}
+    finally{this.#cadenceRunning=false;}
   }
   async handleRoute(request) {
-    const routes = createAppStoreRoutes({ store:this.store, env:this.env });
+    const routes = createAppStoreRoutes({ store:this.store, env:this.env,automaticResearchStatus:this.env.SITE_HEALTH_WRITER_ROLE==='active'&&new URL(request.url).pathname.endsWith('/status')?this.cadence.status():undefined });
     return await routeResponse((response,helpers) => routes.handle(new URL(request.url),request.method,request,response,helpers),request) ?? jsonResponse(404,{error:'route not found'});
   }
 }

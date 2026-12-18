@@ -11,6 +11,7 @@ export type Status = {
   apple: { enabled: boolean | null; limitPerMinute: number; cacheMinutes: number };
   ai: { enabled: boolean; reason: string; local: boolean };
   connections: { appleAds: boolean; appStoreConnect: boolean };
+  automaticResearch?: { state:'blocked';reason:string };
 };
 export class HttpError extends Error {
   status: number;

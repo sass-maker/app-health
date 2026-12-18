@@ -18,7 +18,7 @@ export class SqlAppStoreStore {
       const rows = this.db.prepare("SELECT at FROM allowances WHERE kind='apple' ORDER BY at").all();
       const last = rows.at(-1)?.at;
       const wait = Math.max(rows.length >= 18 ? rows[0].at + 60000 - now : 0, last === undefined ? 0 : last + 3334 - now);
-      if (wait > 0) throw new AppStoreError('Apple collection is paced across Site Health. Retrying shortly.', 429, Math.ceil(wait / 1000));
+      if (wait > 0) throw Object.assign(new AppStoreError('Apple collection is paced across Site Health. Retrying shortly.', 429, Math.ceil(wait / 1000)),{code:'apple_pacing'});
       this.db.prepare("INSERT INTO allowances VALUES ('apple', ?)").run(now);
     });
   }

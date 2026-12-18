@@ -11,6 +11,11 @@ import {
   backupText,
   cell,
   captureRecovery,
+  appendCapturedObservation,
+  reconcileHostedImportConsent,
+  reconcileProjectEdit,
+  claimProjectCollection,
+  sameProjectIdentity,
   latestSuccessfulCapture,
   collectionDue,
   validateWorkspace,
@@ -82,6 +87,7 @@ function StoreLink({ app }: { app: App }) {
     </a>
   );
 }
+type PendingListingRecovery={project:Project;draft:ListingDraft};
 type Run = {
   state: 'running' | 'complete' | 'cancelled';
   done: number;
@@ -100,6 +106,21 @@ export default function ResearchApp() {
     return () => clearInterval(timer);
   }, []);
   const draftGuard = useRef<() => Promise<boolean>>(async () => true);
+  const pendingListingRecovery=useRef<PendingListingRecovery|null>(null);
+  const [listingRecoveries,setListingRecoveries]=useState<Workspace[]>([]);
+  const preserveListingRecovery=(latest:Workspace)=>{
+    const pending=pendingListingRecovery.current;
+    if(!pending||latest.projects.some(project=>sameProjectIdentity(project,pending.project)))return;
+    const recovery={...emptyWorkspace(),projects:[pending.project],drafts:[pending.draft]};
+    setListingRecoveries(current=>[...current,recovery]);
+    pendingListingRecovery.current=null;
+  };
+  useEffect(()=>{
+    if(!listingRecoveries.length)return;
+    const beforeLeave=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue='';};
+    window.addEventListener('beforeunload',beforeLeave);
+    return ()=>window.removeEventListener('beforeunload',beforeLeave);
+  },[listingRecoveries.length]);
   const [rawRecovery, setRawRecovery] = useState<unknown>(null);
   const [saveRecovery, setSaveRecovery] = useState<Workspace | null>(null);
   const saveRecoveryRef=useRef<Workspace|null>(null);
@@ -176,6 +197,7 @@ export default function ResearchApp() {
             try {
               const latest = await s.read();
               if (latest.revision > saved.current.revision) {
+                preserveListingRecovery(latest.data);
                 saved.current = latest;
                 setWorkspace(latest.data);
                 setCloudPending(latest.cloudPending===true);
@@ -244,14 +266,15 @@ export default function ResearchApp() {
             const proposed = update(data);
             requestedCaptures = proposed.observations.length;
             return proposed;
-          },{retryConflicts:!options.destructive,allowMigration:options.allowMigration});
+          },{retryConflicts:!options.destructive&&options.expectedRevision===undefined&&!options.allowMigration,allowMigration:options.allowMigration,retryHostedConflicts:true,onRebase:latest=>{preserveListingRecovery(latest.data);saved.current=latest;setWorkspace(latest.data);}});
           if (requestedCaptures > result.data.observations.length) setRetentionNotice(`${requestedCaptures - result.data.observations.length} oldest captures were trimmed to keep this workspace within 120 captures / 12 MB. Export a backup to keep a separate archive.`);
+          preserveListingRecovery(result.data);
           saved.current = result;
           setWorkspace(result.data);
           setCloudPending(false);setInvalidBrowser(false);
           setStorageState(ownerWorkspaceHosted() ? 'Saved in private cloud' : 'Saved on this browser');
         } catch (error) {
-          setStorageState('Save failed · recovery available');
+          setStorageState(error instanceof SaveError?'Save failed · recovery available':ownerWorkspaceHosted()?'Private cloud · review conflicting edit':'Browser workspace · review conflicting edit');
           if (error instanceof SaveError) {saveRecoveryRef.current=error.recovery;setSaveRecovery(error.recovery);}
           throw error;
         }
@@ -268,12 +291,11 @@ export default function ResearchApp() {
   };
   const updateProject = (patch: Partial<Project>) => {
     if (!active) return;
-    void change((data) => ({
-      ...data,
-      projects: data.projects.map((p) =>
-        p.id === active.id ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p,
-      ),
-    })).catch((e) => setError(message(e)));
+    void change(data=>{
+      const current=data.projects.find(p=>p.id===active.id);
+      if(!current||!sameProjectIdentity(current,active))throw new Error('This project was deleted or replaced. Review the latest workspace.');
+      return {...data,projects:data.projects.map(p=>p.id===active.id?{...(ownerWorkspaceHosted()?reconcileProjectEdit(p,active,patch):{...p,...patch}),updatedAt:new Date().toISOString()}:p)};
+    }).catch(e=>setError(message(e)));
   };
   async function findApp(event: React.FormEvent) {
     event.preventDefault();
@@ -356,8 +378,8 @@ export default function ResearchApp() {
       const joined = [...new Set([...(active?.keywords ?? []), ...added])];
       if (joined.length > 60) throw new Error('Keep at most 60 keywords per project.');
       if(!active)throw new Error('Choose a project first.');
-      const projectId=active.id;
-      await change(data=>{const current=data.projects.find(project=>project.id===projectId);if(!current)throw new Error('Project was deleted.');
+      const started=active,projectId=started.id;
+      await change(data=>{const current=data.projects.find(project=>project.id===projectId);if(!current||!sameProjectIdentity(current,started))throw new Error('Project was deleted or replaced.');
         const next=[...new Set([...current.keywords,...added])];if(next.length>60)throw new Error('Keep at most 60 keywords per project.');
         return {...data,projects:data.projects.map(project=>project.id===projectId?{...project,keywords:next,updatedAt:new Date().toISOString()}:project)};});
       setKeywords(current=>current===text?'':current);
@@ -368,7 +390,7 @@ export default function ResearchApp() {
       setError(message(e));
     }
   }
-  async function collect(only?: SearchKey[],latestProject?:Project) {
+  async function collect(only?: SearchKey[],latestProject?:Project,automatic=false) {
     if(ownerWorkspaceReadOnly()){setError('Production preview is read-only until activation.');return;}
     const p=latestProject??active;
     if (!p || busy || saveRecoveryRef.current || extraRecovery || invalidBrowser || cloudPending) return;
@@ -401,12 +423,7 @@ export default function ResearchApp() {
       label: 'Starting public Apple collection…',
     });
     try {
-      await change((data) => ({
-        ...data,
-        projects: data.projects.map((item) =>
-          item.id === p.id ? { ...item, lastRunAt: new Date().toISOString() } : item,
-        ),
-      }));
+      await change(data=>claimProjectCollection(data,p,automatic));
     } catch (e) {
       setError(message(e));
       setRun(null);
@@ -455,10 +472,10 @@ export default function ResearchApp() {
           message: message(providerError).slice(0, 600),
         };
         try {
-          await change((data) => ({ ...data, attempts: [...data.attempts, attempt] }));
+          await change(data=>{const current=data.projects.find(project=>project.id===p.id);if(!current||!sameProjectIdentity(current,p))throw new Error('Project was deleted or replaced during collection.');return {...data,attempts:[...data.attempts,attempt]};});
         } catch (saveError) {
           setError(
-            `Provider attempt could not be saved. ${message(saveError)} Recovery is available below.`,
+            `Provider attempt could not be saved. ${message(saveError)}${saveRecoveryRef.current?' Recovery is available below.':''}`,
           );
           controller.abort();
           break;
@@ -478,14 +495,15 @@ export default function ResearchApp() {
         cache: capture.cache,
       };
       try {
-        await change((data) => {
-          if(!data.projects.some(project=>project.id===p.id))throw new Error('Project was deleted during collection. Capture preserved for recovery.');
-          return {...data,
-          observations: data.observations.some((o) => o.id === observation.id)
-            ? data.observations
-            : [...data.observations, observation],
-          attempts: [...data.attempts, success],
-        };});
+        let trimmed=0;
+        await change(data=>{
+          const proposedCount=data.observations.length+(data.observations.some(item=>item.id===observation.id)?0:1);
+          const updated=appendCapturedObservation(data,p,observation,success);
+          trimmed=proposedCount-updated.observations.length;
+          return updated;
+        });
+        if(trimmed>0)setRetentionNotice(`${trimmed} oldest captures were trimmed to keep this workspace within 120 captures / 12 MB. Export a backup to keep a separate archive.`);
+        if(!saved.current.data.attempts.some(item=>item.id===success.id)||!saved.current.data.observations.some(item=>item.id===observation.id))throw new Error('The saved workspace changed before the capture could be confirmed. Capture preserved for recovery.');
         if (capture.cacheNotice) setNotice(capture.cacheNotice);
       } catch (saveError) {
         const data=saveRecoveryRef.current??(saveError instanceof SaveError?saveError.recovery:saved.current.data);
@@ -540,7 +558,7 @@ export default function ResearchApp() {
     if (!imported || !(await draftGuard.current())) return;
     try {
       if(ownerWorkspaceHosted()&&importRevision.current!==saved.current.revision)throw new Error('Workspace changed after preview. Preview again before importing.');
-      await change(data=>importSummary(data,imported,importMode).workspace,{expectedRevision:importRevision.current??undefined,destructive:importMode==='replace'||saved.current.invalidBrowser===true,allowMigration:saved.current.invalidBrowser===true});
+      await change(data=>importSummary(data,imported,importMode,ownerWorkspaceHosted()).workspace,{expectedRevision:importRevision.current??undefined,destructive:importMode==='replace'||saved.current.invalidBrowser===true,allowMigration:saved.current.invalidBrowser===true});
       setProjectId(imported.projects[0]?.id ?? '');
       setChoosing(false);
       setSelection(null);
@@ -555,7 +573,7 @@ export default function ResearchApp() {
   let importPreviewError = '';
   if (imported) {
     try {
-      importPreview = importSummary(workspace, imported, importMode);
+      importPreview = importSummary(workspace, imported, importMode,ownerWorkspaceHosted());
     } catch (error) {
       importPreviewError = message(error);
     }
@@ -577,7 +595,7 @@ export default function ResearchApp() {
   const due=collectionDue(workspace,active);
   useEffect(() => {
     if (
-      ownerWorkspaceReadOnly() || !ready || saveRecovery!==null || cloudPending || invalidBrowser || extraRecovery!==null ||
+      ownerWorkspaceHosted() || !ready || saveRecovery!==null || cloudPending || invalidBrowser || extraRecovery!==null ||
       !active?.autoRefresh ||
       !active.cadenceHours ||
       !store.current ||
@@ -599,12 +617,9 @@ export default function ResearchApp() {
           try{latest=await store.current!.read();}catch(error){setError(message(error));return;}
           if (disposed||saveRecoveryRef.current||before!==saved.current.revision) return;
           const current = latest.data.projects.find((p) => p.id === active.id);
-          if (
-            !current?.autoRefresh || !collectionDue(latest.data,current)
-          )
-            return;
-          if(latest.revision>saved.current.revision){saved.current=latest;setWorkspace(latest.data);}
-          await collect(undefined,current);
+          if(latest.revision>saved.current.revision){preserveListingRecovery(latest.data);saved.current=latest;setWorkspace(latest.data);}
+          if(!current?.autoRefresh||!sameProjectIdentity(current,active)||!collectionDue(latest.data,current))return;
+          await collect(undefined,current,true);
         },
       );
     }, 1500);
@@ -612,7 +627,7 @@ export default function ResearchApp() {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [ready, active?.id, active?.autoRefresh, active?.cadenceHours, active?.lastRunAt, busy, due, saveRecovery, cloudPending, invalidBrowser,extraRecovery]);
+  }, [ready, active?.id, active?.createdAt, active?.app.id, active?.autoRefresh, active?.cadenceHours, active?.lastRunAt, busy, due, saveRecovery, cloudPending, invalidBrowser,extraRecovery]);
   return (
     <div className="app-store-seo">
       <header className="feature-toolbar">
@@ -623,9 +638,10 @@ export default function ResearchApp() {
       </header>
       <div className="research-content">
         {invalidBrowser&&<div className="alert error"><span>The original browser data could not be validated. It remains available for recovery; import a validated backup to initialize the empty cloud workspace.</span></div>}
+        {listingRecoveries.map((recovery,index)=><div className="alert error" key={`listing-recovery-${index}`}><span>Another device removed or replaced a project containing your unsaved listing text.</span><Button variant="outline" onClick={()=>download('app-store-listing-recovery.json',backupText(recovery))}>Download listing recovery</Button><Button variant="outline" onClick={()=>setListingRecoveries(current=>current.filter(item=>item!==recovery))}>Dismiss recovery</Button></div>)}
         {extraRecovery&&<div className="alert error"><span>A completed capture is available in its own recovery backup.</span><Button variant="outline" onClick={()=>download('app-store-capture-recovery.json',backupText(extraRecovery))}>Download capture recovery</Button></div>}
         {ownerWorkspaceReadOnly()&&<div className="alert" role="status">Production preview · read-only. Saved research and exports are available; editing and automatic collection become available after activation.</div>}
-        {cloudPending&&!ownerWorkspaceReadOnly()&&<div className="alert"><span>This browser workspace has not yet been uploaded.</span><Button variant="outline" onClick={()=>void change(data=>data,{allowMigration:true})}>Save browser copy to private cloud</Button></div>}
+        {cloudPending&&!ownerWorkspaceReadOnly()&&<div className="alert"><span>This browser workspace has not yet been uploaded.</span><Button variant="outline" onClick={()=>void change(data=>reconcileHostedImportConsent(emptyWorkspace(),data),{allowMigration:true})}>Save browser copy to private cloud</Button></div>}
         {cloudRecovery&&<div className="alert error"><span>The private cloud is unavailable. This validated browser copy may be older.</span><Button variant="outline" onClick={()=>download('app-store-cloud-recovery.json',backupText(cloudRecovery))}>Download recovery backup</Button></div>}
         {browserRecoveries.map((copy,index)=><div className="alert" key={index}><span>{copy.label} differs from the cloud workspace.</span><Button variant="outline" onClick={()=>download(`app-store-browser-recovery-${index+1}.json`,copy.data?backupText(copy.data):JSON.stringify(copy.raw,null,2))}>Download recovery</Button></div>)}
         {rawRecovery !== null && (
@@ -1094,22 +1110,23 @@ export default function ResearchApp() {
                         <label className="auto-refresh">
                           <Input
                             type="checkbox"
-                            checked={active.autoRefresh}
-                            disabled={busy || !active.cadenceHours || !navigator.locks}
-                            onChange={(e) => updateProject({ autoRefresh: e.target.checked })}
+                            checked={ownerWorkspaceHosted()?active.hostedAutoRefresh===true:active.autoRefresh}
+                            disabled={busy || ownerWorkspaceReadOnly() || (ownerWorkspaceHosted()?(!active.hostedAutoRefresh&&(!active.cadenceHours||!active.keywords.length||!active.countries.length||active.keywords.length*active.countries.length>MAX_CELLS)):(!active.cadenceHours||!navigator.locks))}
+                            onChange={(e) => updateProject(ownerWorkspaceHosted()?{ hostedAutoRefresh:e.target.checked }:{ autoRefresh: e.target.checked })}
                           />
-                          Automatically collect when due while this project is open
+                          {ownerWorkspaceHosted()?'Automatically collect when due in the private cloud':'Automatically collect when due while this project is open'}
                         </label>
-                        {!navigator.locks && (
+                        {!ownerWorkspaceHosted()&&!navigator.locks && (
                           <p className="caption">
                             Automatic collection needs browser Web Locks support. Manual collection
                             remains available.
                           </p>
                         )}
+                        {ownerWorkspaceHosted()&&(!active.cadenceHours||!active.keywords.length||!active.countries.length||active.keywords.length*active.countries.length>MAX_CELLS)&&<p className="caption">Cloud automatic collection is paused. Choose a cadence and configure 1–60 keyword × storefront cells.</p>}
+                        {ownerWorkspaceHosted()&&status?.automaticResearch?.state==='blocked'&&<p className="caption" role="alert">{status.automaticResearch.reason}</p>}
+                        {ownerWorkspaceHosted()&&active.hostedResearchNotice&&<p className="caption" role="status">{active.hostedResearchNotice}</p>}
                         <p className="caption">
-                          Refresh runs only while this tab is open. A due opted-in project refreshes
-                          when reopened. At most 60 cells per run; attempts reset the cadence,
-                          including partial failures.
+                          {ownerWorkspaceReadOnly()?'This preview shows saved settings. Automatic collection is paused until production activation.':ownerWorkspaceHosted()?'Cloud collection continues while the browser is closed for explicitly enabled projects. Uncheck to stop it. Previously saved browser-only settings require a separate cloud opt-in.':'Refresh runs only while this tab is open. A due opted-in project refreshes when reopened.'} At most 60 cells per run; attempts reset the cadence, including partial failures.
                         </p>
                       </div>
                     </div>
@@ -1377,6 +1394,8 @@ export default function ResearchApp() {
             )}
             {tab === 'listing' && (
               <Listing
+                    key={`${active.id}/${active.createdAt}/${active.app.id}`}
+                    recoveryRef={pendingListingRecovery}
                 project={active}
                 workspace={workspace}
                 status={status}
@@ -1499,7 +1518,7 @@ export default function ResearchApp() {
                       original source time.
                     </p>
                     <p>
-                      Only public Apple captures enter the server cache. Competitor descriptions are omitted from local observation history; the selected app’s description remains available for listing drafts. {ownerWorkspaceHosted()?'Keywords and drafts sync to the private owner workspace.':'Keywords and drafts remain in local browser storage.'} They are sent to AI only when you request a proposal. Automatic collection runs in an open browser under the configured cadence.
+                      Only public Apple captures enter the server cache. Competitor descriptions are omitted from local observation history; the selected app’s description remains available for listing drafts. {ownerWorkspaceHosted()?'Keywords and drafts sync to the private owner workspace.':'Keywords and drafts remain in local browser storage.'} They are sent to AI only when you request a proposal. {ownerWorkspaceHosted()?'Automatic collection is checked hourly in the private cloud using your enabled cadence. Reload this workspace for newly saved captures.':'Automatic collection runs in an open browser under the configured cadence.'}
                     </p>
                     <a href="/api/dashboard/v1/seo/app-store/status" target="_blank" rel="noreferrer">
                       Service status JSON ↗
@@ -1607,9 +1626,7 @@ export default function ResearchApp() {
           measure search volume or official Apple difficulty.
         </p>
         <p>
-          No background collection runs while this website is closed. Optional automatic refresh
-          collects only an open, opted-in project when due. Collection attempts and original cache
-          timestamps remain inspectable.
+          {ownerWorkspaceReadOnly()?'This read-only preview does not run automatic collection.':ownerWorkspaceHosted()?'Explicitly enabled cloud projects collect public Apple search results when due, including while the browser is closed. Disable automatic collection in Comparison matrix → Research setup.':'No background collection runs while this website is closed. Optional automatic refresh collects only an open, opted-in project when due.'} Collection attempts and original cache timestamps remain inspectable.
         </p>
         <p>
           Server observability samples requests with query strings redacted. This application does
@@ -1664,7 +1681,7 @@ export default function ResearchApp() {
             )}
             <p className="caption">
               The entire import commits in one transaction. Invalid records and conflicts leave the
-              previous workspace intact.
+              previous workspace intact. {ownerWorkspaceHosted()?'Cloud collection permissions stay with current projects. A backup cannot enable unattended collection.':''}
             </p>
             <div className="button-row">
               <Button variant="outline" onClick={() => void exportBackup('before-import-backup.json')}>
@@ -2057,6 +2074,7 @@ function Listing({
   onError,
   onNotice,
   guard,
+  recoveryRef,
 }: {
   project: Project;
   workspace: Workspace;
@@ -2065,6 +2083,7 @@ function Listing({
   onError: (message: string) => void;
   onNotice: (message: string) => void;
   guard: React.RefObject<() => Promise<boolean>>;
+  recoveryRef:React.RefObject<PendingListingRecovery|null>;
 }) {
   const readOnly=ownerWorkspaceReadOnly();
   const [locale, setLocale] = useState('en-US');
@@ -2075,7 +2094,7 @@ function Listing({
   const [copied, setCopied] = useState('');
   const pendingDraft = useRef<ListingDraft | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const draftBases = useRef(new Map<string, string | undefined>());
+  const draftBases = useRef(new Map<string, ListingDraft | undefined>());
   const [draftSaving, setDraftSaving] = useState(false);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -2083,7 +2102,7 @@ function Listing({
     const existing = workspace.drafts.find(
       (d) => d.projectId === project.id && d.locale === locale,
     );
-    draftBases.current.set(`${project.id}/${locale}`, existing?.updatedAt);
+    draftBases.current.set(`${project.id}/${locale}`, existing);
     setDraft(
       existing ?? {
         id: uid(),
@@ -2099,7 +2118,7 @@ function Listing({
   }, [project.id, locale]);
   useEffect(() => () => controller.current?.abort(), []);
   const inFlight = useRef<Promise<boolean> | null>(null);
-  const [draftConflict, setDraftConflict] = useState<ListingDraft | null>(null);
+  const [draftConflict, setDraftConflict] = useState<DraftConflictError | null>(null);
   async function flushDraft(): Promise<boolean> {
     if (draftTimer.current) clearTimeout(draftTimer.current);
     if (inFlight.current) {
@@ -2112,15 +2131,16 @@ function Listing({
     const task = (async () => {
       try {
         const key = `${next.projectId}/${next.locale}`;
-        const committedAt = await persistDraft(change, next, draftBases.current.get(key));
-        draftBases.current.set(key, committedAt);
+        const committed = await persistDraft(change, next, draftBases.current.get(key),project);
+        draftBases.current.set(key, committed);
+        if(recoveryRef.current?.draft===next)recoveryRef.current=null;
         setDraftConflict(null);
         setDraftSaving(pendingDraft.current !== null);
         return true;
       } catch (error) {
         if (!pendingDraft.current) pendingDraft.current = next;
         setDraftSaving(true);
-        if (error instanceof DraftConflictError) setDraftConflict(error.latest);
+        if (error instanceof DraftConflictError) setDraftConflict(error);
         onError(
           `Draft was not saved. ${message(error)} Your on-screen text remains available to export.`,
         );
@@ -2160,6 +2180,7 @@ function Listing({
     if(readOnly)return;
     setDraft(next);
     pendingDraft.current = next;
+    recoveryRef.current={project,draft:next};
     setDraftSaving(true);
     if (draftTimer.current) clearTimeout(draftTimer.current);
     draftTimer.current = setTimeout(flushDraft, 500);
@@ -2234,13 +2255,14 @@ function Listing({
       </div>
       {draftConflict && (
         <div className="alert error" role="alert">
-          <span>This locale changed in another tab. Your text is still on screen.</span>
+          <span>{draftConflict.latest?'This locale changed in another tab.':'This locale was removed in another tab.'} Your text is still on screen.</span>
           <div className="button-row">
             <Button variant="outline" disabled={readOnly}
               onClick={() => {
                 if(readOnly)return;
-                draftBases.current.set(`${project.id}/${locale}`, draftConflict.updatedAt);
+                draftBases.current.set(`${project.id}/${locale}`, draftConflict.latest??undefined);
                 pendingDraft.current = draft;
+                if(draft)recoveryRef.current={project,draft};
                 void flushDraft();
               }}
             >
@@ -2250,13 +2272,14 @@ function Listing({
               onClick={() => {
                 if (draftTimer.current) clearTimeout(draftTimer.current);
                 pendingDraft.current = null;
-                draftBases.current.set(`${project.id}/${locale}`, draftConflict.updatedAt);
-                setDraft(draftConflict);
+                recoveryRef.current=null;
+                draftBases.current.set(`${project.id}/${locale}`, draftConflict.latest??undefined);
+                setDraft(draftConflict.latest??{id:uid(),projectId:project.id,locale,name:project.app.name,subtitle:'',keywords:'',description:project.app.description,updatedAt:new Date().toISOString()});
                 setDraftConflict(null);
                 setDraftSaving(false);
               }}
             >
-              Load saved text
+              {draftConflict.latest?'Load saved text':'Discard unsaved text'}
             </Button>
             <Button variant="outline"
               onClick={() =>

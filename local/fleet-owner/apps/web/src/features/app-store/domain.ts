@@ -55,6 +55,8 @@ export type Project = {
   limit: number;
   cadenceHours: number;
   autoRefresh: boolean;
+  hostedAutoRefresh?: boolean;
+  hostedResearchNotice?: string;
   lastRunAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -106,13 +108,65 @@ export const backupText = (workspace: Workspace) => JSON.stringify(workspace, nu
 export const backupBytes = (workspace: Workspace) =>
   new TextEncoder().encode(backupText(workspace)).length;
 export const MAX_CELLS = 60;
+export function hostedCollectionEligible(project?:Project){
+  return project?.hostedAutoRefresh===true&&project.cadenceHours>0&&project.keywords.length*project.countries.length>0&&project.keywords.length*project.countries.length<=MAX_CELLS;
+}
+export function sameProjectIdentity(left:Project,right:Project){
+  return left.id===right.id&&left.createdAt===right.createdAt&&left.app.id===right.app.id;
+}
+export function sameProjectCollection(left:Project,right:Project){
+  return sameProjectIdentity(left,right)&&left.platform===right.platform&&left.limit===right.limit
+    &&JSON.stringify(left.keywords)===JSON.stringify(right.keywords)&&JSON.stringify(left.countries)===JSON.stringify(right.countries);
+}
+export function reconcileProjectEdit(current:Project,base:Project,patch:Partial<Project>):Project{
+  if(!sameProjectIdentity(current,base))throw new Error('This project was replaced. Review the current workspace before editing.');
+  const next={...current,...patch};
+  for(const key of ['keywords','countries'] as const){
+    if(!patch[key])continue;
+    const removed=new Set(base[key].filter(value=>!patch[key]!.includes(value)));
+    const additions=patch[key]!.filter(value=>!base[key].includes(value));
+    next[key]=[...new Set([...current[key].filter(value=>!removed.has(value)),...additions])];
+  }
+  for(const key of ['limit','cadenceHours','autoRefresh','hostedAutoRefresh'] as const){
+    if(patch[key]!==undefined&&current[key]!==base[key]&&current[key]!==patch[key]&&!(key==='hostedAutoRefresh'&&patch[key]===false)){
+      throw new Error('This research setting changed on another device. Review the latest workspace and retry.');
+    }
+  }
+  if(next.keywords.length>60||next.countries.length>10)throw new Error('The combined research configuration exceeds its keyword or storefront limit.');
+  if(patch.hostedAutoRefresh===true&&(!sameProjectCollection(base,current)||base.cadenceHours!==current.cadenceHours||!next.cadenceHours||!next.keywords.length||!next.countries.length||next.keywords.length*next.countries.length>MAX_CELLS)){
+    throw new Error('Review the latest 1–60 cell matrix and cadence before enabling automatic cloud collection.');
+  }
+  return next;
+}
+
+export function appendCapturedObservation(data:Workspace,project:Project,observation:Observation,attempt:Attempt):Workspace{
+  const current=data.projects.find(item=>item.id===project.id);
+  if(!current||!sameProjectIdentity(current,project))throw new Error('Project was deleted or replaced during collection. Capture preserved for recovery.');
+  const normalized=compactObservation(observation),existing=data.observations.find(item=>item.id===observation.id);
+  if(existing&&JSON.stringify(compactObservation(existing))!==JSON.stringify(normalized))throw new Error('A saved observation conflicts with this provider response. Capture preserved for recovery.');
+  const previousAttempt=data.attempts.find(item=>item.id===attempt.id);
+  if(previousAttempt&&JSON.stringify(previousAttempt)!==JSON.stringify(attempt))throw new Error('A saved attempt conflicts with this capture.');
+  const result=validateWorkspace(retain({...data,
+    observations:existing?data.observations:[...data.observations,normalized],
+    attempts:previousAttempt?data.attempts:[...data.attempts,attempt]}));
+  if(!result.observations.some(item=>item.id===observation.id)||!result.attempts.some(item=>item.id===attempt.id))throw new Error('Capture exceeds the retained workspace bounds. Download the separate recovery.');
+  return result;
+}
 export function captureRecovery(data:Workspace,project:Project,observation:Observation,attempt:Attempt):Workspace{
-  const restored={...data,projects:data.projects.some(item=>item.id===project.id)?data.projects:[...data.projects,project],
-    observations:data.observations.some(item=>item.id===observation.id)?data.observations:[...data.observations,observation],
-    attempts:data.attempts.some(item=>item.id===attempt.id)?data.attempts:[...data.attempts,attempt]};
-  const recovery=validateWorkspace(retain(restored));
-  if(!recovery.observations.some(item=>item.id===observation.id)||!recovery.attempts.some(item=>item.id===attempt.id))throw new Error('Capture recovery exceeds the combined workspace bounds');
-  return recovery;
+  const restored={...data,projects:data.projects.some(item=>item.id===project.id)?data.projects:[...data.projects,project]};
+  return appendCapturedObservation(restored,project,observation,attempt);
+}
+
+// Unattended permission belongs to the current hosted owner project, not to
+// portable backup contents. Importing an old backup cannot restore an opt-out.
+export function reconcileHostedImportConsent(current:Workspace,incoming:Workspace):Workspace{
+  return validateWorkspace({...incoming,projects:incoming.projects.map(project=>{
+    const existing=current.projects.find(item=>sameProjectIdentity(item,project));
+    const {hostedAutoRefresh:ignored,...research}=project;
+    if(existing?.hostedAutoRefresh===undefined)return research;
+    const wouldResume=existing.hostedAutoRefresh&&!hostedCollectionEligible(existing)&&hostedCollectionEligible({...project,hostedAutoRefresh:true});
+    return {...research,hostedAutoRefresh:wouldResume?false:existing.hostedAutoRefresh};
+  })});
 }
 
 export function latestSuccessfulCapture(workspace:Workspace,project?:Project){
@@ -124,6 +178,13 @@ export function collectionDue(workspace:Workspace,project?:Project,now=Date.now(
   const lastCapture=latestSuccessfulCapture(workspace,project);
   const cadenceFrom=project.lastRunAt&&(!lastCapture||project.lastRunAt>lastCapture)?project.lastRunAt:lastCapture;
   return !cadenceFrom||now-Date.parse(cadenceFrom)>project.cadenceHours*3600000;
+}
+
+export function claimProjectCollection(data:Workspace,expected:Project,automatic=false,now=Date.now()):Workspace{
+  const current=data.projects.find(project=>project.id===expected.id);
+  if(!current||!sameProjectCollection(expected,current))throw new Error('This project or its search settings changed. Review the latest workspace before collecting.');
+  if(automatic&&(!current.autoRefresh||current.cadenceHours!==expected.cadenceHours||!collectionDue(data,current,now)))throw new Error('Automatic collection is no longer due or enabled.');
+  return {...data,projects:data.projects.map(project=>project.id===expected.id?{...project,lastRunAt:new Date(now).toISOString()}:project)};
 }
 
 export const emptyWorkspace = (): Workspace => ({
@@ -334,8 +395,9 @@ export function validateWorkspace(input: unknown): Workspace {
       return s;
     });
     unique(keywords);
-    const cadence = Number(p.cadenceHours);
-    if (![0, 24, 72, 168].includes(cadence)) throw new Error('Invalid cadence.');
+    const cadence = p.cadenceHours;
+    if (typeof cadence !== 'number' || ![0, 24, 72, 168].includes(cadence)) throw new Error('Invalid cadence.');
+    if ((p.autoRefresh !== undefined && typeof p.autoRefresh !== 'boolean') || (p.hostedAutoRefresh !== undefined && typeof p.hostedAutoRefresh !== 'boolean')) throw new Error('Invalid automatic collection setting.');
     if (p.appSourceUrl !== undefined) {
       const source = new URL(str(p.appSourceUrl, 2000));
       if (
@@ -361,7 +423,9 @@ export function validateWorkspace(input: unknown): Workspace {
       limit: key.limit,
       cadenceHours: cadence,
       autoRefresh: p.autoRefresh === true,
-      ...(p.lastRunAt ? { lastRunAt: date(p.lastRunAt) } : {}),
+      ...(typeof p.hostedAutoRefresh === 'boolean' ? { hostedAutoRefresh: p.hostedAutoRefresh } : {}),
+      ...(p.hostedResearchNotice !== undefined ? { hostedResearchNotice: str(p.hostedResearchNotice, 600) } : {}),
+      ...(p.lastRunAt !== undefined ? { lastRunAt: date(p.lastRunAt) } : {}),
       createdAt: date(p.createdAt),
       updatedAt: date(p.updatedAt),
     };
@@ -500,7 +564,9 @@ export function importSummary(
   current: Workspace,
   incoming: Workspace,
   mode: 'merge' | 'replace',
+  hosted=false,
 ): { workspace: Workspace; trimmedCaptures: number; trimmedAttempts: number } {
+  if(hosted)incoming=reconcileHostedImportConsent(current,incoming);
   const result = mode === 'merge' ? mergeWorkspace(current, incoming) : retain(incoming);
   const captureCount =
     mode === 'merge'

@@ -1,3 +1,4 @@
+export class OwnerWorkspaceConflict extends Error {}
 export type OwnerWorkspaceKind = 'scoreboard' | 'app-store';
 export type OwnerWorkspace = { revision: number; raw: string | null };
 
@@ -24,7 +25,7 @@ export async function writeOwnerWorkspace(kind: OwnerWorkspaceKind, raw: string,
   if(ownerWorkspaceReadOnly())throw new Error('Production preview is read-only until activation.');
   const response = await fetch(path(kind), { method: 'PUT', credentials: 'same-origin', cache: 'no-store',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision, raw }) });
-  if (response.status === 409) throw new Error('Another device or tab saved changes. Export your unsaved changes, reload and reconcile before retrying.');
+  if (response.status === 409) throw new OwnerWorkspaceConflict('Another device or tab saved changes. Export your unsaved changes, reload and reconcile before retrying.');
   if (response.status === 413) throw new Error('The cloud workspace exceeds its 16 MiB limit. Export your changes before retrying.');
   if (!response.ok) throw new Error('Private cloud save is unavailable. Export a backup before reloading.');
   const value = await response.json();

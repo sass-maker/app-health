@@ -4,16 +4,34 @@ import { parseAIInput, parseAIOutput } from './ai.mjs';
 import { AppStoreError } from './store-core.mjs';
 
 const PREFIX = '/v1/seo/app-store/';
-export function createAppStoreRoutes({ store, env = process.env, fetchImpl = fetch, now = Date.now } = {}) {
+// Browser requests and hosted cadence share the provider's reservation and
+// cache boundaries. The caller owns workspace persistence.
+export function createAppleCaptureService({store,fetchImpl=fetch,now=Date.now}) {
+  const collector=createAppleCollector({fetchImpl,reserve:()=>store.reserveApple(),now:()=>new Date(now()).toISOString()});
+  return async (input,signal)=>{
+    const query=normalizeAppleQuery(input);
+    const key=JSON.stringify(query),ttl=query.kind==='search'?900000:21600000;
+    const cached=store.get(key);
+    if(cached)return {...cached,cache:'hit'};
+    const {kind,...parameters}=query;
+    const capture=await collector[kind](parameters,{signal});
+    const payload={...capture,...(kind==='search'?{observation:{id:capture.id,key:capture.key,sourceUrl:capture.sourceUrl,fetchedAt:capture.fetchedAt,apps:capture.apps,...(capture.notice?{notice:capture.notice}:{})}}:{}),expiresAt:new Date(now()+ttl).toISOString()};
+    let saved=false;
+    try{saved=store.put(key,payload,ttl);}catch{/* Fresh evidence remains usable without the shared cache. */}
+    return {...payload,cache:'miss',...(!saved?{cacheNotice:'Public capture was not cached. This fresh observation can still be saved in your workspace.'}:{})};
+  };
+}
+
+export function createAppStoreRoutes({ store, env = process.env, fetchImpl = fetch, now = Date.now, automaticResearchStatus } = {}) {
   if (!store) return { handle: async () => false };
-  const collector = createAppleCollector({ fetchImpl, reserve: () => store.reserveApple(), now: () => new Date(now()).toISOString() });
+  const captureApple=createAppleCaptureService({store,fetchImpl,now});
   const source = () => resolveCheckSource({ brandName: 'App Store SEO', provider: { mode: 'free-ai' } }, env);
   return { async handle(url, method, request, response, { json, readBody }) {
     if (!url.pathname.startsWith(PREFIX)) return false;
     const route = url.pathname.slice(PREFIX.length);
     if (method === 'GET' && route === 'status') {
       const ai = source();
-      return json(response, 200, { apple: { enabled: true, limitPerMinute: 18, cacheMinutes: 15 }, ai: { enabled: ai.ready, reason: ai.ready ? 'Site Health free-ai gateway · proposals applied after review. Shared allowance: 60 attempts/day, 10 seconds between attempts, including failed proposals.' : 'Site Health free-ai gateway is unavailable. Manual research and drafts remain available.', local: true }, connections: { appleAds: false, appStoreConnect: false } });
+      return json(response, 200, { apple: { enabled: true, limitPerMinute: 18, cacheMinutes: 15 }, ai: { enabled: ai.ready, reason: ai.ready ? 'Site Health free-ai gateway · proposals applied after review. Shared allowance: 60 attempts/day, 10 seconds between attempts, including failed proposals.' : 'Site Health free-ai gateway is unavailable. Manual research and drafts remain available.', local: true }, connections: { appleAds: false, appStoreConnect: false },...(automaticResearchStatus?{automaticResearch:automaticResearchStatus}:{}) });
     }
     if (method !== 'POST' || !['search', 'lookup', 'ai'].includes(route)) return json(response, 404, { error: 'route not found' });
     const controller = new AbortController();
@@ -37,16 +55,8 @@ export function createAppStoreRoutes({ store, env = process.env, fetchImpl = fet
         return json(response, 200, output);
       }
       const raw = Object.fromEntries(url.searchParams);
-      const query = normalizeAppleQuery({ ...raw, kind: route, ...(route === 'search' ? { limit: Number(raw.limit ?? 50) } : {}) });
-      const key = JSON.stringify(query), ttl = route === 'search' ? 900000 : 21600000;
-      const cached = store.get(key);
-      if (cached) return json(response, 200, { ...cached, cache: 'hit' });
-      const { kind, ...input } = query;
-      const capture = await collector[route](input, { signal: controller.signal });
-      const payload = { ...capture, ...(route === 'search' ? { observation: { id: capture.id, key: capture.key, sourceUrl: capture.sourceUrl, fetchedAt: capture.fetchedAt, apps: capture.apps, ...(capture.notice ? { notice: capture.notice } : {}) } } : {}), expiresAt: new Date(now() + ttl).toISOString() };
-      let saved = false;
-      try { saved = store.put(key, payload, ttl); } catch { /* Fresh evidence remains useful without cache. */ }
-      return json(response, 200, { ...payload, cache: 'miss', ...(!saved ? { cacheNotice: 'Public capture was not cached. This fresh observation can still be saved in your workspace.' } : {}) });
+      const capture=await captureApple({...raw,kind:route,...(route==='search'?{limit:Number(raw.limit??50)}:{})},controller.signal);
+      return json(response,200,capture);
     } catch (e) {
       const status = e.statusCode ?? e.status ?? 500;
       if (e.retryAfter) response.setHeader('Retry-After', String(e.retryAfter));
