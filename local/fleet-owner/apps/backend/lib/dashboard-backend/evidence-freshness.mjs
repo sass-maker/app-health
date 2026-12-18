@@ -75,11 +75,11 @@ export function sanitizeRefreshReceipt(run) {
   };
 }
 
-export function recordRefreshReceipt(store, run) {
+export function recordRefreshReceipt(store, run, {inheritSuccess=true}={}) {
   const key = refreshMetadataKey(run.family, run);
   const previous = store.getMetadata(key)?.value ?? null;
   const receipt = sanitizeRefreshReceipt(run);
-  if (!receipt.lastSuccessAt) receipt.lastSuccessAt = latestTimestamp([previous?.lastSuccessAt,run?.lastSuccessAt]);
+  if (!receipt.lastSuccessAt) receipt.lastSuccessAt = latestTimestamp([inheritSuccess?previous?.lastSuccessAt:null,run?.lastSuccessAt]);
   return store.setMetadata(key, receipt, { now: receipt.finishedAt ?? receipt.lastAttemptAt });
 }
 

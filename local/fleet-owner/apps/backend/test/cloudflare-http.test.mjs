@@ -579,17 +579,31 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
        mobile:{score:90,lcp:2400,samples:5,lighthouseVersion:'13.0.0'}}]};
    const earlyPost=document=>machineRequest(production,performanceObservationsPath,productionPost,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(document)});
    const metadataWrite=async(action,value)=>production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({binding:'DASHBOARD',name:productionId,method:'test',args:[action,value]})});
-   const nativeAt=new Date(Date.now()-20*86400000).toISOString();
+   const nativeAt=new Date(Date.now()-11*86400000).toISOString();
    assert.equal((await metadataWrite('metadata',{key:'evidence-refresh:psi:portfolio',value:{runId:'native-psi-success',scope:'portfolio',state:'succeeded',lastAttemptAt:nativeAt,lastSuccessAt:nativeAt,finishedAt:nativeAt,resultCount:1}})).status,200);
    const firstRetry={...perfFeed,attemptProjectId:perfFeed.rows[0].projectId,finishedAt:new Date(Date.now()-12*86400000).toISOString(),rows:[]};
    assert.equal((await earlyPost(firstRetry)).status,200);assert.equal((await productionSchedule()).status,204);
    const firstRetryRead=await (await productionRequest('/v1/outcomes/performance')).json();
-   assert.equal(firstRetryRead.source.failure.code,'PRODUCTION_COLLECTION_INCOMPLETE');
+   assert.equal(firstRetryRead.source.failure.code,'PRODUCTION_COLLECTION_INCOMPLETE');assert.equal(firstRetryRead.source.lastSuccessAt,null);
    const outOfWindowAt=new Date(Date.now()-11*86400000).toISOString(),outOfWindowObserved=new Date(Date.parse(outOfWindowAt)-6*3600000).toISOString();
    const unqualifiedFull={...perfFeed,finishedAt:outOfWindowAt,rows:[{...perfFeed.rows[0],observedAt:outOfWindowObserved}]};
    assert.equal((await earlyPost(unqualifiedFull)).status,200);assert.equal((await productionSchedule()).status,204);
    const unqualifiedRead=await (await productionRequest('/v1/outcomes/performance')).json();
    assert.equal(unqualifiedRead.source.state,'failed');assert.equal(unqualifiedRead.source.coverageObservedAt,null);
+   // Rehearse a migrated count-only success before the first upgraded cron.
+   // A selective failure must requalify that same legacy original and clear
+   // the inherited, unmeasured success timestamp.
+   assert.equal((await metadataWrite('metadata',{key:'evidence-refresh:psi:portfolio',value:{runId:`production-performance-${Date.parse(outOfWindowAt)}`,scope:'portfolio',state:'succeeded',lastAttemptAt:outOfWindowAt,lastSuccessAt:outOfWindowAt,finishedAt:outOfWindowAt,resultCount:1}})).status,200);
+   for(const key of ['cloud:full-portfolio-attempt:performance','cloud:production-performance-coverage'])assert.equal((await metadataWrite('deleteMetadata',key)).status,200);
+   const preUpgradeExchange=await production.getR2Bucket('COLLECTOR_EXCHANGE'),preUpgradeKey=`collectors/${productionId}/${productionSeed.digest}/performance.json`;
+   const {fullAttempt:legacyFull,selectiveAttempts:legacySelective,completedCoverage:legacyCoverage,...countOnly}=await (await preUpgradeExchange.get(preUpgradeKey)).json();
+   await preUpgradeExchange.put(preUpgradeKey,JSON.stringify(countOnly));
+   const failedBeforeUpgrade={...perfFeed,attemptProjectId:perfFeed.rows[0].projectId,finishedAt:new Date(Date.parse(outOfWindowAt)+1800000).toISOString(),rows:[]};
+   assert.equal((await earlyPost(failedBeforeUpgrade)).status,200);assert.equal((await productionSchedule()).status,204);
+   const requalified=await (await productionRequest('/v1/outcomes/performance')).json();
+   assert.equal(requalified.source.state,'failed');assert.equal(requalified.source.lastSuccessAt,null);
+   const requalifiedOriginal=await (await metadataWrite('readMetadata','cloud:full-portfolio-attempt:performance')).json();
+   assert.equal(requalifiedOriginal.result.value.state,'failed');assert.equal(requalifiedOriginal.result.value.lastSuccessAt,null);
    const repairAt=new Date(Date.parse(outOfWindowAt)+3600000).toISOString(),repair={...perfFeed,attemptProjectId:perfFeed.rows[0].projectId,finishedAt:repairAt,rows:[{...perfFeed.rows[0],observedAt:repairAt}]};
    assert.equal((await earlyPost(repair)).status,200);assert.equal((await productionSchedule()).status,204);
    const repairedRead=await (await productionRequest('/v1/outcomes/performance')).json();

@@ -147,6 +147,7 @@ export class DashboardState extends StoreState {
       if(productionPerformance){
         let original=this.store.getMetadata(fullKey)?.value;
         const portfolio=readRefreshReceipt(this.store,source);
+        const storedCoverage=this.store.getMetadata(coverageKey)?.value;
         if(!original&&portfolio&&portfolio.runId===`production-performance-${Date.parse(portfolio.finishedAt)}`){
           original=portfolio;this.store.setMetadata(fullKey,original,{now:finishedAt});
         }
@@ -156,10 +157,11 @@ export class DashboardState extends StoreState {
           fullAttempt={finishedAt,resultCount,readings:Object.keys(records).length===resultCount?Object.fromEntries(Object.entries(records).map(([id,row])=>[id,row.observedAt])):{}};
         }
         const qualifiedFull=completePerformanceCoverage({targetCount,fullAttempt});
-        const priorSuccess=completedCoverage&&fullAttempt&&Date.parse(completedCoverage.completedAt)<Date.parse(fullAttempt.finishedAt)?completedCoverage.completedAt:undefined;
-        if(!attemptProjectId||fullAttempt&&(!original||Date.parse(fullAttempt.finishedAt)>Date.parse(original.finishedAt))){
+        const priorSuccess=[completedCoverage?.completedAt,storedCoverage?.completedAt].filter(at=>fullAttempt&&Date.parse(at)<Date.parse(fullAttempt.finishedAt)).sort().at(-1);
+        const requalifyLegacy=fullAttempt&&original?.finishedAt===fullAttempt.finishedAt&&!storedCoverage;
+        if(!attemptProjectId||fullAttempt&&(!original||Date.parse(fullAttempt.finishedAt)>Date.parse(original.finishedAt)||requalifyLegacy)){
           const at=fullAttempt?.finishedAt??finishedAt,count=fullAttempt?.resultCount??resultCount;
-          recordRefreshReceipt(this.store,fullRun(at,count,!!qualifiedFull,priorSuccess));
+          recordRefreshReceipt(this.store,fullRun(at,count,!!qualifiedFull,priorSuccess),{inheritSuccess:false});
           original=readRefreshReceipt(this.store,source);
           this.store.setMetadata(fullKey,original,{now:finishedAt});
         }
@@ -175,7 +177,6 @@ export class DashboardState extends StoreState {
           });
         }
         const coverage=completePerformanceCoverage({targetCount,fullAttempt,selectiveAttempts});
-        const storedCoverage=this.store.getMetadata(coverageKey)?.value;
         const historical=completedCoverage&&(!storedCoverage?.completedAt||Date.parse(completedCoverage.completedAt)>=Date.parse(storedCoverage.completedAt))?completedCoverage:storedCoverage;
         const latestCoverage=coverage&&(!historical?.completedAt||Date.parse(coverage.completedAt)>=Date.parse(historical.completedAt))?coverage:historical;
         this.store.setMetadata(coverageKey,latestCoverage??{oldestObservedAt:null},{now:finishedAt});
@@ -188,7 +189,7 @@ export class DashboardState extends StoreState {
           const fullSummary=original?`Latest full runner returned ${original.resultCount} of ${targetCount} targets.`:'No qualified full production attempt.';
           recordRefreshReceipt(this.store,{family:source,scope:'portfolio',runId:`production-performance-partial-retry-${Date.parse(finishedAt)}`,
             label:'Portfolio coverage remains incomplete',state:'failed',startedAt:finishedAt,finishedAt,resultCount,lastSuccessAt:latestCoverage?.completedAt,
-            code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`${fullSummary} Selective retry returned ${resultCount} of 1 target; complete same-window coverage is unverified.`});
+            code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`${fullSummary} Selective retry returned ${resultCount} of 1 target; complete same-window coverage is unverified.`},{inheritSuccess:false});
         }
       }else recordRefreshReceipt(this.store,fullRun(finishedAt,resultCount));
       return true;
