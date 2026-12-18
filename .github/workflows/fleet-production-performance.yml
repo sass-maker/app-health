@@ -2,6 +2,11 @@ name: Fleet production Lighthouse collector
 
 on:
   workflow_dispatch:
+    inputs:
+      project_id:
+        description: Optional exact canonical project ID to retry
+        required: false
+        type: string
   schedule:
     - cron: '23 6 * * 0'
 
@@ -20,6 +25,7 @@ jobs:
     env:
       FLEET_STAGE_ID: ${{ vars.FLEET_PRODUCTION_OWNER_ID }}
       FLEET_COLLECTOR_ORIGIN: ${{ vars.FLEET_PRODUCTION_COLLECTOR_ORIGIN }}
+      FLEET_PERFORMANCE_PROJECT_ID: ${{ inputs.project_id }}
     steps:
       - uses: actions/checkout@v4
         with:

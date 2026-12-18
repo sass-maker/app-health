@@ -207,6 +207,7 @@ export function validateCollectorManifest(manifest) {
       if (family === 'domains') return !validHost(row?.domain);
       const url=family==='search'||family==='sitemap-inventory'?row?.surfaceUrl:row?.url;
       if(!/^[a-z0-9][a-z0-9-]{0,99}$/.test(row?.projectId??'')||!url||publicUrl(url)!==url)return true;
+      if(family==='performance'&&row.projectId==='portfolio')return true;
       if(family==='seo-audit')return new URL(url).pathname!=='/';
       if(family!=='search')return false;
       if(typeof row.explicit!=='boolean')return true;
@@ -228,6 +229,11 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
     || readingTime(finishedAt) > Date.parse(now) + 5 * 60_000) throw new Error('Invalid staging collector feed');
   const { family } = feed;
   const targets = new Map((manifest.targets[family]??[]).map(row => [targetKey(family, row), row]));
+  const attemptProjectId=feed.attemptProjectId;
+  const selective=attemptProjectId!==undefined;
+  const productionPerformance=family==='performance'&&ownerEnvironment(manifest.stageId)==='production';
+  if(selective&&(!productionPerformance||typeof attemptProjectId!=='string'||attemptProjectId==='portfolio'||!targets.has(attemptProjectId)))throw new Error('Invalid selective Lighthouse target');
+  if((feed.fullAttempt!==undefined||feed.selectiveAttempts!==undefined||feed.completedCoverage!==undefined)&&(!productionPerformance||feed.attemptCount===undefined))throw new Error('Invalid full-attempt history');
   const seen = new Set();
   const results = {};
   for (const record of feed.rows) {
@@ -235,7 +241,8 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
     const target = targets.get(id);
     const { observedAt } = record ?? {};
     const observed = readingTime(observedAt);
-    if (!target || seen.has(id) || !Number.isFinite(observed) || observed > readingTime(finishedAt)) {
+    if (!target || seen.has(id) || !Number.isFinite(observed) || observed > readingTime(finishedAt)
+      || selective&&feed.attemptCount===undefined&&id!==attemptProjectId) {
       throw new Error('Invalid staging observation attribution');
     }
     seen.add(id);
@@ -298,7 +305,100 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
   }
   const resultCount=feed.attemptCount??Object.keys(results).length;
   if(feed.attemptCount!==undefined&&(!Number.isSafeInteger(resultCount)||resultCount<0||resultCount>Object.keys(results).length||!digestPattern.test(feed.attemptDigest??'')))throw new Error('Invalid collector attempt count');
-  return { family, records: results, targetCount: targets.size, finishedAt, resultCount };
+  if(selective&&(resultCount>1||resultCount===1&&!Object.hasOwn(results,attemptProjectId)))throw new Error('Invalid selective Lighthouse count');
+  let fullAttempt,selectiveAttempts,completedCoverage;
+  if(feed.fullAttempt!==undefined){
+    const prior=feed.fullAttempt,priorAt=canonicalTimestamp(prior?.finishedAt);
+    if(!priorAt||!Number.isSafeInteger(prior?.resultCount)||prior.resultCount<0||prior.resultCount>targets.size||typeof prior?.attemptDigest!=='string'||!digestPattern.test(prior.attemptDigest)
+      ||(selective?readingTime(priorAt)>=readingTime(finishedAt):priorAt!==finishedAt||prior.resultCount!==resultCount||prior.attemptDigest!==feed.attemptDigest))throw new Error('Invalid full Lighthouse attempt history');
+    const readings=prior.readings??{};
+    if(!readings||typeof readings!=='object'||Array.isArray(readings)||Object.keys(readings).length>prior.resultCount)throw new Error('Invalid full Lighthouse target history');
+    for(const [id,observedAt] of Object.entries(readings)){
+      const observed=readingTime(observedAt);
+      if(!targets.has(id)||!Number.isFinite(observed)||observed>readingTime(priorAt)||readingTime(results[id]?.observedAt)<observed||!Object.hasOwn(results,id))throw new Error('Invalid full Lighthouse target membership');
+    }
+    fullAttempt={finishedAt:priorAt,resultCount:prior.resultCount,attemptDigest:prior.attemptDigest,readings};
+  }
+  if(feed.selectiveAttempts!==undefined){
+    const supplied=feed.selectiveAttempts;
+    if(!supplied||typeof supplied!=='object'||Array.isArray(supplied)||Object.keys(supplied).length>targets.size)throw new Error('Invalid selective Lighthouse history');
+    selectiveAttempts={};
+    for(const [id,attempt] of Object.entries(supplied)){
+      const at=canonicalTimestamp(attempt?.finishedAt);
+      if(!targets.has(id)||!at||readingTime(at)>readingTime(finishedAt)||![0,1].includes(attempt?.resultCount)||typeof attempt?.attemptDigest!=='string'||!digestPattern.test(attempt.attemptDigest))throw new Error('Invalid selective Lighthouse receipt');
+      const lastSuccessAt=attempt.lastSuccessAt===undefined&&attempt.resultCount===1?at:attempt.lastSuccessAt;
+      if(lastSuccessAt!==undefined&&(!canonicalTimestamp(lastSuccessAt)||readingTime(lastSuccessAt)>readingTime(at)||attempt.resultCount===1&&readingTime(lastSuccessAt)!==readingTime(at)))throw new Error('Invalid selective Lighthouse success time');
+      const success=attempt.qualifiedSuccess;
+      if(success!==undefined){
+        const fullAt=readingTime(fullAttempt?.finishedAt),successAt=readingTime(success?.finishedAt),observed=readingTime(success?.observedAt);
+        if(!Number.isFinite(fullAt)||!(successAt>fullAt&&successAt-fullAt<=dayMs&&successAt<=readingTime(at))
+          ||!(observed>fullAt&&observed<=successAt)||!Object.hasOwn(results,id)||readingTime(results[id].observedAt)<observed)throw new Error('Invalid selective Lighthouse success membership');
+      }
+      selectiveAttempts[id]={finishedAt:at,resultCount:attempt.resultCount,attemptDigest:attempt.attemptDigest,...(lastSuccessAt?{lastSuccessAt}:{}),...(success?{qualifiedSuccess:success}:{})};
+    }
+    if(selective&&(!selectiveAttempts[attemptProjectId]||selectiveAttempts[attemptProjectId].finishedAt!==finishedAt||selectiveAttempts[attemptProjectId].resultCount!==resultCount||selectiveAttempts[attemptProjectId].attemptDigest!==feed.attemptDigest))throw new Error('Selective Lighthouse receipt disagrees with its attempt');
+  }
+  if(feed.completedCoverage!==undefined){
+    const supplied=feed.completedCoverage,completedAt=canonicalTimestamp(supplied?.completedAt),oldestObservedAt=canonicalTimestamp(supplied?.oldestObservedAt);
+    if(!completedAt||!oldestObservedAt||supplied.targetCount!==targets.size||!targets.size||typeof supplied.recovered!=='boolean'
+      ||readingTime(completedAt)>readingTime(finishedAt)||readingTime(oldestObservedAt)>readingTime(completedAt)
+      ||readingTime(completedAt)-readingTime(oldestObservedAt)>dayMs+PERFORMANCE_TARGET.portfolioTimeoutMs)throw new Error('Invalid complete Lighthouse cohort history');
+    completedCoverage={completedAt,oldestObservedAt,recovered:supplied.recovered,targetCount:targets.size};
+  }
+  return { family, records: results, targetCount: targets.size, finishedAt, resultCount,...(selective?{attemptProjectId}:{}),...(fullAttempt?{fullAttempt}:{}),...(selectiveAttempts?{selectiveAttempts}:{}),...(completedCoverage?{completedCoverage}:{}) };
+}
+
+// The full-run readings and eligible selective successes are server-owned
+// attempt membership, independent of the retained observations shown in the UI.
+export function completePerformanceCoverage({targetCount,fullAttempt,selectiveAttempts={}}){
+  if(!fullAttempt||!targetCount)return null;
+  const fullAt=readingTime(fullAttempt.finishedAt);
+  const readings=Object.fromEntries(Object.entries(fullAttempt.readings??{}).filter(([,observedAt])=>readingTime(observedAt)>=fullAt-PERFORMANCE_TARGET.portfolioTimeoutMs&&readingTime(observedAt)<=fullAt));
+  let completedAt=fullAttempt.finishedAt;
+  const recovered=Object.keys(readings).length<targetCount;
+  if(recovered){
+    for(const [id,{qualifiedSuccess:success}] of Object.entries(selectiveAttempts)){
+      if(!success)continue;
+      if(!Object.hasOwn(readings,id)||readingTime(success.observedAt)>readingTime(readings[id]))readings[id]=success.observedAt;
+      if(readingTime(success.finishedAt)>readingTime(completedAt))completedAt=success.finishedAt;
+    }
+  }
+  if(Object.keys(readings).length!==targetCount)return null;
+  const oldestObservedAt=Object.values(readings).sort()[0];
+  if(!oldestObservedAt)return null;
+  return {completedAt,oldestObservedAt,recovered,targetCount};
+}
+
+// Full feeds from the old exchange have no membership metadata. If the actual
+// attempt count equals the number of distinct retained rows, every retained
+// row necessarily belonged to that attempt. Otherwise membership is unknown.
+export function previousPerformanceFullAttempt(previous,document){
+  if(!previous||previous.attemptProjectId)return previous?.fullAttempt??null;
+  if(previous.fullAttempt)return previous.fullAttempt;
+  const readings=Object.keys(previous.records).length===previous.resultCount
+    ?Object.fromEntries(Object.entries(previous.records).map(([id,row])=>[id,row.observedAt])):{};
+  return {finishedAt:previous.finishedAt,resultCount:previous.resultCount,attemptDigest:document.attemptDigest??snapshotDigest(document),readings};
+}
+
+export function performanceAttemptHistory(qualified,previous,previousDocument,attemptDigest){
+  const selective=qualified.attemptProjectId,at=qualified.finishedAt;
+  const fullAttempt=selective?previousPerformanceFullAttempt(previous,previousDocument):
+    {finishedAt:at,resultCount:qualified.resultCount,attemptDigest,readings:Object.fromEntries(Object.entries(qualified.records).map(([id,row])=>[id,row.observedAt]))};
+  const selectiveAttempts=Object.fromEntries(Object.entries(previous?.selectiveAttempts??{}).map(([id,attempt])=>[id,selective?attempt:{finishedAt:attempt.finishedAt,resultCount:attempt.resultCount,attemptDigest:attempt.attemptDigest,...(attempt.lastSuccessAt?{lastSuccessAt:attempt.lastSuccessAt}:{})}]));
+  if(selective){
+    const observedAt=qualified.records[selective]?.observedAt,fullAt=readingTime(fullAttempt?.finishedAt);
+    const old=Object.hasOwn(selectiveAttempts,selective)?selectiveAttempts[selective]:null;
+    let qualifiedSuccess=old?.qualifiedSuccess;
+    const lastSuccessAt=qualified.resultCount===1?at:old?.lastSuccessAt;
+    if(qualified.resultCount===1&&Number.isFinite(fullAt)&&readingTime(observedAt)>fullAt&&readingTime(at)-fullAt<=dayMs){
+      qualifiedSuccess={finishedAt:at,observedAt};
+    }
+    selectiveAttempts[selective]={finishedAt:at,resultCount:qualified.resultCount,attemptDigest,...(lastSuccessAt?{lastSuccessAt}:{}),...(qualifiedSuccess?{qualifiedSuccess}:{})};
+  }
+  const currentCoverage=completePerformanceCoverage({targetCount:qualified.targetCount,fullAttempt,selectiveAttempts});
+  const priorCoverage=previous?.completedCoverage??completePerformanceCoverage({targetCount:qualified.targetCount,fullAttempt:previousPerformanceFullAttempt(previous,previousDocument),selectiveAttempts:previous?.selectiveAttempts});
+  const completedCoverage=currentCoverage&&(!priorCoverage||readingTime(currentCoverage.completedAt)>=readingTime(priorCoverage.completedAt))?currentCoverage:priorCoverage;
+  return {...(fullAttempt?{fullAttempt}:{}),selectiveAttempts,...(completedCoverage?{completedCoverage}:{})};
 }
 
 function ratingSeries(points, observedAt, value) {

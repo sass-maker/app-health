@@ -18,7 +18,7 @@ export const OUTCOME_SOURCES = Object.freeze({
   'ai-awareness': 'ai',
 });
 
-export function outcomeProjection(projection, family, { receipt = null, now, latestPeriod = false } = {}) {
+export function outcomeProjection(projection, family, { receipt = null, now, latestPeriod = false, coverageObservedAt } = {}) {
   const outcomes = projection.outcomes ?? {};
   let rows = [];
   if (family === 'domains') {
@@ -103,7 +103,7 @@ export function outcomeProjection(projection, family, { receipt = null, now, lat
     schemaVersion: 'dashboard.owner-outcome.v1',
     generatedAt: projection.generatedAt,
     family,
-    source: buildEvidenceEnvelope({ family: OUTCOME_SOURCES[family], rows, receipt, now, latestPeriod }),
+    source: buildEvidenceEnvelope({ family: OUTCOME_SOURCES[family], rows, receipt, now, latestPeriod,coverageObservedAt }),
     rows,
     ...(family === 'search' ? { indexCoverage: outcomes.indexCoverage ?? [] } : {}),
     ...(family === 'performance'

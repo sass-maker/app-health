@@ -75,7 +75,7 @@ export function summarizePerformanceRuns(runs) {
     const cohort = runs.filter(run => run.preset === preset);
     if (cohort.length !== PERFORMANCE_TARGET.samplesPerPreset
       || cohort.some(run => !Number.isFinite(run.performance_score) || run.performance_score < 0 || run.performance_score > 100
-        || !Number.isFinite(run.lcp) || run.lcp <= 0 || !run.lighthouse_version
+        || !Number.isFinite(run.lcp) || run.lcp < 1 || run.lcp>600_000 || typeof run.lighthouse_version!=='string'||run.lighthouse_version.length>64||!/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(run.lighthouse_version)
         || run.lighthouse_version !== cohort[0].lighthouse_version)) return null;
     result[property] = {
       score: median(cohort.map(run => run.performance_score)),
@@ -87,18 +87,42 @@ export function summarizePerformanceRuns(runs) {
   return result;
 }
 
+export function retryPerformanceTargets(targets,measure,deadline,now=Date.now) {
+  const readings=[];
+  let pending=targets;
+  for(let pass=0;pass<2&&pending.length;pass++){
+    const failed=[];
+    for(const target of pending){
+      const remaining=deadline-now();
+      if(remaining<=0)return readings;
+      const result=measure(target,remaining);
+      if(result?.stop)return readings;
+      if(result)readings.push(result);else failed.push(target);
+    }
+    pending=failed;
+  }
+  return readings;
+}
+
+export function selectedPerformanceTargets(manifest,projectId){
+  const targets=manifest.targets.performance;
+  if(!projectId)return targets;
+  if(!manifest.stageId.startsWith('production-')||typeof projectId!=='string')throw new Error('Invalid Lighthouse retry identity');
+  const selected=targets.filter(target=>target.projectId===projectId);
+  if(selected.length!==1)throw new Error('Unknown canonical Lighthouse project');
+  return selected;
+}
+
 export function measurePerformance(targets, env, { stdio = 'ignore' } = {}) {
   if (!env.PSI_SWARM_ROOT || !env.CHROME_PATH) throw new Error('Lighthouse runtime unavailable');
   const browserVersion = spawnSync(env.CHROME_PATH, ['--version'], { encoding: 'utf8', timeout: 5000 });
   const chromeVersion = browserVersion.stdout?.match(/\b\d+\.\d+\.\d+\.\d+\b/)?.[0];
   if (browserVersion.status !== 0 || !chromeVersion) throw new Error('Chrome version unavailable');
   const runnerImage = [env.ImageOS, env.ImageVersion].filter(Boolean).join('-') || 'local';
+  if(!/^[a-z0-9._-]{1,100}$/i.test(runnerImage))throw new Error('Lighthouse runner image unavailable');
   const root = resolve(env.PSI_SWARM_ROOT);
   const deadline = Date.now() + PERFORMANCE_TARGET.portfolioTimeoutMs;
-  const readings = [];
-  for (const target of targets) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
+  return retryPerformanceTargets(targets,(target,remaining)=>{
     const tag = `fleet-staging-${randomUUID()}`;
     const command = spawnSync(process.execPath, [
       join(root, 'cli/dist/cli.js'), 'run', target.url, '--runs', String(PERFORMANCE_TARGET.samplesPerPreset),
@@ -108,19 +132,18 @@ export function measurePerformance(targets, env, { stdio = 'ignore' } = {}) {
       cwd: root, timeout: Math.min(PERFORMANCE_TARGET.targetTimeoutMs, remaining), stdio, killSignal: 'SIGINT',
       env: { PATH: env.PATH, HOME: homedir(), CHROME_PATH: env.CHROME_PATH, TERM: 'dumb', TZ: 'UTC' },
     });
-    if (command.error?.code === 'ETIMEDOUT') continue;
-    if (command.error) break;
-    if (command.status !== 0) continue;
-    const db = new DatabaseSync(join(homedir(), '.psi-swarm', 'history.db'), { readOnly: true });
+    if (command.error?.code === 'ETIMEDOUT') return null;
+    if (command.error) return {stop:true};
+    if (command.status !== 0) return null;
+    let db;
     try {
+      db = new DatabaseSync(join(homedir(), '.psi-swarm', 'history.db'), { readOnly: true });
       const runs = db.prepare('SELECT preset, performance_score, lcp, lighthouse_version FROM runs WHERE tag = ? AND error IS NULL').all(tag);
       const summary = summarizePerformanceRuns(runs);
-      if (summary) readings.push({ ...target, ...summary, chromeVersion, runnerImage, observedAt: new Date().toISOString() });
-    } finally {
-      db.close();
-    }
-  }
-  return readings;
+      return summary?{ ...target, ...summary, chromeVersion, runnerImage, observedAt: new Date().toISOString() }:null;
+    } catch { return null; }
+    finally { db?.close(); }
+  },deadline);
 }
 
 export function seoAuditObservation(output,target,observedAt,parseAudit){
@@ -172,13 +195,14 @@ async function main([family, input, output], env) {
   if (!collectorFamilies.includes(family) || !input || !output) throw new Error('Invalid collector invocation');
   const manifest = validateCollectorManifest(JSON.parse(await readFile(input, 'utf8')));
   if (manifest.stageId !== env.FLEET_STAGE_ID) throw new Error('Staging identity mismatch');
-  const targets = manifest.targets[family];
-  const feed = { format: collectorObservationFormat(manifest.stageId), stageId: manifest.stageId, seedDigest: manifest.seedDigest, family };
+  const projectId=family==='performance'?env.FLEET_PERFORMANCE_PROJECT_ID:undefined;
+  const targets = family==='performance'?selectedPerformanceTargets(manifest,projectId):manifest.targets[family];
+  const feed = { ...(projectId?{attemptProjectId:projectId}:{}),format: collectorObservationFormat(manifest.stageId), stageId: manifest.stageId, seedDigest: manifest.seedDigest, family };
   let qualified;
   try {
     let rows = targets.length ? await { domains, search, performance: measurePerformance,'seo-audit':seoAudit }[family](targets, env) : [];
     feed.finishedAt = new Date().toISOString();
-    if(family==='seo-audit')rows=qualifyCollectedSeoRows(feed,rows,manifest,feed.finishedAt);
+    if(['seo-audit','performance'].includes(family))rows=qualifyCollectedSeoRows(feed,rows,manifest,feed.finishedAt);
     qualified = qualifiedCollectorFeed({ ...feed, rows }, manifest, feed.finishedAt);
   } catch {
     feed.finishedAt = new Date().toISOString();
@@ -186,7 +210,7 @@ async function main([family, input, output], env) {
   }
   const { count: resultCount, encoded } = boundedCollectorBatch(feed, Object.values(qualified.records));
   await writeFile(output, encoded, { flag: 'wx', mode: 0o600 });
-  console.log(`Collected ${resultCount} of ${targets.length} staging targets`);
+  console.log(`Collected ${resultCount} of ${targets.length} canonical targets`);
   if (resultCount < targets.length) process.exitCode = 1;
 }
 
