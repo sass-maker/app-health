@@ -35,10 +35,10 @@ export async function campaignTargets(env,runtime,catalog,now){
   const projects=new Map(catalog.projects.filter(isCurrentPortfolioProject).map(project=>[project.id,project]));
   const seen=new Set();
   return manifest.targets.map(row=>{
-    const url=new URL(row.resultUrl),project=projects.get(row.projectId),identity=campaignIdentity(row);
-    if(!id(row.campaignId)||!id(row.itemKey)||!project||row.targetRoot!==project.domains?.[0]||typeof row.targetRoot!=='string'||!Object.hasOwn(origins,row.provider)||url.origin!==origins[row.provider]
-      ||url.username||url.password||url.search||url.hash||url.pathname==='/'||nonPublicPath.test(url.pathname)||/%(?:00|2e|2f|5c|25)/iu.test(url.pathname)||url.href!==row.resultUrl||url.href.length>2000
-      ||row.provider==='substack'&&!/\/(?:note|p)\//iu.test(url.pathname)||!['queued','confirmed','published'].includes(row.originalOutcome)||!date(row.recordedAt)||Date.parse(row.recordedAt)>Date.parse(now)
+    const url=new URL(row.resultUrl),project=projects.get(row.projectId),identity=campaignIdentity(row),decodedPath=decodeURIComponent(url.pathname);
+    if(!id(row.campaignId)||!id(row.itemKey)||!project||row.targetRoot!==project.domains?.[0]||typeof row.targetRoot!=='string'||typeof row.provider!=='string'||!Object.hasOwn(origins,row.provider)||url.origin!==origins[row.provider]
+      ||url.username||url.password||url.search||url.hash||url.pathname==='/'||nonPublicPath.test(decodedPath)||/%(?:00|2e|2f|5c|25)/iu.test(url.pathname)||url.href!==row.resultUrl||url.href.length>2000
+      ||row.provider==='substack'&&!/\/(?:note|p)\//iu.test(decodedPath)||!['queued','confirmed','published'].includes(row.originalOutcome)||!date(row.recordedAt)||Date.parse(row.recordedAt)>Date.parse(now)
       ||row.dueAt!==null&&(!date(row.dueAt)||Date.parse(row.dueAt)>Date.parse(now))||!date(row.approvalDecidedAt)||Date.parse(row.approvalDecidedAt)>Date.parse(row.recordedAt)
       ||!validDigest(row.manifestHash)||!validDigest(row.receiptDigest)||typeof row.itemIdentity!=='string'||!row.itemIdentity||row.itemIdentity.length>128||seen.has(identity))throw unavailable();
     seen.add(identity);
@@ -69,6 +69,7 @@ export async function refreshCampaigns({env,runtime,catalog,store,now,fetchImpl=
   const digest=env.SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST,previous=store.getMetadata(campaignKey)?.value;
   const last=store.getMetadata(attemptKey)?.value,at=Date.parse(now),same=last?.digest===digest;
   const requested=store.getMetadata('cloud:campaign-request')?.value;
+  if(same&&at-Date.parse(last.lastAttemptAt)<15*60_000)return false;
   const retry=same&&last.state==='running'&&last.attempts<2&&at-Date.parse(last.lastAttemptAt)>=15*60_000;
   const forced=same&&date(requested)&&Date.parse(requested)>Date.parse(last.lastAttemptAt)&&at-Date.parse(last.lastAttemptAt)>=15*60_000;
   if(same&&!retry&&!forced&&at-Date.parse(last.cycleStartedAt)<day)return false;
@@ -95,6 +96,7 @@ export async function refreshCampaigns({env,runtime,catalog,store,now,fetchImpl=
   const value={schemaVersion:'site-health.campaign-reconciliation.v1',state:counts.unavailable?'partial':'succeeded',lastAttemptAt:now,lastSuccessAt:counts.unavailable?previous?.lastSuccessAt??null:now,counts,items};
   store.setMetadata(campaignKey,value,{now});store.setMetadata(attemptKey,{...attempt,state:'completed'},{now});return true;
 }
+const weeklyPublishedKey=week=>`cloud:weekly-review-published:${week}`;
 function weeklyPrefix(env,runtime){return `weekly-reviews/${env.OWNER_STORE_ID}/${runtime.productionSeedDigest}`;}
 function weekDate(value){return typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/u.test(value)&&date(value)&&weeklyReviewWeek(value)===value;}
 function qualifyReport(report,week){
@@ -122,7 +124,7 @@ async function readCurrent(env,runtime,week){
 export async function hostedWeeklyReport(env,runtime,store,week=null){
   if(week!==null&&!weekDate(week))throw Object.assign(Error('Invalid weekly report date'),{statusCode:400});
   const latest=store.getMetadata(weeklyKey)?.value;
-  if(week||latest?.week){const entry=await readCurrent(env,runtime,week??latest.week);if(entry)return entry.document;}
+  if(week||latest?.week){const selected=week??latest.week,entry=await readCurrent(env,runtime,selected);if(entry)return entry.document;if(latest?.week===selected||store.getMetadata(weeklyPublishedKey(selected)))throw unavailable();}
   const manifest=await weeklyImport(env,runtime),row=manifest.reports.find(row=>row.week===(week??manifest.latestWeek));
   return row?readImported(env,row):null;
 }
@@ -130,12 +132,15 @@ export async function refreshWeekly({env,runtime,store,now,projection,authorized
   const week=weeklyReviewWeek(now),previousMeta=store.getMetadata(weeklyKey)?.value;
   if(previousMeta?.week===week&&Date.parse(now)-Date.parse(previousMeta.generatedAt)<hour)return false;
   const current=await readCurrent(env,runtime,week);
+  if(!current&&(previousMeta?.week===week||store.getMetadata(weeklyPublishedKey(week))))throw unavailable();
   if(current&&Date.parse(current.document.generatedAt)>Date.parse(now))throw unavailable();
-  if(current&&Date.parse(now)-Date.parse(current.document.generatedAt)<hour){if(authorized())store.setMetadata(weeklyKey,{week,generatedAt:current.document.generatedAt},{now});return false;}
+  if(current&&Date.parse(now)-Date.parse(current.document.generatedAt)<hour){if(authorized()){store.setMetadata(weeklyPublishedKey(week),{generatedAt:current.document.generatedAt},{now});store.setMetadata(weeklyKey,{week,generatedAt:current.document.generatedAt},{now});}return false;}
   const priorWeek=weeklyReviewWeek(Date.parse(week)-day);
-  const previous=current?.document??(await readCurrent(env,runtime,priorWeek))?.document??await hostedWeeklyReport(env,runtime,store);
+  const prior=current?null:await readCurrent(env,runtime,priorWeek);
+  if(!current&&!prior&&store.getMetadata(weeklyPublishedKey(priorWeek)))throw unavailable();
+  const previous=current?.document??prior?.document??await hostedWeeklyReport(env,runtime,store);
   if(previous?.week>week)throw unavailable();
-  const report=buildWeeklyReview({projection:await projection(),previous,now}),body=new TextEncoder().encode(JSON.stringify(report));
+  const report=qualifyReport(buildWeeklyReview({projection:await projection(),previous,now}),week),body=new TextEncoder().encode(JSON.stringify(report));
   if(body.byteLength>reportLimit||!authorized())throw unavailable();
   const key=`${weeklyPrefix(env,runtime)}/current/${week}.json`,digest=await sha256(body);
   if(!authorized())throw unavailable();
@@ -143,5 +148,5 @@ export async function refreshWeekly({env,runtime,store,now,projection,authorized
   if(!written)throw unavailable();
   const verified=await readCurrent(env,runtime,week);
   if(verified?.object.customMetadata?.sha256!==digest||!authorized())throw unavailable();
-  store.setMetadata(weeklyKey,{week,generatedAt:now},{now});return true;
+  store.setMetadata(weeklyPublishedKey(week),{generatedAt:now},{now});store.setMetadata(weeklyKey,{week,generatedAt:now},{now});return true;
 }

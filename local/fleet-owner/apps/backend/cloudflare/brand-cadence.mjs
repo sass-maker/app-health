@@ -12,6 +12,7 @@ import { hostedBrandCollector,approvedBrandWebsite } from './brand-http.mjs';
 const hour=3_600_000,minute=60_000;
 const activeProject=project=>isCurrentPortfolioProject(project);
 const profileDigest=profile=>profile?snapshotDigest(profile):null;
+const brandIdentity=profile=>profile?snapshotDigest({brandName:profile.brandName,brandUrl:profile.brandUrl,aliases:profile.aliases,competitors:profile.competitors}):null;
 const scheduleOpen=(profile,now)=>profile?.schedule==='daily'||profile?.schedule==='weekly'&&new Date(now).getUTCDay()===1;
 
 // Cloudflare may terminate an in-flight Durable Object without invoking a
@@ -20,7 +21,11 @@ const scheduleOpen=(profile,now)=>profile?.schedule==='daily'||profile?.schedule
 export class HostedBrandEvidenceStore extends SqlBrandEvidenceStore {
   constructor(options){
     super(options);
-    this.database.exec('CREATE TABLE IF NOT EXISTS _cloud_brand_active(kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))');
+    this.database.exec(`CREATE TABLE IF NOT EXISTS _cloud_brand_active(kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id));
+      CREATE TABLE IF NOT EXISTS _cloud_brand_check_identity(check_id TEXT PRIMARY KEY,brand_digest TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS _cloud_brand_identity_changed(project_id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS _cloud_brand_publication(singleton INTEGER PRIMARY KEY,revision INTEGER NOT NULL);
+      INSERT OR IGNORE INTO _cloud_brand_publication VALUES(1,0);`);
     this.recovered=false;
   }
   journalStart(kind,start){
@@ -30,7 +35,20 @@ export class HostedBrandEvidenceStore extends SqlBrandEvidenceStore {
   }
   startCollection(...args){return this.journalStart('collection',()=>super.startCollection(...args));}
   finishCollection(id,...args){super.finishCollection(id,...args);this.database.prepare('DELETE FROM _cloud_brand_active WHERE kind=? AND id=?').run('collection',id);}
-  createCheck(input){return (input.status??'running')==='running'&&input.trigger!=='imported'&&!input.importBatchId?this.journalStart('check',()=>super.createCheck(input)):super.createCheck(input);}
+  saveProfile(projectId,input,options){return this.transaction(()=>{
+    const before=brandIdentity(this.getProfile(projectId)),profile=super.saveProfile(projectId,input,options),after=brandIdentity(profile);
+    if(before&&before!==after)this.database.prepare('INSERT OR IGNORE INTO _cloud_brand_identity_changed VALUES(?)').run(projectId);
+    return profile;
+  });}
+  createCheck(input){return (input.status??'running')==='running'&&input.trigger!=='imported'&&!input.importBatchId?this.journalStart('check',()=>{
+    const id=super.createCheck(input),digest=brandIdentity(this.getProfile(input.projectId));
+    if(digest)this.database.prepare('INSERT INTO _cloud_brand_check_identity VALUES(?,?)').run(id,digest);return id;
+  }):super.createCheck(input);}
+  apiModelPanelObservations(projectId){
+    const digest=brandIdentity(this.getProfile(projectId));if(!digest)return [];
+    return super.apiModelPanelObservations(projectId,{brandDigest:digest,allowLegacy:!this.database.prepare('SELECT project_id FROM _cloud_brand_identity_changed WHERE project_id=?').get(projectId)});
+  }
+  nextPublication(){return this.database.prepare('UPDATE _cloud_brand_publication SET revision=revision+1 WHERE singleton=1 RETURNING revision').get().revision;}
   finishCheck(id,...args){super.finishCheck(id,...args);this.database.prepare('DELETE FROM _cloud_brand_active WHERE kind=? AND id=?').run('check',id);}
   recoverHostedRuns(now){
     if(this.recovered)return;
@@ -52,7 +70,7 @@ export class HostedBrandCadence {
     database.exec('CREATE TABLE IF NOT EXISTS _cloud_brand_occurrences(scope TEXT NOT NULL,project_id TEXT NOT NULL,last_started INTEGER NOT NULL,PRIMARY KEY(scope,project_id))');
   }
   timestamp(){return new Date(this.now()).toISOString();}
-  checkSource(profile){return hostedBrandCheckSource(profile,this.env,this.aiBudget);}
+  checkSource(profile){const source=hostedBrandCheckSource(profile,this.env,this.aiBudget);if(!source.ready)return source;const count=this.store.listPrompts(profile.projectId).length;return count>16?{ready:false,reason:'Saved prompts exceed the hosted limit of 16.'}:source;}
   digest(projectId,scope){const profile=this.store.getProfile(projectId);return scope==='api'?snapshotDigest({profile,prompts:this.store.listPrompts(projectId)}):profileDigest(profile);}
   sourceOptions(project,projectId,scope,trigger,digest){
     const assertCurrent=()=>{const latest=this.store.getProfile(projectId);if(this.digest(projectId,scope)!==digest||trigger==='scheduled'&&!latest?.schedule)throw new BrandEvidenceError('Brand collection policy changed',409);};
@@ -86,8 +104,8 @@ export class HostedBrandCadence {
   }
   brief(projectId,url){
     return this.acquire(projectId,'brief','manual',null,async(options,project)=>{
-      approvedBrandWebsite(url,project);
-      return prepareCommunityBrief({store:this.store,projectId,url,env:this.env,...options});
+      const approved=approvedBrandWebsite(url,project);
+      return prepareCommunityBrief({store:this.store,projectId,url:approved.href,env:this.env,...options});
     });
   }
   async step(setRecovery){

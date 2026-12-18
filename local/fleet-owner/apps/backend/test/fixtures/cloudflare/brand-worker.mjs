@@ -1,20 +1,19 @@
-import { DurableObject } from 'cloudflare:workers';
-import { BrandState as Brand } from '../../../cloudflare/objects.mjs';
+import { BrandState as Brand,DashboardState as Dashboard } from '../../../cloudflare/objects.mjs';
 import { productionWriterActive } from '../../../lib/hosted-owner-identity.mjs';
 
-export class DashboardState extends DurableObject {
+export class DashboardState extends Dashboard {
   runtime(){return {ownerStoreId:this.env.OWNER_STORE_ID,productionSeedDigest:'a'.repeat(64),productionActivationDigest:'b'.repeat(64),revision:2,productionActivationRevision:2,catalog:this.env.TEST_CATALOG_REF};}
   writerAvailable(){return productionWriterActive(this.env,this.runtime());}
-  async publishHostedBrandReadings(seed,rows){if(seed!==this.runtime().productionSeedDigest)throw Error('Unexpected seed');await this.ctx.storage.put('brandReadings',rows);}
-  brandReadings(){return this.ctx.storage.get('brandReadings');}
+  projectedBrandReadings(){return this.dashboardStore().getMetadata('cloud:brand-api-readiness')?.value??null;}
 }
 export class BrandState extends Brand {
   brandNow(){return this.testClock??super.brandNow();}
   clock(value){this.testClock=value;return true;}
   async alarm(){/* The fixture calls the exact cadence step explicitly. */}
-  projectedReadings(){return this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID).brandReadings();}
+  projectedReadings(){return this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID).projectedBrandReadings();}
   step(){return this.brandCadence.step(async()=>{});}
   async parkedAlarm(){const at=await this.ctx.storage.getAlarm();await this.ctx.storage.deleteAlarm();return at;}
+  async publishAggregate(revision,rows){return this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID).publishHostedBrandReadings('a'.repeat(64),revision,rows);}
   interrupted(){
     const id=this.store.startCollection('fixture','hackernews','interrupted fixture',new Date(this.brandNow()).toISOString());
     this.database.prepare("INSERT OR IGNORE INTO collection_runs(id,project_id,source,query,status,started_at) VALUES('historical','fixture','website','historical imported unknown','running',?)").run(new Date(this.brandNow()).toISOString());

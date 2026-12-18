@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { DatabaseSync } from 'node:sqlite';
-import { HostedBrandAiBudget } from '../cloudflare/brand-ai.mjs';
+import { HostedBrandAiBudget,hostedBrandAsk } from '../cloudflare/brand-ai.mjs';
 import { Miniflare } from 'miniflare';
 import { evidenceReference,writeEvidence } from '../cloudflare/evidence.mjs';
 import { approvedBrandWebsite } from '../cloudflare/brand-http.mjs';
@@ -32,7 +32,7 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
  const root=await mkdtemp(join(tmpdir(),'app-health-brand-hosted-')),bundle=join(root,'worker.mjs');
  await build({absWorkingDir:packageRoot,entryPoints:['apps/backend/test/fixtures/cloudflare/brand-worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
  let hits=0,reddit=0,website=0,snapshotGets=0,snapshotMode=false,redirectWebsite=false,briefMode=false,blockedRelease,blockedAdmit,blockNext=false;
- const options={modules:true,modulesRoot:root,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],durableObjects:{DASHBOARD:{className:'DashboardState',useSQLite:true},BRAND:{className:'BrandState',useSQLite:true}},durableObjectsPersist:join(root,'objects'),r2Buckets:['EVIDENCE'],r2Persist:join(root,'evidence'),bindings:binding,outboundService:async request=>{
+ const options={modules:true,modulesRoot:root,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat','enable_abortsignal_rpc','enable_request_signal'],durableObjects:{DASHBOARD:{className:'DashboardState',useSQLite:true},BRAND:{className:'BrandState',useSQLite:true}},durableObjectsPersist:join(root,'objects'),r2Buckets:['EVIDENCE'],r2Persist:join(root,'evidence'),bindings:binding,outboundService:async request=>{
    const url=new URL(request.url);assert.equal(request.method,'GET');
    if(url.hostname==='hn.algolia.com'){
      hits++;if(blockNext){blockNext=false;blockedAdmit();await new Promise(resolve=>{blockedRelease=resolve;});}
@@ -93,10 +93,14 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
    await restart({}, {FREE_AI:gateway});await control('clock',Date.parse('2026-12-21T00:00:00.000Z'));
    assert.equal((await call('/profile','PUT',{...profile,schedule:null})).status,200);assert.equal((await call('/prompts','POST',{promptText:'Which monitoring product is useful?',category:'panel-v1:category'})).status,201);
    const checked=await (await call('/checks','POST',{})).json();assert.equal(checked.status,'completed');assert.equal(checked.completed,1);assert.equal(gatewayCalls,1);
-   const aggregate=(await control('projectedReadings')).find(row=>row.projectId==='fixture'&&row.id==='api-model:category');assert.equal(aggregate.value,100);assert.equal(aggregate.context.completed,1);assert.equal(aggregate.source,'free-ai.api-model');
+   const publication=await control('projectedReadings');const aggregate=publication.rows.find(row=>row.projectId==='fixture'&&row.id==='api-model:category');assert.equal(aggregate.value,100);assert.equal(aggregate.context.completed,1);assert.equal(aggregate.source,'free-ai.api-model');
+   assert.equal(await control('publishAggregate',publication.revision-1,[{...aggregate,value:0}]),false);assert.equal((await control('projectedReadings')).rows.find(row=>row.id==='api-model:category'&&row.projectId==='fixture').value,100);
    assert.equal((await (await call()).json()).readiness.api.ready,true);
+   assert.equal((await call('/profile','PUT',{...profile,brandName:'Renamed Product',schedule:null})).status,200);
+   assert.equal((await control('projectedReadings')).rows.find(row=>row.projectId==='fixture'&&row.id==='api-model:category').status,'retained');
+   assert.equal((await call('/profile','PUT',{...profile,schedule:null})).status,200);
    redirectWebsite=false;briefMode=true;
-   const brief=await (await call('/community-brief','POST',{url:project.websiteUrl})).json();assert.equal(brief.status,'completed');assert.equal(brief.drafts.length,2);assert.equal(brief.provider,'free-ai');assert.equal(gatewayCalls,4);
+   const brief=await (await call('/community-brief','POST',{url:project.websiteUrl+'#synthetic-private-fragment'})).json();assert.doesNotMatch(JSON.stringify(brief),/synthetic-private-fragment/);assert.equal(brief.status,'completed');assert.equal(brief.drafts.length,2);assert.equal(brief.provider,'free-ai');assert.equal(gatewayCalls,4);
    assert.equal((await call('/prompts','POST',{promptText:'What is another use?'})).status,201);
    rateLimited=true;const quota=await (await call('/checks','POST',{})).json();assert.equal(quota.attempted,1);assert.equal(quota.failed,1);assert.equal(gatewayCalls,5);
    assert.equal((await (await call('/checks','POST',{})).json()).status,'skipped');assert.equal(gatewayCalls,5);
@@ -111,4 +115,13 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
 test('hosted AI budget reserves before calls, persists daily cap and honors cross-midnight cooldown',()=>{
  const db=new DatabaseSync(':memory:');let now=Date.parse('2026-12-20T23:59:30.000Z');const transaction=work=>{db.exec('BEGIN');try{const result=work();db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}};
  try{const budget=new HostedBrandAiBudget(db,transaction,()=>now);for(let i=0;i<200;i++)budget.reserve();assert.equal(budget.available(),false);assert.throws(()=>budget.reserve(),/allowance/);budget.block('3600');now+=60_000;assert.equal(budget.available(),false);now+=3_600_000;assert.equal(budget.available(),true);budget.reserve();assert.equal(budget.state().calls,1);}finally{db.close();}
+});
+
+
+test('hosted model abort propagates and prevents further admissions on the interrupted request',async()=>{
+ const controller=new AbortController();let requested=null,reservations=0;
+ const ask=hostedBrandAsk({FREE_AI:{fetch(request){requested=request;return new Promise(()=>{});}}},{reserve(){reservations++;}},{allowed:async()=>true,assertCurrent:()=>{}});
+ const pending=ask({},'Fixture prompt',null,{signal:controller.signal});
+ await new Promise(resolve=>setImmediate(resolve));assert.ok(requested);assert.equal(requested.signal.aborted,false);controller.abort();
+ await assert.rejects(pending,error=>error.code==='HOSTED_AI_UNAVAILABLE');assert.equal(requested.signal.aborted,true);assert.equal(reservations,1);
 });

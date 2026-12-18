@@ -528,7 +528,7 @@ export class SqlBrandEvidenceStore {
     return row ? checkRow(row) : null;
   }
 
-  apiModelPanelObservations(projectId) {
+  apiModelPanelObservations(projectId, {brandDigest=null,allowLegacy=true}={}) {
     // Keep the newest successful answer for each configured prompt. A partial
     // refresh can update one intent without erasing another intent's evidence.
     return this.database.prepare(`
@@ -538,11 +538,13 @@ export class SqlBrandEvidenceStore {
         FROM evidence_observations e
         JOIN evidence_checks c ON c.id = e.check_id AND c.project_id = e.project_id
         JOIN evidence_prompts p ON p.id = e.prompt_id AND p.project_id = e.project_id
+        ${brandDigest?'LEFT JOIN _cloud_brand_check_identity i ON i.check_id=c.id':''}
         WHERE e.project_id = ? AND e.channel = 'api-model' AND e.status = 'completed'
           AND c.channel = 'api-model' AND c.status IN ('completed', 'partial')
           AND p.category IN ('panel-v1:brand', 'panel-v1:category', 'panel-v1:problem', 'panel-v1:comparison', 'panel-v1:use-case')
+          ${brandDigest?'AND (i.brand_digest=? OR (?=1 AND i.check_id IS NULL))':''}
       ) SELECT prompt_id, status, brand_mentioned, model, observed_at FROM ranked WHERE rank = 1
-    `).all(projectId).map(row => ({ promptId: row.prompt_id, status: row.status,
+    `).all(projectId,...(brandDigest?[brandDigest,Number(allowLegacy)]:[])).map(row => ({ promptId: row.prompt_id, status: row.status,
       brandMentioned: boolOrNull(row.brand_mentioned), model: row.model, observedAt: row.observed_at }));
   }
 

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { buildReadinessProjection } from '../lib/dashboard-backend/readiness.mjs';
+import { campaignTargets } from '../cloudflare/hosted-derived.mjs';
 import { buildWeeklyReview } from '../lib/dashboard-backend/weekly-review-core.mjs';
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 const project={id:'one',name:'One',lifecycle:{status:'active'},domains:['brand.example.com']},catalog={projects:[project],collections:[],catalogRevision:'c'.repeat(64)},stageId='production-derived-fixture',seedDigest='a'.repeat(64);
@@ -27,12 +28,15 @@ test('actual Workerd weekly baselines and campaign receipts keep qualified histo
  try{
   const bucket=await mf.getR2Bucket('EVIDENCE'),targets=await mf.getR2Bucket('COLLECTOR_TARGETS'),targetKey=`collectors/${stageId}/${seedDigest}/campaign-targets-${campaignDigest}.json`;
   await bucket.put(key,bytes);await bucket.put(`${prefix}/import-manifest-${weeklyDigest}.json`,JSON.stringify(weekly));await targets.put(targetKey,JSON.stringify(campaign));
-  const request=(action,now,week)=>mf.dispatchFetch('http://fixture/',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action,now,week})}),call=async(...args)=>{const response=await request(...args);assert.equal(response.status,200);return response.json();};
+  const request=(action,now,week,authorized=true)=>mf.dispatchFetch('http://fixture/',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action,now,week,authorized})}),call=async(...args)=>{const response=await request(...args);assert.equal(response.status,200);return response.json();};
   assert.deepEqual(await call('read','2026-12-18T00:00:00Z','2026-12-14'),imported);
   let result=await call('weekly','2026-12-18T00:00:00Z');assert.equal(result.changed,true);assert.deepEqual(result.result.baseline,imported.baseline);
   assert.equal((await call('weekly','2026-12-18T00:30:00Z')).changed,false);
   const first=result.result;result=await call('weekly','2026-12-21T00:00:00Z');assert.equal(result.changed,true);assert.deepEqual(result.result.baseline,first.projects);
   assert.equal((await bucket.get(key)).size,bytes.length);
+  await bucket.delete(`${prefix}/current/2026-12-21.json`);assert.equal((await request('read','2026-12-21T00:00:00Z')).status,503);
+  await bucket.put(`${prefix}/current/2026-12-21.json`,JSON.stringify(result.result),{customMetadata:{sha256:createHash('sha256').update(JSON.stringify(result.result)).digest('hex')}});
+  assert.equal((await request('campaign','2026-12-18T00:00:00Z',undefined,false)).status,200);assert.equal(fetches,0);
   result=await call('campaign','2026-12-18T00:00:00Z');assert.equal(result.result.items[0].state,'externally-verified');assert.equal(result.result.items[0].followState,'nofollow');assert.equal(result.result.items[0].indexable,false);assert.equal(fetches,1);
   assert.equal((await call('campaign','2026-12-18T00:30:00Z')).changed,false);assert.equal(fetches,1);
   fail=true;result=await call('campaign','2026-12-19T00:00:00Z');assert.equal(result.result.items[0].state,'unavailable');assert.equal(result.result.items[0].lastVerified.firstVerifiedAt,'2026-12-18T00:00:00Z');assert.equal(result.result.lastSuccessAt,'2026-12-18T00:00:00Z');
@@ -40,4 +44,13 @@ test('actual Workerd weekly baselines and campaign receipts keep qualified histo
   await targets.put(targetKey,JSON.stringify({...campaign,targets:[{...candidate,resultUrl:'https://evil.example.com/proof'}]}));assert.equal((await request('campaign','2026-12-21T00:00:00Z')).status,503);assert.equal(fetches,3);
   await bucket.put(key,'tampered');await bucket.delete(`${prefix}/current/2026-12-14.json`);assert.equal((await request('read','2026-12-21T00:00:00Z','2026-12-14')).status,503);
  }finally{await mf.dispose();}
+});
+
+
+test('digest-qualified campaign targets reject encoded restricted paths and non-string providers',async()=>{
+ for(const target of [{...candidate,resultUrl:'https://medium.com/%65dit/post'},{...candidate,provider:['substack'],resultUrl:'https://substack.com/discover'}]){
+  const doc={...campaign,targets:[target]},encoded=new TextEncoder().encode(JSON.stringify(doc));
+  const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
+  await assert.rejects(campaignTargets(env,{productionSeedDigest:seedDigest},catalog,'2026-12-18T00:00:00Z'));
+ }
 });

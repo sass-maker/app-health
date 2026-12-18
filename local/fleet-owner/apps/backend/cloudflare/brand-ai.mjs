@@ -47,11 +47,13 @@ export function hostedBrandAsk(env,budget,{allowed,assertCurrent}){
     const timer=signal?AbortSignal.any([signal,AbortSignal.timeout(30_000)]):AbortSignal.timeout(30_000);
     if(timer.aborted)throw unavailable('Hosted model request interrupted');
     budget.reserve();const started=Date.now();
-    const request=new Request(gatewayUrl,{method:'POST',headers:{'content-type':'application/json','x-gateway-project-id':'app-health'},body});
-    const response=await deadline(Promise.resolve(env.FREE_AI.fetch(request)).then(value=>{if(timer.aborted)void value.body?.cancel().catch(()=>{});return value;}),timer);
+    const request=new Request(gatewayUrl,{method:'POST',headers:{'content-type':'application/json','x-gateway-project-id':'app-health'},body,signal:timer});
+    let response;
+    try{response=await deadline(Promise.resolve(env.FREE_AI.fetch(request)).then(value=>{if(timer.aborted)void value.body?.cancel().catch(()=>{});return value;}),timer);}
+    catch{throw Object.assign(Error('Private model request interrupted or unavailable'),{code:'HOSTED_AI_UNAVAILABLE'});}
     if(response.status===429){budget.block(response.headers.get('retry-after'));void response.body?.cancel().catch(()=>{});throw Object.assign(Error('Free AI provider allowance exhausted'),{statusCode:429,code:'HOSTED_AI_UNAVAILABLE'});}
     if(response.status!==200||response.redirected){void response.body?.cancel().catch(()=>{});throw Object.assign(Error('Private model gateway unavailable'),{statusCode:response.status,code:'HOSTED_AI_UNAVAILABLE'});}
-    const bytes=await boundedBrandResponse(response,256_000,timer);
+    let bytes;try{bytes=await boundedBrandResponse(response,256_000,timer);}catch{throw Object.assign(Error('Private model response unavailable'),{code:'HOSTED_AI_UNAVAILABLE'});}
     assertCurrent();if(!await allowed())throw Object.assign(Error('Owner collection authorization changed'),{statusCode:409,code:'HOSTED_AI_UNAVAILABLE'});assertCurrent();
     const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));const answer=data?.choices?.[0]?.message?.content;
     if(typeof answer!=='string')throw Error('Invalid model answer');

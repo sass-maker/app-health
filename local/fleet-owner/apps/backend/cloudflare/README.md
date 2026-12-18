@@ -21,8 +21,9 @@ created, read, transferred or changed by the tests.
   never another editable catalog. No URL maps arbitrary R2 keys or native paths.
 - Job claims, retry leases, fencing and cancellation are durable. A collector
   receipts for Clarity and App Health usage/revenue follow verified immutable R2
-  publication and an atomic fenced metadata/progress commit. Other acquisition
-  backends remain unqualified. No container-local disk is authoritative.
+  publication and an atomic fenced metadata/progress commit. Production external collectors publish signed, validated observations from
+  GitHub-hosted runners. Manual consumer-assistant and device-origin signals retain
+  their source-specific acquisition boundaries. No container-local disk is authoritative.
 - Signed Access verification is shared with the Node hosted adapter: RS256,
   configured issuer/audience/owner, expiry/issued-at and exact HTTPS origin.
   Missing configuration and key outages fail closed; there is no loopback trust.
@@ -51,13 +52,13 @@ configured; provisioned Access, routes, bindings and retention remain operator w
 
 | Collector | Cloud state |
 | --- | --- |
-| PSI Swarm | Staging workflow measures both presets on Linux and publishes bounded medians. Real provider targets and historical artifacts still require hosted qualification. |
-| Domain Rating | Staging workflow uses the Ahrefs free batch API. The staging key and live runtime require qualification. |
+| Laboratory performance | Qualified production GitHub runner measures both Lighthouse presets and publishes bounded medians. Historical PSI observations remain available with original provenance. |
+| Domain Rating | Qualified production workflow uses the existing Ahrefs free batch API and signed publication. |
 | GEO and pooled AI | Existing manual validation/import workflows must be ported; no new live discovery automation is implied |
-| Search Console | Staging workflow uses a federated Google read-only token for target-level analytics and inspection. Property grants and live data require qualification. |
-| Clarity, App Health usage, revenue | Shared HTTP adapters and durable publication tested in workerd; live explicit credential bindings and provider qualification pending |
-| Brand API checks/community/briefs | Unavailable: interrupted work must resume without duplicated or lost observations |
-| Apple research and AI proposals | Request routes ported; shared allowance/cache remain durable; private drafts stay in browser |
+| Search Console | Qualified production workflow uses isolated read-only Google OAuth for target-level analytics and inspection. The explicitly configured federation alternative remains supported. Fixed URL cohorts need separate enrollment and due-window execution. |
+| Clarity, App Health usage, revenue | Production durable HTTP schedules use qualified provider bindings. Missing or failed coverage retains dated prior evidence and reports unavailable. |
+| Brand API checks/community/briefs | Hosted owner schedules and manual routes use durable interruption recovery, bounded public sources and the dedicated Free AI gateway when configured. |
+| Apple research and AI proposals | Existing request routes, cloud owner workspace persistence and scheduled opted-in Apple research use shared durable allowances/cache. |
 | Native/local observations | Typed `authenticated-native-feed` storage only; feed authentication/ingestion and attribution pending |
 
 The runtime manifest enables individual HTTP families through `collectors` entries
