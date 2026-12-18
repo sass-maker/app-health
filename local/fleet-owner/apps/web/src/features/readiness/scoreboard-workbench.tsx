@@ -98,12 +98,14 @@ export function ScoreboardWorkbench({
   onImport,
   onExport,
   saved,
+  hosted = false,
 }: {
   workspace: ScoreWorkspace;
   onChange: (fn: (current: ScoreWorkspace) => ScoreWorkspace) => void;
   onImport: () => void;
   onExport: () => void;
   saved: boolean;
+  hosted?: boolean;
 }) {
   const { snapshot } = workspace;
   const router = useRouter();
@@ -905,7 +907,7 @@ export function ScoreboardWorkbench({
           </NativeDisclosure>
           <footer className={styles.workspaceFooter}>
             <UiButton variant="outline" onClick={() => setSheet('review')}>
-              {saved ? 'Saved on this device' : 'Unsaved · export now'} · review & backup
+              {saved ? (hosted ? 'Saved in private cloud' : 'Saved on this device') : 'Unsaved · export now'} · review & backup
             </UiButton>
             <UiButton variant="outline" onClick={() => void copyFocus()}>
               <Link size={12} />
@@ -990,12 +992,11 @@ export function ScoreboardWorkbench({
                 <h3>Your private workspace</h3>
                 <p>
                   {saved
-                    ? 'Saved on this device.'
+                    ? (hosted ? 'Saved in the private owner cloud workspace.' : 'Saved on this device.')
                     : 'Changes are only in this tab. Export before closing it.'}{' '}
-                  Review data is not uploaded. Dated assessments and their evidence are saved in
-                  browser storage and included in every backup. This browser profile and Site Health
-                  address have their own workspace; other devices do not sync. Export a backup after
-                  a review session or to move your workspace.
+                  {hosted
+                    ? 'Dated assessments and evidence sync to your private owner workspace. Export a backup after a review session.'
+                    : 'Dated assessments and evidence stay in this browser profile. Export a backup after a review session or to move your workspace.'}
                 </p>
                 <div className={styles.backupActions}>
                   <Button

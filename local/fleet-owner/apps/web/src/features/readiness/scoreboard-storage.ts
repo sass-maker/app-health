@@ -1,4 +1,5 @@
 import { parseWorkspace, type ScoreWorkspace } from './scoreboard';
+import { ownerWorkspaceHosted, readOwnerWorkspace, writeOwnerWorkspace } from '../../lib/owner-workspace';
 
 const DATABASE = 'sitehealth-scoreboard';
 const STORE = 'workspaces';
@@ -57,7 +58,7 @@ async function access(key: string, raw?: string, migrate = false): Promise<strin
 }
 
 /** Migrate a validated legacy copy once. Keep the original as a recovery copy. */
-export async function readWorkspaceStore(
+async function readLocalWorkspaceStore(
   key: string
 ): Promise<{ raw: string | null; available: boolean }> {
   try {
@@ -88,8 +89,32 @@ export async function readWorkspaceStore(
   }
 }
 
-export async function writeWorkspaceStore(key: string, workspace: ScoreWorkspace) {
-  await access(key, JSON.stringify(workspace));
+export async function readWorkspaceStore(key: string): Promise<{ raw: string | null; available: boolean; revision?: number }> {
+  if (!ownerWorkspaceHosted()) return readLocalWorkspaceStore(key);
+  const local = await readLocalWorkspaceStore(key).catch(() => ({ raw: null, available: false }));
+  try {
+    const remote = await readOwnerWorkspace('scoreboard');
+    if (remote.raw !== null) {
+      parseWorkspace(remote.raw);
+      // Keep the prior local copy available for recovery if cloud hydration differs.
+      try {
+        if (local.raw && local.raw !== remote.raw) await access(`${key}:recovery`, local.raw, true);
+        await access(key, remote.raw);
+      } catch { /* Cloud is authoritative even when browser cache is unavailable. */ }
+    }
+    return { raw: remote.raw ?? local.raw, available: true, revision: remote.revision };
+  } catch {
+    return { raw: local.raw, available: false };
+  }
+}
+
+export async function writeWorkspaceStore(key: string, workspace: ScoreWorkspace, revision?: number) {
+  const raw = JSON.stringify(workspace);
+  if (ownerWorkspaceHosted()) {
+    if (revision === undefined) throw new Error('Read the private cloud workspace before saving.');
+    await writeOwnerWorkspace('scoreboard', raw, revision);
+    try { await access(key, raw); } catch { /* Cloud save is durable without a browser cache. */ }
+  } else await access(key, raw);
   // Only a non-sensitive invalidation token goes into localStorage. Private
   // assessments live in IndexedDB, avoiding localStorage's small history quota.
   try {

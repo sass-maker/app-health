@@ -1,3 +1,4 @@
+import { ownerWorkspaceHosted } from '../../lib/owner-workspace';
 import { NativeSelect, NativeDisclosure, NativeSummary, NativeProgress, NativeDialog } from '@saas-maker/ui/components/native-controls';
 import { Textarea as UiTextarea } from '@saas-maker/ui/components/textarea';
 import { Table as UiTable, TableHeader as UiTableHeader, TableRow as UiTableRow, TableHead as UiTableHead, TableBody as UiTableBody, TableCell as UiTableCell } from '@saas-maker/ui/components/table';
@@ -101,7 +102,7 @@ export default function ResearchApp() {
   const [deleteReady, setDeleteReady] = useState(false);
   const go = (action: () => void | Promise<void>) =>
     withDraftGuard(() => draftGuard.current(), action);
-  const [storageState, setStorageState] = useState('Opening local workspace…');
+  const [storageState, setStorageState] = useState('Opening workspace…');
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -150,7 +151,7 @@ export default function ResearchApp() {
         saved.current = current;
         setWorkspace(current.data);
         setProjectId(current.data.projects[0]?.id ?? '');
-        setStorageState('Saved on this browser');
+        setStorageState(ownerWorkspaceHosted() ? 'Saved in private cloud' : 'Saved on this browser');
         unsubscribe = s.subscribe(() => {
           void saving.current.then(async () => {
             try {
@@ -158,7 +159,7 @@ export default function ResearchApp() {
               if (latest.revision > saved.current.revision) {
                 saved.current = latest;
                 setWorkspace(latest.data);
-                setNotice('Workspace updated from another tab.');
+                setNotice('Workspace updated from another tab or device.');
               }
             } catch (e) {
               setError(message(e));
@@ -171,7 +172,7 @@ export default function ResearchApp() {
           if (e instanceof StoredDataError) setRawRecovery(e.raw);
           setStorageState('Temporary workspace · storage unavailable');
           setError(
-            `Browser storage could not be opened. ${message(e)} Download a backup before leaving; this session will not survive reload.`,
+            `Workspace storage could not be opened. ${message(e)} Download a backup before leaving; this session will not survive reload.`,
           );
         }
       })
@@ -217,7 +218,7 @@ export default function ResearchApp() {
           if (requestedCaptures > result.data.observations.length) setRetentionNotice(`${requestedCaptures - result.data.observations.length} oldest captures were trimmed to keep this workspace within 120 captures / 12 MB. Export a backup to keep a separate archive.`);
           saved.current = result;
           setWorkspace(result.data);
-          setStorageState('Saved on this browser');
+          setStorageState(ownerWorkspaceHosted() ? 'Saved in private cloud' : 'Saved on this browser');
         } catch (error) {
           setStorageState('Save failed · recovery available');
           if (error instanceof SaveError) setSaveRecovery(error.recovery);
@@ -1362,9 +1363,9 @@ export default function ResearchApp() {
                   <article className="data-card">
                     <h3>Local backups</h3>
                     <p>
-                      Projects, observations, attempts and drafts live in this browser’s IndexedDB.
-                      Clearing site data removes this local copy. Keep a JSON backup to move or
-                      recover your work.
+                      {ownerWorkspaceHosted()
+                        ? 'Projects, observations, attempts and drafts sync to the private owner cloud workspace. Keep a JSON backup for recovery.'
+                        : 'Projects, observations, attempts and drafts live in this browser’s IndexedDB. Clearing site data removes this local copy. Keep a JSON backup to move or recover your work.'}
                     </p>
                     <div className="button-row">
                       <Button variant="default" className="primary" onClick={() => void exportBackup()}>
@@ -1555,9 +1556,9 @@ export default function ResearchApp() {
         <span className="eyebrow">PRIVACY & METHODS</span>
         <h2>Keep the evidence. Keep control.</h2>
         <p>
-          Projects, keyword lists, observations and drafts stay in this browser’s IndexedDB. No
-          account or cloud workspace sync is provided. Clearing browser site data removes this copy;
-          JSON backups let you restore it.
+          {ownerWorkspaceHosted()
+            ? 'Projects, keyword lists, observations and drafts sync to the private owner cloud workspace. JSON backups let you retain a separate recovery copy.'
+            : 'Projects, keyword lists, observations and drafts stay in this browser’s IndexedDB. JSON backups let you restore them if browser site data is cleared.'}
         </p>
         <p>
           When you search or collect, the query, platform and storefront go through our server to

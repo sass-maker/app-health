@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { readWorkspaceStore, writeWorkspaceStore } from '../../src/features/readiness/scoreboard-storage';
 import { isReadyLever, productQueueLever } from '../../src/features/readiness/portfolio-presentation';
 import {
   SCORE_CATEGORIES,
@@ -893,5 +894,33 @@ describe('portfolio queue presentation', () => {
     }
     const blocked = { ...first, dependencies: [second.id] };
     expect(isReadyLever(parked, blocked)).toBe(false);
+  });
+});
+
+
+describe('production scoreboard storage', () => {
+  it('hydrates and saves the owner cloud workspace without IndexedDB and rejects stale revisions', async () => {
+    const workspace = createWorkspace(fixture());
+    let remote = { revision: 1, raw: JSON.stringify(workspace) };
+    vi.stubGlobal('document', { querySelector: () => ({ getAttribute: () => 'production' }) });
+    vi.stubGlobal('fetch', vi.fn(async (path, init) => {
+      expect(path).toBe('/api/dashboard/v1/owner-workspaces/scoreboard');
+      if (init?.method !== 'PUT') return Response.json(remote);
+      const body = JSON.parse(init.body);
+      if (body.expectedRevision !== remote.revision) return Response.json({}, { status: 409 });
+      remote = { revision: remote.revision + 1, raw: body.raw };
+      return Response.json({ revision: remote.revision });
+    }));
+    try {
+      const saved = await readWorkspaceStore('fixture');
+      expect(saved.available).toBe(true);
+      expect(saved.revision).toBe(1);
+      expect(parseWorkspace(saved.raw!).snapshot.label).toBe(workspace.snapshot.label);
+      await writeWorkspaceStore('fixture', workspace, saved.revision);
+      await expect(writeWorkspaceStore('fixture', workspace, saved.revision)).rejects.toThrow(/Another device/);
+      expect((await readWorkspaceStore('fixture')).revision).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

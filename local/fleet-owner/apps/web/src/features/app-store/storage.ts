@@ -1,3 +1,4 @@
+import { ownerWorkspaceHosted, readOwnerWorkspace, writeOwnerWorkspace } from '../../lib/owner-workspace.ts';
 import { emptyWorkspace, retain, validateWorkspace, type Workspace } from './domain.ts';
 export class ConflictError extends Error {}
 export class StoredDataError extends Error {
@@ -12,33 +13,59 @@ export class StoredDataError extends Error {
 export type SavedWorkspace = { revision: number; data: Workspace };
 const DB = 'site-health-app-store-seo';
 export class WorkspaceStore {
-  private db: IDBDatabase;
+  private db: IDBDatabase | null;
+  readonly hosted: boolean;
   private channel =
     typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('site-health-app-store-seo');
-  constructor(db: IDBDatabase) {
+  constructor(db: IDBDatabase | null, hosted = false) {
     this.db = db;
-    db.onversionchange = () => db.close();
+    this.hosted = hosted;
+    if (db) db.onversionchange = () => db.close();
   }
-  static open(): Promise<WorkspaceStore> {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(DB, 1);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore('workspace');
-      };
-      request.onblocked = () =>
-        reject(new Error('Close another App Store SEO tab to upgrade storage.'));
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(new WorkspaceStore(request.result));
-    });
+  static async open(): Promise<WorkspaceStore> {
+    const hosted = ownerWorkspaceHosted();
+    try {
+      return await new Promise<WorkspaceStore>((resolve, reject) => {
+        const request = indexedDB.open(DB, 1);
+        request.onupgradeneeded = () => {
+          request.result.createObjectStore('workspace');
+        };
+        request.onblocked = () =>
+          reject(new Error('Close another App Store SEO tab to upgrade storage.'));
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(new WorkspaceStore(request.result, hosted));
+      });
+    } catch (error) {
+      if (hosted) return new WorkspaceStore(null, true);
+      throw error;
+    }
   }
   subscribe(callback: () => void) {
     if (!this.channel) return () => {};
     this.channel.addEventListener('message', callback);
     return () => this.channel?.removeEventListener('message', callback);
   }
-  read(): Promise<SavedWorkspace> {
+  async read(): Promise<SavedWorkspace> {
+    if (!this.hosted) return this.readLocal();
+    try {
+      const remote = await readOwnerWorkspace('app-store');
+      if (remote.raw === null) {
+        const local = await this.readLocal().catch(() => ({ revision: 0, data: emptyWorkspace() }));
+        return { revision: 0, data: local.data };
+      }
+      const current = { revision: remote.revision, data: validateWorkspace(JSON.parse(remote.raw)) };
+      await this.cache(current).catch(() => { /* Private cloud remains available. */ });
+      return current;
+    } catch (error) {
+      const local = await this.readLocal().catch(() => null);
+      throw new StoredDataError(error, local);
+    }
+  }
+  private readLocal(): Promise<SavedWorkspace> {
+    const db = this.db;
+    if (!db) return Promise.resolve({ revision: 0, data: emptyWorkspace() });
     return new Promise((resolve, reject) => {
-      const tx = this.db.transaction('workspace', 'readonly');
+      const tx = db.transaction('workspace', 'readonly');
       const r = tx.objectStore('workspace').get('current');
       r.onsuccess = () => {
         try {
@@ -54,10 +81,18 @@ export class WorkspaceStore {
       r.onerror = () => reject(r.error);
     });
   }
-  write(data: Workspace, revision: number): Promise<SavedWorkspace> {
+  async write(data: Workspace, revision: number): Promise<SavedWorkspace> {
     const valid = validateWorkspace(retain(data));
+    if (this.hosted) {
+      const next = { revision: await writeOwnerWorkspace('app-store', JSON.stringify(valid), revision), data: valid };
+      await this.cache(next).catch(() => { /* The confirmed cloud save is durable. */ });
+      this.channel?.postMessage(next.revision);
+      return next;
+    }
+    const db = this.db;
+    if (!db) throw new Error('Browser storage unavailable');
     return new Promise((resolve, reject) => {
-      const tx = this.db.transaction('workspace', 'readwrite');
+      const tx = db.transaction('workspace', 'readwrite');
       const store = tx.objectStore('workspace');
       const r = store.get('current');
       let conflict = false;
@@ -85,8 +120,26 @@ export class WorkspaceStore {
       tx.onerror = () => reject(tx.error);
     });
   }
+  private cache(next: SavedWorkspace): Promise<void> {
+    const db = this.db;
+    if (!db) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction('workspace', 'readwrite');
+      const store = transaction.objectStore('workspace');
+      const current = store.get('current');
+      current.onsuccess = () => {
+        const previous = current.result;
+        if (previous?.source === 'cloud' && previous.revision > next.revision) return;
+        if (previous && previous.source !== 'cloud') store.put(previous, 'recovery');
+        store.put({ ...next, source: 'cloud' }, 'current');
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error ?? new Error('Cache write interrupted'));
+      transaction.onerror = () => reject(transaction.error ?? new Error('Cache write failed'));
+    });
+  }
   close() {
     this.channel?.close();
-    this.db.close();
+    this.db?.close();
   }
 }

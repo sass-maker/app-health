@@ -21,6 +21,7 @@ import {
   type ScoreWorkspace,
 } from './scoreboard';
 import { readWorkspaceStore, writeWorkspaceStore } from './scoreboard-storage';
+import { ownerWorkspaceHosted } from '../../lib/owner-workspace';
 
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : 'The workspace could not be updated.';
@@ -64,6 +65,7 @@ export function ProductScoreboard() {
         if (!stored.available) {
           setSaved(false);
           setError(
+            ownerWorkspaceHosted() ? 'Private cloud workspace is unavailable. A cached copy may be older; export it before retrying.' :
             'History storage is unavailable. A readable legacy copy may be older; export this tab before closing and retry storage.'
           );
         }
@@ -119,12 +121,12 @@ export function ProductScoreboard() {
     };
   }, [storageKey, saved]);
 
-  async function persist(next: ScoreWorkspace) {
+  async function persist(next: ScoreWorkspace, revision?: number) {
     setError('');
     try {
       if (!saved)
         throw new Error('Export this unsaved tab before reloading to recover history storage.');
-      await writeWorkspaceStore(storageKey, next);
+      await writeWorkspaceStore(storageKey, next, revision);
       setSaved(true);
       if (typeof BroadcastChannel !== 'undefined') {
         const channel = new BroadcastChannel('sitehealth-scoreboard');
@@ -145,7 +147,7 @@ export function ProductScoreboard() {
       try {
         const stored = saved
           ? await readWorkspaceStore(storageKey)
-          : { raw: null, available: true };
+          : { raw: null, available: true, revision: undefined };
         if (!stored.available) {
           setSaved(false);
           throw new Error(
@@ -166,7 +168,7 @@ export function ProductScoreboard() {
           throw new Error(
             'This update would exceed the 64 MB backup limit. Export your history before starting a new workspace.'
           );
-        await persist(next);
+        await persist(next, stored.revision);
       } catch (e) {
         setError(errorText(e));
       }
@@ -344,6 +346,7 @@ export function ProductScoreboard() {
             )
           }
           saved={saved}
+          hosted={ownerWorkspaceHosted()}
         />
         </>
       ) : (

@@ -6,6 +6,7 @@ import { activateProduction } from './production-activation.mjs';
 import { ownerEnvironment, productionSeedMatches } from '../lib/hosted-owner-identity.mjs';
 import { syncStagingCollectorFeed } from './staging-collector-feed.mjs';
 import { performanceExchange } from './github-performance-exchange.mjs';
+import { ownerWorkspaceRoute } from './owner-workspaces.mjs';
 export { DashboardState, BrandState, AppStoreState } from './objects.mjs';
 
 // Cache only verified configuration and public JWKS state, never a principal
@@ -52,6 +53,8 @@ export default {
       const stagedRuntime = stagingSeed || production ? await env.DASHBOARD.getByName(env.OWNER_STORE_ID).runtime() : null;
       if (production && !productionSeedMatches(env, stagedRuntime)) return jsonResponse(503,{error:'Production import is pending'});
       if (stagingSeed && stagedRuntime?.stagingSeedDigest !== stagingSeed) return jsonResponse(503,{error:'Staging import is pending'});
+      const workspace = url.pathname.match(/^\/v1\/owner-workspaces\/(scoreboard|app-store)$/);
+      if (workspace) return await ownerWorkspaceRoute(request, env, workspace[1]);
       if (mountedApi || url.pathname === '/health' || url.pathname.startsWith('/v1/')) {
         if (url.pathname.startsWith('/v1/seo/app-store/')) return env.APP_STORE.getByName(env.OWNER_STORE_ID).route(request);
         const dashboard = env.DASHBOARD.getByName(env.OWNER_STORE_ID);
@@ -64,7 +67,12 @@ export default {
         return dashboard.route(request,runtime,catalog.projects,catalog.collections);
       }
       if (!['GET','HEAD'].includes(request.method)) return jsonResponse(405,{error:'method not allowed'});
-      const asset = await env.ASSETS.fetch(request);
+      let asset = await env.ASSETS.fetch(request);
+      if (production && request.method === 'GET' && asset.ok && asset.headers.get('content-type')?.includes('text/html')) {
+        asset = new HTMLRewriter().on('head', {element(element) {
+          element.append('<meta name="app-health-owner-workspaces" content="production">', {html:true});
+        }}).transform(asset);
+      }
       const headers = new Headers(asset.headers);
       headers.set('cache-control','private, no-store'); headers.set('x-content-type-options','nosniff');
       return new Response(asset.body,{status:asset.status,statusText:asset.statusText,headers});

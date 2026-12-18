@@ -19,6 +19,8 @@ import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
 import { AppStoreStore } from '../lib/app-store/store.mjs';
 import { collectorFeedLimit, overlayStagingObservations, qualifiedCollectorFeed } from '../cloudflare/staging-collector-feed.mjs';
 import { collectorAudience, performanceObservationsPath, performanceTargetsPath } from '../cloudflare/github-performance-exchange.mjs';
+import { createWorkspace, SCORE_CATEGORIES } from '../../web/src/features/readiness/scoreboard.ts';
+import { emptyWorkspace } from '../../web/src/features/app-store/domain.ts';
 import { prepareProductionSeed } from '../cloudflare/staging-seed.mjs';
 import { prepareProductionActivation } from '../cloudflare/production-activation.mjs';
 import { migrationBundle } from '../lib/store-snapshot.mjs';
@@ -80,7 +82,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const options={modules:true,modulesRoot:root,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],
  durableObjects:{DASHBOARD:{className:'DashboardState',useSQLite:true},BRAND:{className:'BrandState',useSQLite:true},APP_STORE:{className:'AppStoreState',useSQLite:true}},r2Buckets:['EVIDENCE'],
  bindings:{SITE_HEALTH_WRITER_ROLE:'active',SITE_HEALTH_PUBLIC_ORIGIN:origin,ACCESS_TEAM_DOMAIN:issuer,ACCESS_AUD:'fixture-audience',ACCESS_OWNER_EMAIL:owner,OWNER_STORE_ID:'fixture',AI_GATEWAY_API_KEY:'synthetic-test-key'},
- serviceBindings:{ASSETS:async request=>{assetReads++;if(!['/','/_astro/private.js'].includes(new URL(request.url).pathname))return new Response('Not found',{status:404});return new Response('<html>Private fixture</html>',{headers:{'content-type':'text/html'}});}},
+ serviceBindings:{ASSETS:async request=>{assetReads++;if(!['/','/_astro/private.js'].includes(new URL(request.url).pathname))return new Response('Not found',{status:404});return new Response('<html><head></head><body>Private fixture</body></html>',{headers:{'content-type':'text/html'}});}},
  outboundService:async request=>{
    if(request.url==='https://token.actions.githubusercontent.com/.well-known/jwks')return Response.json({keys:[jwk]});
    if(request.url===issuer+'/cdn-cgi/access/certs')return keysUnavailable ? new Response('Unavailable',{status:503}) : Response.json({keys:[jwk]});
@@ -236,6 +238,8 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await stage.dispatchFetch(origin+'/')).status,401);
    assert.equal((await stageRequest('/')).status,200);
    assert.equal((await stageRequest('/internal/staging')).status,404);
+   assert.equal((await stageRequest('/v1/owner-workspaces/scoreboard')).status,404);
+   assert.doesNotMatch(await (await stageRequest('/')).text(),/app-health-owner-workspaces/);
    const response=await stageRequest('/v1/projects/fixture/brand-evidence');
    assert.equal(response.status,200);
    assert.equal((await response.json()).profile.brandName,'Staged name');
@@ -392,6 +396,8 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await productionRequest('/')).status,200);
    assert.equal((await (await productionRequest('/v1/projects/fixture/brand-evidence')).json()).profile.brandName,'Staged name');
    assert.equal((await productionWrite()).status,503);
+   assert.equal((await productionRequest('/v1/owner-workspaces/scoreboard')).status,503);
+   assert.match(await (await productionRequest('/')).text(),/app-health-owner-workspaces/);
    const productionGet=await githubToken('production','GET',performanceTargetsPath);
    const productionPost=await githubToken('production','POST',performanceObservationsPath);
    assert.equal((await machineRequest(production,performanceTargetsPath,productionGet)).status,503);
@@ -408,6 +414,47 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    await activateBucket.put(productionActivationKey,JSON.stringify(activation));
    assert.equal((await productionSchedule()).status,204);
    assert.equal((await productionWrite()).status,200);
+   const workspacePath=kind=>`/api/dashboard/v1/owner-workspaces/${kind}`;
+   const readWorkspace=async kind=>(await (await productionRequest(workspacePath(kind))).json());
+   const saveWorkspace=(kind,raw,expectedRevision=0,headers={})=>productionRequest(workspacePath(kind),{method:'PUT',
+     headers:{origin,'content-type':'application/json',...headers},body:JSON.stringify({raw,expectedRevision})});
+   assert.deepEqual(await readWorkspace('scoreboard'),{revision:0,raw:null});
+   assert.equal((await production.dispatchFetch(origin+workspacePath('scoreboard'))).status,401);
+   const syntheticSnapshot={schemaVersion:1,assessedAt:'2026-10-22',label:'Synthetic review',target:8.75,
+     projects:[{id:'fixture',name:'Fixture',segment:'Synthetic segment',domains:['fixture.example'],internal:false,
+       bestNextLeverId:'fixture:product',sourceRevision:'fixture',limitations:['Synthetic only'],
+       scores:Object.fromEntries(SCORE_CATEGORIES.map(category=>[category,{value:5,status:'estimated',confidence:'medium',
+         reason:'Synthetic reason',evidence:[{source:'synthetic',date:'2026-10-22',note:'Synthetic evidence'}]}]))}],
+     levers:SCORE_CATEGORIES.map(category=>({id:`fixture:${category}`,projectId:'fixture',category,title:'Synthetic title',
+       action:'Synthetic action',why:'Synthetic reason',proof:'Synthetic proof',priority:'high',kind:'action',dependencies:[]}))};
+   const board=createWorkspace(syntheticSnapshot,'2026-10-22T00:00:00.000Z');
+   assert.equal((await saveWorkspace('scoreboard',JSON.stringify({...board,snapshot:{...syntheticSnapshot,projects:[]}}))).status,400);
+   assert.equal((await saveWorkspace('scoreboard',JSON.stringify(board),0,{origin:'https://other.example'})).status,403);
+   assert.equal((await saveWorkspace('scoreboard',JSON.stringify(board))).status,200);
+   assert.equal((await saveWorkspace('scoreboard',JSON.stringify(board))).status,200);
+   assert.equal((await readWorkspace('scoreboard')).revision,1);
+   const changedBoard=label=>JSON.stringify({...board,snapshot:{...board.snapshot,label},updatedAt:'2026-10-23T00:00:00.000Z'});
+   const competingBoards=await Promise.all([saveWorkspace('scoreboard',changedBoard('Device one'),1),saveWorkspace('scoreboard',changedBoard('Device two'),1)]);
+   assert.deepEqual(competingBoards.map(result=>result.status).sort(),[200,409]);
+   assert.ok(['Device one','Device two'].includes(JSON.parse((await readWorkspace('scoreboard')).raw).snapshot.label));
+   assert.equal((await readWorkspace('scoreboard')).revision,2);
+   const largeProjects=structuredClone(board.snapshot.projects);
+   for(const reading of Object.values(largeProjects[0].scores)) reading.evidence[0].note='x'.repeat(15_000);
+   const largeBoard={...board,assessments:Array.from({length:97},(_,index)=>({id:`synthetic-assessment-${index}`,
+     assessedAt:'2026-10-22',recordedAt:'2026-10-22T00:00:00.000Z',label:`Synthetic ${index}`,target:8.75,
+     note:'Synthetic load fixture',projects:largeProjects}))};
+   const largeRaw=JSON.stringify(largeBoard);
+   assert.ok(Buffer.byteLength(largeRaw)>8_650_000);
+   assert.equal((await saveWorkspace('scoreboard',largeRaw,2)).status,200);
+   const largeRead=await readWorkspace('scoreboard');
+   assert.equal(largeRead.revision,3);
+   assert.equal(largeRead.raw.length,largeRaw.length);
+   const appStoreWorkspace=emptyWorkspace();
+   assert.equal((await saveWorkspace('app-store',JSON.stringify({...appStoreWorkspace,projects:[{id:'broken'}]}))).status,400);
+   assert.equal((await saveWorkspace('app-store',JSON.stringify(appStoreWorkspace))).status,200);
+   assert.deepEqual(JSON.parse((await readWorkspace('app-store')).raw),appStoreWorkspace);
+   assert.equal((await readWorkspace('app-store')).revision,1);
+
    const refresh=family=>productionRequest('/v1/metric-runs',{method:'POST',headers:{origin,'content-type':'application/json'},
      body:JSON.stringify({family,scope:'project',projectId:'fixture'})});
    assert.equal((await refresh('usage')).status,503);
@@ -448,9 +495,12 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal(await rating(),0);
    await restart(activeBindings);
    assert.equal((await productionSchedule()).status,204);
+   assert.equal((await readWorkspace('scoreboard')).revision,3);
+   assert.equal((await readWorkspace('app-store')).revision,1);
    assert.equal(await rating(),0);
    assert.equal((await (await productionRequest('/v1/projects/fixture/brand-evidence')).json()).profile.brandName,'Production name');
    await restart({...activeBindings,SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:'0'.repeat(64)});
    assert.equal((await productionWrite()).status,503);
+   assert.equal((await productionRequest(workspacePath('scoreboard'))).status,503);
  } finally {await production.dispose();}
 });

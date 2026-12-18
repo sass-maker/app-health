@@ -8,7 +8,7 @@ export class SaveError extends Error {
   recovery: Workspace;
   constructor(error: unknown, recovery: Workspace) {
     super(
-      `Local save failed. ${error instanceof Error ? error.message : 'Storage is unavailable.'}`,
+      `Workspace save failed. ${error instanceof Error ? error.message : 'Storage is unavailable.'}`,
     );
     this.recovery = recovery;
   }

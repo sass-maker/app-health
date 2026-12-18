@@ -17,7 +17,7 @@ import {
   SaveError,
   withDraftGuard,
 } from '../../src/features/app-store/persistence.ts';
-import { ConflictError, StoredDataError } from '../../src/features/app-store/storage.ts';
+import { ConflictError, StoredDataError, WorkspaceStore } from '../../src/features/app-store/storage.ts';
 const now = '2026-10-25T10:00:00.000Z';
 const app: App = {
   id: '1',
@@ -250,4 +250,36 @@ test('merge preview discloses retention trimming without silently trimming proje
       ),
     /at most 20/,
   );
+});
+
+
+test('production workspace hydrates without browser storage, saves with CAS and retains conflict recovery', async t => {
+  let remote = { revision: 1, raw: JSON.stringify(base()) };
+  let writes = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, '/api/dashboard/v1/owner-workspaces/app-store');
+    if (init?.method !== 'PUT') return Response.json(remote);
+    writes++;
+    const request = JSON.parse(String(init.body));
+    if (request.expectedRevision !== remote.revision) return Response.json({ error: 'conflict' }, { status: 409 });
+    remote = { revision: remote.revision + 1, raw: request.raw };
+    return Response.json({ revision: remote.revision });
+  });
+  const first = new WorkspaceStore(null, true);
+  const second = new WorkspaceStore(null, true);
+  try {
+    const initial = await first.read();
+    const stale = await second.read();
+    assert.equal(initial.data.drafts[0].name, 'Original');
+    const updated = await first.write({ ...initial.data, drafts: [{ ...draft, name: 'Cloud save' }] }, initial.revision);
+    assert.equal(updated.revision, 2);
+    assert.equal((await second.read()).data.drafts[0].name, 'Cloud save');
+    await assert.rejects(commitWorkspace(second, stale, data => ({...data, drafts:[{...draft, name:'Unsaved device'}]})),
+      (error: unknown) => error instanceof SaveError && error.recovery.drafts[0].name === 'Unsaved device');
+    assert.equal(writes, 2);
+    assert.equal(JSON.parse(remote.raw).drafts[0].name, 'Cloud save');
+  } finally {
+    first.close();
+    second.close();
+  }
 });

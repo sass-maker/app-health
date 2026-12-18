@@ -228,6 +228,21 @@ validated and written conditionally at the verified seed's performance key.
 The existing cron imports accepted measurements; retries preserve the last
 accepted dashboard readings.
 
+## Private browser workspace synchronization
+
+The active production owner origin provides exact same-origin GET and PUT routes
+at `/v1/owner-workspaces/scoreboard` and `/v1/owner-workspaces/app-store` (also under
+`/api/dashboard`). Both require the owner Access assertion and verified active
+production identity; PUT additionally requires the ordinary exact Origin and JSON
+checks. Documents use the existing client workspace validators, a 16 MiB encoded
+bound, revision-based conditional R2 writes and private identity-specific keys.
+Conflicts keep the current saved cloud document and expose the unsaved change for
+backup/reconciliation. The active origin hydrates the cloud workspace after reload
+or on another device, with browser cache used only for recovery. Local and staging
+origins continue using the existing IndexedDB stores. Import the old origin's JSON
+backups using each workspace's existing backup UI once active; private data never
+belongs in the repository or static web assets.
+
 ## Cutover and recovery sequence
 
 1. Finish every coverage gap above, required independent review and runtime tests.
