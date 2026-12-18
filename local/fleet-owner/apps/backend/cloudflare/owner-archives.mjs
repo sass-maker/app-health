@@ -5,6 +5,7 @@ const maximumArchiveSize=16*1024*1024;
 const archiveBindings={
   'historical-evidence':'SITE_HEALTH_HISTORICAL_ARCHIVE_SHA256',
   'current-sitemap-inventory':'SITE_HEALTH_SITEMAP_ARCHIVE_SHA256',
+  'legacy-awareness':'SITE_HEALTH_LEGACY_AWARENESS_ARCHIVE_SHA256',
 };
 export const configuredArchives=env=>Object.keys(archiveBindings).filter(kind=>validDigest(env[archiveBindings[kind]]));
 

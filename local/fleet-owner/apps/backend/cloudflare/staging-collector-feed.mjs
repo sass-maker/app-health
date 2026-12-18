@@ -1,3 +1,4 @@
+import { overlayHostedGeo } from './geo-import.mjs';
 import { syncUiSourceFeed } from './ui-source-feed.mjs';
 import { inventorySummary,qualifyStoredInventorySummary,verifyInventoryReference } from './sitemap-inventory.mjs';
 import { readEvidence } from './evidence.mjs';
@@ -426,7 +427,7 @@ export function newerCollectorRecords(current, incoming, family, now=new Date().
   return changed.length ? { ...current, ...Object.fromEntries(changed) } : null;
 }
 
-export function overlayStagingObservations(store, payload, now) {
+export function overlayStagingObservations(store, payload, now, geoPolicyDigest, geoProjects) {
   const outcomes = { ...payload.outcomes };
   let generatedAt = payload.generatedAt;
   for (const family of collectorFamilies) {
@@ -505,7 +506,7 @@ export function overlayStagingObservations(store, payload, now) {
       return { ...row, ...(newer ? lab(latest.desktop, '', row) : {}), mobile: newerMobile ? lab(latest.mobile, 'Mobile ', row.mobile) : row.mobile };
     });
   }
-  return { ...payload, generatedAt, outcomes };
+  return overlayHostedGeo(store,{ ...payload, generatedAt, outcomes },now,geoPolicyDigest,geoProjects);
 }
 
 export async function syncStagingCollectorFeed(env) {

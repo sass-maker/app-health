@@ -546,3 +546,27 @@ is bounded to 100 fixed URL inspections; each property is bounded to 1,800
 reserved inspections including the worst-case ordinary surface inspection
 allowance. Results are tied to the reservation and current scope before
 publication. No expired historical cohort is replayed.
+
+### Owner-qualified GEO Observatory batches and legacy evidence
+
+The existing GEO Observatory root-query policy is pinned in the private evidence bucket by
+`SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST`. The object key is
+`geo-policy/<production-owner-id>/<production-seed-digest>/<policy-digest>.json`.
+Its canonical digest, exact production seed identity, current product domains and four active queries per root
+must qualify before use. The previous raw GEO ledger and frozen AI-awareness configuration are stored separately.
+Configure `SITE_HEALTH_LEGACY_AWARENESS_ARCHIVE_SHA256` for the existing private owner archive download
+at `/v1/owner-archives/legacy-awareness`.
+
+After separately running live organic web searches for the exact policy queries, submit the complete current
+root panel to owner-authenticated `POST /v1/geo-observatory` (same origin, JSON):
+`{format:"app-health.geo-root-batch.v1",policyDigest,date,observations}`. Each observation has
+`date,product,qid,query,source:"web-search",class,top,notes`, with the existing A/B/C rubric and exact
+configured query text. Submit today or yesterday UTC; every root query must appear exactly once.
+The response records the immutable private batch digest. Exact retry is idempotent, conflicting dates are denied,
+and an interrupted upload can resume only from the same reserved batch. Finish any pending batch before changing the pinned policy.
+A batch is limited to 512 KiB and the append-only index to 520 accepted dates; accepted raw evidence remains private and immutable. The latest complete panel is projected
+into the existing GEO and readiness views; prior observations and unmeasured legacy panels retain their own dates.
+Owner `GET /v1/geo-observatory` returns the current policy and accepted batch index;
+`GET /v1/geo-observatory?date=YYYY-MM-DD` returns the exact qualified evidence recorded for that date.
+This import records an explicitly observed organic-search panel. It does not schedule external searches or
+substitute brand API model checks for the historical consumer-assistant AI-awareness panel.

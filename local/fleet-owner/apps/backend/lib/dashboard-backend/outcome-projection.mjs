@@ -18,6 +18,21 @@ export const OUTCOME_SOURCES = Object.freeze({
   'ai-awareness': 'ai',
 });
 
+function geoPanelCoverageAt(rows,now = new Date().toISOString()) {
+  const configured = rows.filter(row => row.coverage?.expected > 0 || row.coverage?.legacy?.expected > 0);
+  if (!configured.length || configured.some(row=>row.status==='retained'))return null;
+  const dates=[];
+  for(const row of configured){
+    const panels=[row.coverage,row.coverage?.legacy].filter(panel=>panel?.expected>0);
+    for(const panel of panels){
+      const observed=Date.parse(panel.observedAt);
+      if(panel.complete!==true||!Number.isSafeInteger(panel.expected)||panel.observed!==panel.expected||!Number.isFinite(observed)||observed>Date.parse(now)+300_000||panel===row.coverage&&observed!==Date.parse(row.observedAt))return null;
+      dates.push(observed);
+    }
+  }
+  return dates.length?new Date(Math.min(...dates)).toISOString():null;
+}
+
 export function outcomeProjection(projection, family, { receipt = null, now, latestPeriod = false, coverageObservedAt } = {}) {
   const outcomes = projection.outcomes ?? {};
   let rows = [];
@@ -99,11 +114,13 @@ export function outcomeProjection(projection, family, { receipt = null, now, lat
   } else {
     return null;
   }
+  if (family === 'geo-awareness' && projection.hostedGeo) coverageObservedAt = geoPanelCoverageAt(rows,now);
   return {
     schemaVersion: 'dashboard.owner-outcome.v1',
     generatedAt: projection.generatedAt,
     family,
-    source: buildEvidenceEnvelope({ family: OUTCOME_SOURCES[family], rows, receipt, now, latestPeriod,coverageObservedAt }),
+    source: { ...buildEvidenceEnvelope({ family: OUTCOME_SOURCES[family], rows, receipt, now, latestPeriod,coverageObservedAt }),
+      ...(family === 'geo-awareness' && projection.hostedGeo ? {rootBatch:projection.hostedGeo} : {}) },
     rows,
     ...(family === 'search' ? { indexCoverage: outcomes.indexCoverage ?? [] } : {}),
     ...(family === 'performance'

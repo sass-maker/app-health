@@ -34,7 +34,7 @@ export function qualifyObservation(row, now = new Date().toISOString()) {
   if (row.status === 'stale' && state === 'current') state = 'stale';
   const reason = state === 'invalid' ? 'Invalid value, missing/invalid observation date, or future timestamp; excluded from current measurement.'
     : state === 'stale' ? `Past the ${policy.cadence} evidence limit; historical reading only.`
-    : state === 'retained' ? 'Latest refresh unavailable; historical evidence only.' : null;
+    : state === 'retained' ? (row.source==='geoAwareness'&&row.context?.policyScope==='historical-policy'?'Previous root search policy; historical evidence only.':'Latest refresh unavailable; historical evidence only.') : null;
   const observedMs = Date.parse(row.observedAt ?? '');
   const freshUntilMs = numeric && Number.isFinite(observedMs) ? observedMs + policy.maximumAgeMs : Number.NaN;
   const freshUntil = Number.isFinite(freshUntilMs) && Number.isFinite(new Date(freshUntilMs).getTime())

@@ -6,7 +6,7 @@ const parseHttps=(value,{canonical=false}={})=>{
   if(url.protocol!=='https:'||url.username||url.password||url.port||url.hash||url.href.length>12_000)throw Error('Approved public HTTPS source required');
   return url;
 };
-function publicHostname(host){
+export function publicHostname(host){
   return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/iu.test(host)&&!/(?:^|\.)(?:localhost|local|internal|invalid|example|test|onion|lan|home\.arpa)$/iu.test(host);
 }
 export function approvedBrandWebsite(value,project){

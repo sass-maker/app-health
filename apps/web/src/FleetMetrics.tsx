@@ -248,14 +248,31 @@ function FleetMetricValue({
   );
 }
 
+function FleetWorkspaceLink({ source }: { source: FleetMetricSummary['source'] }) {
+  if (source !== 'fleet-cloud') return null;
+  return (
+    <a
+      className="block text-sm font-medium text-primary underline underline-offset-4"
+      href="https://app-health-fleet.sassmaker.com/readiness/"
+      target="_blank"
+      rel="noreferrer"
+    >
+      Open full Fleet workspace
+    </a>
+  );
+}
+
 function FleetMetricTable({ snapshot }: { snapshot: FleetMetricSummary }) {
   if (snapshot.projects.length === 0) {
     return (
-      <p className="text-sm text-muted-foreground">
-        {snapshot.source === 'fleet-cloud'
-          ? 'No qualified Fleet metric observations are available for the current catalog.'
-          : 'The saved summary has no active projects.'}
-      </p>
+      <div className="space-y-2">
+        <p className="text-sm text-muted-foreground">
+          {snapshot.source === 'fleet-cloud'
+            ? 'No qualified Fleet metric observations are available for the current catalog.'
+            : 'The saved summary has no active projects.'}
+        </p>
+        <FleetWorkspaceLink source={snapshot.source} />
+      </div>
     );
   }
   const now = Date.now();
@@ -272,6 +289,7 @@ function FleetMetricTable({ snapshot }: { snapshot: FleetMetricSummary }) {
           {snapshot.projects.length} projects · {count} observations ·{' '}
           {snapshot.source === 'fleet-cloud' ? 'Production evidence from' : 'Local summary from'}{' '}
           {new Date(snapshot.generated_at).toLocaleString()}
+          <FleetWorkspaceLink source={snapshot.source} />
         </caption>
         <thead>
           <tr className="border-b align-bottom">

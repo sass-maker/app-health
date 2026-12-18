@@ -402,8 +402,8 @@ function OperationsData({
       <OperationsReports snapshot={snapshot} selection={selection} familyId={familyId} />
       <p className="border-t pt-4 text-xs leading-relaxed text-muted-foreground">
         Workspace-wide collector findings remain visible in public and internal views. Private
-        source inputs stay on this machine. This dashboard does not send email, start repairs or
-        mark production recovery from a merged PR.
+        evidence is restricted to its authorized workspace. This dashboard does not send email,
+        start repairs or mark production recovery from a merged PR.
       </p>
     </div>
   );

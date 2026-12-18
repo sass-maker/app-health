@@ -237,8 +237,13 @@ it.each([401, 403])(
     render(<FleetMetrics ownerToken="owner" />);
     fireEvent.click(screen.getByRole('button', { name: 'Open Fleet metrics' }));
     await screen.findByText('private-fixture');
+    expect(screen.getByRole('link', { name: 'Open full Fleet workspace' })).toHaveAttribute(
+      'href',
+      'https://app-health-fleet.sassmaker.com/readiness/',
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(screen.queryByText('private-fixture')).toBeNull());
+    expect(screen.queryByRole('link', { name: 'Open full Fleet workspace' })).toBeNull();
   },
 );
 
@@ -319,6 +324,7 @@ it.each([401, 403])(
     render(<FleetMetrics ownerToken="owner" />);
     fireEvent.click(screen.getByRole('button', { name: 'Open Fleet metrics' }));
     await screen.findByText('private-fixture');
+    expect(screen.queryByRole('link', { name: 'Open full Fleet workspace' })).toBeNull();
     fireEvent.change(screen.getByLabelText('App Health Fleet summary'), {
       target: { files: [{ size: 100, text: async () => JSON.stringify(snapshot) }] },
     });
