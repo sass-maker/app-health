@@ -24,6 +24,7 @@ test('approved website hosts and owned path scopes exclude redirects, aliases ou
  for(const site of [null,'https://127.0.0.1/','https://[::1]/','https://localhost/','https://host.internal/'])assert.throws(()=>approvedBrandWebsite(site??'https://brand.example.com/',{...project,websiteUrl:site}));
  assert.throws(()=>approvedBrandWebsite('https://secondary.example.com/',{...project,domains:[...project.domains,'secondary.example.com']}));
  assert.throws(()=>approvedBrandWebsite('https://brand.example.com/other',{...project,websiteUrl:project.websiteUrl+'#intro'}));
+ assert.equal(approvedBrandWebsite(project.websiteUrl+'#intro',{...project,websiteUrl:project.websiteUrl+'#intro'}).href,project.websiteUrl);
 });
 test('actual Workerd brand routes and durable schedule retain evidence on public source failure, opt-out and interrupted runs',async()=>{
  const root=await mkdtemp(join(tmpdir(),'app-health-brand-hosted-')),bundle=join(root,'worker.mjs');
@@ -71,6 +72,8 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
    const beforeCron=hits;await control('step');assert.equal(hits,beforeCron);
    const inactiveProfile=await mf.dispatchFetch(origin+'/v1/projects/inactive/brand-evidence/profile',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(profile)});assert.equal(inactiveProfile.status,200);
    const inactiveCollect=await mf.dispatchFetch(origin+'/v1/projects/inactive/brand-evidence/collect',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});assert.equal(inactiveCollect.status,404);assert.equal(hits,beforeCron);
+   const listing=await (await mf.dispatchFetch(origin+'/v1/brand-evidence/projects')).json();assert.equal(listing.projects.find(row=>row.projectId==='inactive').active,false);
+   const inactiveView=await (await mf.dispatchFetch(origin+'/v1/projects/inactive/brand-evidence')).json();assert.match(inactiveView.readiness.schedule,/suspended/);
    await control('floodHistory');assert.ok((await (await call()).json()).collections.some(row=>row.source==='website'&&row.status==='completed'));
    assert.equal((await call('/profile','PUT',{...profile,brandUrl:project.websiteUrl+'?private=synthetic-secret',schedule:null})).status,200);
    const rejected=await (await call('/collect','POST',{})).json();assert.equal(rejected.website.status,'error');assert.equal((await call('/profile','PUT',{...profile,schedule:null})).status,200);assert.doesNotMatch(JSON.stringify((await (await call()).json()).collections),/synthetic-secret/);

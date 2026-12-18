@@ -10,7 +10,7 @@ function publicHostname(host){
   return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/iu.test(host)&&!/(?:^|\.)(?:localhost|local|internal|invalid|example|test|onion|lan|home\.arpa)$/iu.test(host);
 }
 export function approvedBrandWebsite(value,project){
-  const url=parseHttps(value);
+  const url=parseHttps(value,{canonical:true});
   let primary;try{primary=parseHttps(project?.websiteUrl,{canonical:true});}catch{throw Error('No approved canonical public website');}
   // The deployed global fetch API also blocks private/reserved DNS targets.
   // Reject IP literals and private/local hostnames before any fetch.

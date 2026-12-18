@@ -1317,6 +1317,8 @@ async function renderBrandEvidence() {
   let busy = false;
   const show = async () => {
     const version = ++generation;
+    if (checkButton) checkButton.disabled = true;
+    if (collectButton) collectButton.disabled = true;
     const projectId = select.value;
     const url = new URL(window.location.href); url.searchParams.set("project", projectId); window.history.replaceState(null, "", url);
     const view = await api(brandEvidencePath(projectId));
@@ -1365,7 +1367,7 @@ async function renderBrandEvidence() {
     try {
       const result = await api(brandEvidencePath(projectId, `/${kind}`), { method: "POST", body: "{}" });
       if (status) status.textContent = kind === "checks" ? (result.reason ?? result.summary ?? result.status)
-        : `Collection ${result.status} · ${(result.results ?? []).filter((item: JsonRecord) => item.status === "completed").length} successful searches. See source details below.`;
+        : `Community ${result.status} · ${(result.results ?? []).filter((item: JsonRecord) => item.status === "completed").length} successful searches · Website ${result.website?.status ?? "unavailable"}. See source details below.`;
     } catch (error) { if (status) status.textContent = error instanceof Error ? error.message : "Unavailable"; }
     finally { busy = false; select.disabled = false; await show(); }
   };

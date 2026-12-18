@@ -45,7 +45,7 @@ export async function collectWebsiteEvidence({
   const profile = store.getProfile(projectId);
   if (!profile?.brandUrl) return { status: 'skipped', reason: 'No brand website configured.' };
   let url;
-  try{url=new URL(profile.brandUrl);if(url.protocol!=='https:'||url.username||url.password)throw Error('Public HTTPS website required');if(authorizeWebsite)url=await authorizeWebsite(url.href);assertCurrent();}
+  try{url=new URL(profile.brandUrl);if(url.protocol!=='https:'||url.username||url.password)throw Error('Public HTTPS website required');if(authorizeWebsite)url=await authorizeWebsite(url.href);if(validateUrl)await validateUrl(url.href);assertCurrent();}
   catch{assertCurrent();const id=store.startCollection(projectId,'website','Rejected website URL',now());const errorMessage='Website is outside the approved public surface; previous evidence retained.';store.finishCollection(id,{status:'error',errorMessage},now());return {status:'error',errorMessage};}
   const id = store.startCollection(projectId, 'website', url.origin+url.pathname, now());
   const collector = collectorFactory({ timeoutMs: 10_000, retries: 0, maxResponseBytes: 2_000_000,

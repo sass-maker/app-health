@@ -1,3 +1,4 @@
+import { isCurrentPortfolioProject } from '../dashboard-backend/domain-scope.mjs';
 import { assertKnownProject, resolveCheckSource } from './runner.mjs';
 import { GrowthCycleStore } from './growth-cycle.mjs';
 
@@ -39,7 +40,7 @@ export function createBrandEvidenceRoutes({
         profiles: store.listProfiles().filter((profile) => known.has(profile.projectId)),
         projects: projects.filter((project) => project.identityKind !== 'repository').map((project) => ({
           projectId: project.id, name: project.name, websiteUrl: project.websiteUrl,
-          active: ['active', 'primary'].includes(project.lifecycle?.status ?? project.status),
+          active: isCurrentPortfolioProject(project),
         })),
       });
     }
@@ -53,10 +54,11 @@ export function createBrandEvidenceRoutes({
       generatedAt: now(),
       ...store.projectView(match.projectId, { observationLimit: Number.isInteger(limit) ? limit : 50 }),
       readiness: (() => {
-        const source = checkReadiness(store.getProfile(match.projectId));
+        const project=projects.find(project=>project.id===match.projectId);
+        const source = checkReadiness(store.getProfile(match.projectId),project);
         return { api: { ready: source.ready, reason: source.reason ?? null },
           community: { ready: communityReadiness(store.getProfile(match.projectId),projects.find(project=>project.id===match.projectId)) },
-          schedule: scheduleDescription };
+          schedule: isCurrentPortfolioProject(project)?scheduleDescription:'Collection schedule suspended for this inactive project; saved evidence retained.' };
       })(),
     });
   }

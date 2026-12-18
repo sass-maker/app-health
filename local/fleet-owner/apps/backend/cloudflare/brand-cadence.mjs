@@ -78,7 +78,7 @@ export class HostedBrandCadence {
     let claimed=this.jobs.claim();
     if(claimed?.exhausted)return this.now()+minute;
     if(!claimed){
-      const due=dueCommunityProjects(this.store,{now:this.timestamp()}).filter(id=>current.has(id)).slice(0,256);
+      const due=dueCommunityProjects(this.store,{now:this.timestamp()}).filter(id=>current.has(id));
       for(const projectId of due){
         const profile=this.store.getProfile(projectId);if(!profile?.schedule)continue;
         const previous=this.database.prepare('SELECT last_started FROM _cloud_brand_occurrences WHERE scope=? AND project_id=?').get('community',projectId);
@@ -96,8 +96,9 @@ export class HostedBrandCadence {
       const profile=this.store.getProfile(job.projectId);
       if(!current.has(job.projectId)||!scheduleOpen(profile,this.now())||profileDigest(profile)!==job.profileDigest){this.jobs.finish(job.runId,token,{state:'failed',summary:'Owner brand policy changed'});return this.now()+minute;}
       const result=await this.refresh(job.projectId,job.scope,'scheduled',job.profileDigest);
-      const complete=['completed','skipped'].includes(result.community?.status)&&['completed','skipped'].includes(result.website?.status);
-      this.jobs.finish(job.runId,token,{state:complete?'succeeded':'failed',summary:complete?'Hosted brand evidence collected':'One or more public sources unavailable; previous evidence retained'});
+      const statuses=[result.community?.status,result.website?.status];
+      const complete=statuses.every(status=>['completed','skipped'].includes(status))&&statuses.includes('completed');
+      this.jobs.finish(job.runId,token,{state:complete?'succeeded':'failed',summary:complete?'Hosted brand evidence collected':statuses.every(status=>status==='skipped')?'No eligible public sources configured':'One or more public sources unavailable; previous evidence retained'});
     }catch(error){
       try{if(error.statusCode===409||error.statusCode===404)this.jobs.finish(job.runId,token,{state:'failed',summary:'Owner brand policy changed; previous evidence retained'});
       else this.jobs.advance(job.runId,token,job.progress??{},{state:'queued',summary:'Hosted brand collection interrupted; bounded retry pending'});}catch{/* An expired lease cannot advance the job. */}

@@ -6,7 +6,7 @@ import { refreshBrandEvidence, dueCommunityProjects, startBrandEvidenceScheduler
 
 const now = () => '2026-10-25T12:00:00.000Z';
 const profile = { brandName: 'Alphatool', aliases: ['Alpha Tool'], keywords: ['uptime'],
-  brandUrl: 'https://alpha.example', communities: [], schedule: 'daily' };
+  brandUrl: 'https://1.1.1.1/', communities: [], schedule: 'daily' };
 const hit = { objectID: '123', title: 'Alphatool uptime monitoring', created_at: '2026-10-24T10:00:00Z', author: 'sample', points: 4 };
 const hnCollector = () => ({
   async collect(target) {
@@ -65,6 +65,9 @@ test('denied provider is not queried again, malformed data is an error, website 
     assert.equal(result.status, 'completed');
     assert.equal(result.payload.textExcerpt, 'Alphatool monitors uptime.');
     assert.deepEqual(result.payload.matchedTerms, ['Alphatool', 'uptime']);
+    store.saveProfile('alpha',{...profile,brandUrl:'https://127.0.0.1/private-path'});
+    const rejected=await collectWebsiteEvidence({store,projectId:'alpha',collectorFactory:()=>{throw Error('Must not construct collector');},now});
+    assert.equal(rejected.status,'error');assert.doesNotMatch(JSON.stringify(store.listCollections('alpha')), /127\.0\.0\.1|private-path/);
   } finally { store.close(); }
 });
 
