@@ -31,7 +31,7 @@ import {
   type SearchKey,
   type Workspace,
 } from './domain.ts';
-import { WorkspaceStore, StoredDataError, type SavedWorkspace } from './storage.ts';
+import { WorkspaceStore, StoredDataError, CloudWorkspaceUnavailable, type BrowserRecovery, type SavedWorkspace } from './storage.ts';
 import {
   appleRequest,
   askAI,
@@ -98,7 +98,13 @@ export default function ResearchApp() {
   const draftGuard = useRef<() => Promise<boolean>>(async () => true);
   const [rawRecovery, setRawRecovery] = useState<unknown>(null);
   const [saveRecovery, setSaveRecovery] = useState<Workspace | null>(null);
+  const saveRecoveryRef=useRef<Workspace|null>(null);
+  const [cloudRecovery,setCloudRecovery]=useState<Workspace|null>(null);
+  const [browserRecoveries,setBrowserRecoveries]=useState<BrowserRecovery[]>([]);
+  const [cloudPending,setCloudPending]=useState(false);
+  const importRevision=useRef<number|null>(null);
   const deleteDialog = useRef<HTMLDialogElement | null>(null);
+  const deleteRevision=useRef<number|null>(null);
   const [deleteReady, setDeleteReady] = useState(false);
   const go = (action: () => void | Promise<void>) =>
     withDraftGuard(() => draftGuard.current(), action);
@@ -151,7 +157,10 @@ export default function ResearchApp() {
         saved.current = current;
         setWorkspace(current.data);
         setProjectId(current.data.projects[0]?.id ?? '');
-        setStorageState(ownerWorkspaceHosted() ? 'Saved in private cloud' : 'Saved on this browser');
+        setCloudPending(current.cloudPending===true);
+        setStorageState(current.cloudPending?'Browser copy · upload pending':ownerWorkspaceHosted()?(current.revision>0?'Saved in private cloud':'Private cloud ready · no workspace yet'):'Saved on this browser');
+        const copies=await s.recoveryVersions(current.data);
+        if(alive)setBrowserRecoveries(copies);
         unsubscribe = s.subscribe(() => {
           void saving.current.then(async () => {
             try {
@@ -159,6 +168,8 @@ export default function ResearchApp() {
               if (latest.revision > saved.current.revision) {
                 saved.current = latest;
                 setWorkspace(latest.data);
+                setCloudPending(latest.cloudPending===true);
+                if(ownerWorkspaceHosted())setStorageState('Saved in private cloud');
                 setNotice('Workspace updated from another tab or device.');
               }
             } catch (e) {
@@ -170,7 +181,8 @@ export default function ResearchApp() {
       .catch((e) => {
         if (alive) {
           if (e instanceof StoredDataError) setRawRecovery(e.raw);
-          setStorageState('Temporary workspace · storage unavailable');
+          if(e instanceof CloudWorkspaceUnavailable&&e.recovery){setCloudRecovery(e.recovery);setWorkspace(e.recovery);saved.current={revision:0,data:e.recovery};setProjectId(e.recovery.projects[0]?.id??'');}
+          setStorageState(e instanceof CloudWorkspaceUnavailable?'Private cloud unavailable · recovery copy':'Temporary workspace · storage unavailable');
           setError(
             `Workspace storage could not be opened. ${message(e)} Download a backup before leaving; this session will not survive reload.`,
           );
@@ -204,8 +216,10 @@ export default function ResearchApp() {
       });
   };
   useEffect(refreshStatus, []);
-  const change = (update: (data: Workspace) => Workspace): Promise<void> => {
+  const change = (update: (data: Workspace) => Workspace,expectedRevision?:number): Promise<void> => {
     const task = saving.current.then(async () => {
+      if(saveRecoveryRef.current)throw new Error('Export unsaved recovery and reload before making further changes.');
+      if(expectedRevision!==undefined&&saved.current.revision!==expectedRevision)throw new Error('Workspace changed after preview. Review the updated workspace before retrying.');
       if (store.current) {
         setStorageState('Saving…');
         try {
@@ -218,10 +232,11 @@ export default function ResearchApp() {
           if (requestedCaptures > result.data.observations.length) setRetentionNotice(`${requestedCaptures - result.data.observations.length} oldest captures were trimmed to keep this workspace within 120 captures / 12 MB. Export a backup to keep a separate archive.`);
           saved.current = result;
           setWorkspace(result.data);
+          setCloudPending(false);
           setStorageState(ownerWorkspaceHosted() ? 'Saved in private cloud' : 'Saved on this browser');
         } catch (error) {
           setStorageState('Save failed · recovery available');
-          if (error instanceof SaveError) setSaveRecovery(error.recovery);
+          if (error instanceof SaveError) {saveRecoveryRef.current=error.recovery;setSaveRecovery(error.recovery);}
           throw error;
         }
       } else {
@@ -282,7 +297,7 @@ export default function ResearchApp() {
     if (!(await draftGuard.current())) return;
     if (saved.current.data.projects.length >= 20) {
       setError(
-        'This browser already has 20 projects. Open an existing project’s Data & connections view to back it up and delete it before adding another.',
+        'This workspace already has 20 projects. Open an existing project’s Data & connections view to back it up and delete it before adding another.',
       );
       return;
     }
@@ -332,11 +347,11 @@ export default function ResearchApp() {
       setError(message(e));
     }
   }
-  async function collect(only?: SearchKey[]) {
-    if (!active || busy) return;
+  async function collect(only?: SearchKey[],latestProject?:Project) {
+    const p=latestProject??active;
+    if (!p || busy) return;
     setError('');
     setNotice('');
-    const p = active;
     const keys =
       only ??
       p.keywords.flatMap((term) =>
@@ -491,6 +506,7 @@ export default function ResearchApp() {
     try {
       if (file.size > 12_000_000) throw new Error('Backup exceeds 12 MB.');
       const backup = readBackup(await file.text());
+      importRevision.current=saved.current.revision;
       setImported(backup);
       setImportMode('merge');
       importDialog.current?.showModal();
@@ -501,7 +517,8 @@ export default function ResearchApp() {
   async function applyImport() {
     if (!imported || !(await draftGuard.current())) return;
     try {
-      await change((data) => importSummary(data, imported, importMode).workspace);
+      if(ownerWorkspaceHosted()&&importRevision.current!==saved.current.revision)throw new Error('Workspace changed after preview. Preview again before importing.');
+      await change((data) => importSummary(data, imported, importMode).workspace,ownerWorkspaceHosted()?importRevision.current??undefined:undefined);
       setProjectId(imported.projects[0]?.id ?? '');
       setChoosing(false);
       setSelection(null);
@@ -554,7 +571,7 @@ export default function ResearchApp() {
     (!cadenceFrom || Date.now() - Date.parse(cadenceFrom) > active.cadenceHours * 3600000);
   useEffect(() => {
     if (
-      !ready ||
+      !ready || saveRecovery!==null || cloudPending ||
       !active?.autoRefresh ||
       !active.cadenceHours ||
       !store.current ||
@@ -570,16 +587,20 @@ export default function ResearchApp() {
         { ifAvailable: true },
         async (lock) => {
           if (!lock || disposed) return;
-          const latest = await store.current!.read();
-          if (disposed) return;
+          await saving.current;
+          const before=saved.current.revision;
+          let latest:SavedWorkspace;
+          try{latest=await store.current!.read();}catch(error){setError(message(error));return;}
+          if (disposed||saveRecoveryRef.current||before!==saved.current.revision) return;
           const current = latest.data.projects.find((p) => p.id === active.id);
           if (
-            !current?.autoRefresh ||
+            !current?.autoRefresh || !current.cadenceHours ||
             (current.lastRunAt &&
               Date.now() - Date.parse(current.lastRunAt) < current.cadenceHours * 3600000)
           )
             return;
-          await collect();
+          if(latest.revision>saved.current.revision){saved.current=latest;setWorkspace(latest.data);}
+          await collect(undefined,current);
         },
       );
     }, 1500);
@@ -587,7 +608,7 @@ export default function ResearchApp() {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [ready, active?.id, active?.autoRefresh, active?.cadenceHours, active?.lastRunAt, busy, due]);
+  }, [ready, active?.id, active?.autoRefresh, active?.cadenceHours, active?.lastRunAt, busy, due, saveRecovery, cloudPending]);
   return (
     <div className="app-store-seo">
       <header className="feature-toolbar">
@@ -597,6 +618,9 @@ export default function ResearchApp() {
         })}>＋ New research</Button>
       </header>
       <div className="research-content">
+        {cloudPending&&<div className="alert"><span>This browser workspace has not yet been uploaded.</span><Button variant="outline" onClick={()=>void change(data=>data)}>Save browser copy to private cloud</Button></div>}
+        {cloudRecovery&&<div className="alert error"><span>The private cloud is unavailable. This validated browser copy may be older.</span><Button variant="outline" onClick={()=>download('app-store-cloud-recovery.json',backupText(cloudRecovery))}>Download recovery backup</Button></div>}
+        {browserRecoveries.map((copy,index)=><div className="alert" key={index}><span>{copy.label} differs from the cloud workspace.</span><Button variant="outline" onClick={()=>download(`app-store-browser-recovery-${index+1}.json`,copy.data?backupText(copy.data):JSON.stringify(copy.raw,null,2))}>Download recovery</Button></div>)}
         {rawRecovery !== null && (
           <div className="alert error">
             <span>
@@ -615,7 +639,7 @@ export default function ResearchApp() {
         {saveRecovery && (
           <div className="alert error">
             <span>
-              A local write failed. The proposed workspace, including fetched evidence, is held in
+              A workspace save failed. The proposed workspace, including fetched evidence, is held in
               this tab. Download it before leaving.
             </span>
             <Button variant="outline"
@@ -646,9 +670,9 @@ export default function ResearchApp() {
         )}
         {!ready ? (
           <div className="empty">
-            <span className="eyebrow">LOCAL WORKSPACE</span>
+            <span className="eyebrow">{ownerWorkspaceHosted()?"PRIVATE CLOUD WORKSPACE":"LOCAL WORKSPACE"}</span>
             <h2>Opening your research…</h2>
-            <p>Your saved observations stay on this device.</p>
+            <p>{ownerWorkspaceHosted()?"Saved observations sync to your private owner workspace.":"Your saved observations stay on this device."}</p>
           </div>
         ) : !active ? (
           <>
@@ -662,7 +686,7 @@ export default function ResearchApp() {
               </div>
               {workspace.projects.length >= 20 && (
                 <p className="alert error">
-                  All 20 local project slots are used. Open a saved project’s Data & connections
+                  All 20 workspace project slots are used. Open a saved project’s Data & connections
                   view to back it up and review deletion before starting another.
                 </p>
               )}
@@ -775,7 +799,7 @@ export default function ResearchApp() {
               <section className="saved-projects">
                 <div className="section-heading">
                   <h2>Pick up where you left off.</h2>
-                  <span className="caption">{workspace.projects.length}/20 local projects</span>
+                  <span className="caption">{workspace.projects.length}/20 projects</span>
                 </div>
                 <div className="project-cards">
                   {workspace.projects.map((p) => (
@@ -844,7 +868,7 @@ export default function ResearchApp() {
                 <Icon app={active.app} />
                 <div>
                   <label className="sr-only" htmlFor="project">
-                    Local project
+                    {ownerWorkspaceHosted()?"Cloud project":"Local project"}
                   </label>
                   <NativeSelect
                     id="project"
@@ -1409,7 +1433,7 @@ export default function ResearchApp() {
                     >
                       Export matrix CSV ↗
                     </Button>
-                    <h4>Remove this local project</h4>
+                    <h4>Remove this {ownerWorkspaceHosted()?"cloud":"local"} project</h4>
                     <p>
                       Back up first. Deletion removes this project’s attempts and drafts. Captures
                       referenced by another project are preserved.
@@ -1419,7 +1443,7 @@ export default function ResearchApp() {
                       onClick={() =>
                         void go(() => {
                           setDeleteReady(false);
-                          deleteDialog.current?.showModal();
+                          deleteRevision.current=saved.current.revision;deleteDialog.current?.showModal();
                         })
                       }
                     >
@@ -1484,7 +1508,7 @@ export default function ResearchApp() {
       </div>
       <div className="research-footer">
         <span>
-          <b>App Store SEO</b> · Public Apple observations and local drafts.
+          <b>App Store SEO</b> · Public Apple observations and private drafts.
         </span>
         <span>Apple data belongs to its respective owners. Unaffiliated with Apple.</span>
         <div>
@@ -1507,12 +1531,12 @@ export default function ResearchApp() {
       <NativeDialog ref={deleteDialog}>
         {active && (
           <>
-            <span className="eyebrow">LOCAL PROJECT DELETION</span>
+            <span className="eyebrow">{ownerWorkspaceHosted()?"CLOUD PROJECT DELETION":"LOCAL PROJECT DELETION"}</span>
             <h2>Delete {active.name}?</h2>
             <p>
               This removes {workspace.attempts.filter((a) => a.projectId === active.id).length}{' '}
               attempts and {workspace.drafts.filter((d) => d.projectId === active.id).length} drafts
-              for this project from this browser. Shared captures stay available to other projects.
+              for this project {ownerWorkspaceHosted()?"from the private cloud workspace across devices":"from this browser"}. Shared captures stay available to other projects.
             </p>
             <label className="radio-choice">
               <Input
@@ -1520,7 +1544,7 @@ export default function ResearchApp() {
                 checked={deleteReady}
                 onChange={(e) => setDeleteReady(e.target.checked)}
               />
-              I have reviewed this local deletion and want to remove this project.
+              I have reviewed this {ownerWorkspaceHosted()?"cloud":"local"} deletion and want to remove this project.
             </label>
             <div className="button-row">
               <Button variant="outline" onClick={() => void exportBackup('before-project-deletion.json')}>
@@ -1532,12 +1556,12 @@ export default function ResearchApp() {
                 onClick={() =>
                   void go(async () => {
                     try {
-                      await change((data) => removeProject(data, active.id));
+                      await change((data) => removeProject(data, active.id),ownerWorkspaceHosted()?deleteRevision.current??undefined:undefined);
                       deleteDialog.current?.close();
                       setProjectId(saved.current.data.projects[0]?.id ?? '');
                       setSelection(null);
                       setNotice(
-                        'Local project deleted. Shared referenced captures were preserved.',
+                        ownerWorkspaceHosted()?'Cloud project deleted across devices. Shared referenced captures were preserved.':'Local project deleted. Shared referenced captures were preserved.',
                       );
                     } catch (error) {
                       setError(message(error));
@@ -1545,7 +1569,7 @@ export default function ResearchApp() {
                   })
                 }
               >
-                Delete local project
+                Delete {ownerWorkspaceHosted()?"cloud":"local"} project
               </Button>
               <Button variant="outline" onClick={() => deleteDialog.current?.close()}>Cancel</Button>
             </div>
@@ -1592,7 +1616,7 @@ export default function ResearchApp() {
       </NativeDialog>
       <NativeDialog ref={importDialog} className="import-dialog" onCancel={() => setImported(null)}>
         <span className="eyebrow">VALIDATED BACKUP PREVIEW</span>
-        <h2>Bring this research into your browser.</h2>
+        <h2>Import this research into your workspace.</h2>
         {imported && (
           <>
             <p>
@@ -2165,7 +2189,7 @@ function Listing({
       setPending(false);
     }
   }
-  if (!draft) return <div className="empty">Opening local draft…</div>;
+  if (!draft) return <div className="empty">Opening draft…</div>;
   const locales = [
     ...new Set([
       'en-US',
@@ -2194,11 +2218,11 @@ function Listing({
           <span className="eyebrow">FROM RESEARCH TO A LISTING</span>
           <h2>The next version, in your words.</h2>
           <p className="muted">
-            Local drafts with explicit budgets. Nothing is published to Apple.
+            Private drafts with explicit budgets. Nothing is published to Apple.
           </p>
         </div>
         <span className="pill">
-          {draftSaving ? 'Draft saving…' : 'Browser-local · edits autosave'}
+          {draftSaving ? 'Draft saving…' : (ownerWorkspaceHosted()?'Private cloud · edits autosave':'Browser-local · edits autosave')}
         </span>
       </div>
       {draftConflict && (
@@ -2448,7 +2472,7 @@ function Listing({
                 setProposal(null);
               }}
             >
-              Apply proposal to local draft
+              Apply proposal to draft
             </Button>
             <Button variant="outline" onClick={() => setProposal(null)}>Discard proposal</Button>
           </div>

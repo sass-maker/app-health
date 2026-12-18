@@ -10,7 +10,12 @@ export class StoredDataError extends Error {
     this.raw = raw;
   }
 }
-export type SavedWorkspace = { revision: number; data: Workspace };
+export class CloudWorkspaceUnavailable extends Error {
+  readonly recovery:Workspace|null;
+  constructor(recovery: Workspace|null){super('Private cloud workspace is unavailable. A browser recovery copy may be older.');this.recovery=recovery;}
+}
+export type SavedWorkspace = { revision: number; data: Workspace; cloudPending?:boolean };
+export type BrowserRecovery = { label:string; data?:Workspace; raw?:unknown };
 const DB = 'site-health-app-store-seo';
 export class WorkspaceStore {
   private db: IDBDatabase | null;
@@ -50,23 +55,28 @@ export class WorkspaceStore {
     try {
       const remote = await readOwnerWorkspace('app-store');
       if (remote.raw === null) {
-        const local = await this.readLocal().catch(() => ({ revision: 0, data: emptyWorkspace() }));
-        return { revision: 0, data: local.data };
+        const local = await this.readRecovery('current');
+        return { revision: 0, data: local.data,cloudPending:local.revision>0 };
       }
       const current = { revision: remote.revision, data: validateWorkspace(JSON.parse(remote.raw)) };
       await this.cache(current).catch(() => { /* Private cloud remains available. */ });
       return current;
     } catch (error) {
-      const local = await this.readLocal().catch(() => null);
-      throw new StoredDataError(error, local);
+      if(error instanceof StoredDataError)throw error;
+      const cached=await this.readRecovery('cloud-current');
+      const local=cached.revision>0?cached:await this.readRecovery('current');
+      throw new CloudWorkspaceUnavailable(local.revision>0?local.data:null);
     }
   }
-  private readLocal(): Promise<SavedWorkspace> {
+  private async readRecovery(key:string):Promise<SavedWorkspace>{
+    try{return await this.readLocal(key);}catch(error){if(error instanceof StoredDataError)throw error;return {revision:0,data:emptyWorkspace()};}
+  }
+  private readLocal(key='current'): Promise<SavedWorkspace> {
     const db = this.db;
     if (!db) return Promise.resolve({ revision: 0, data: emptyWorkspace() });
     return new Promise((resolve, reject) => {
       const tx = db.transaction('workspace', 'readonly');
-      const r = tx.objectStore('workspace').get('current');
+      const r = tx.objectStore('workspace').get(key);
       r.onsuccess = () => {
         try {
           resolve(
@@ -120,18 +130,29 @@ export class WorkspaceStore {
       tx.onerror = () => reject(tx.error);
     });
   }
+  async recoveryVersions(current:Workspace):Promise<BrowserRecovery[]>{
+    const results:BrowserRecovery[]=[];
+    if(!this.hosted)return results;
+    for(const [key,label] of [['current','Original browser workspace'],['recovery','Earlier browser recovery']]){
+      try{
+        const value=await this.readLocal(key);
+        if(value.revision>0&&JSON.stringify(value.data)!==JSON.stringify(current)
+          &&!results.some(record=>record.data&&JSON.stringify(record.data)===JSON.stringify(value.data)))results.push({label,data:value.data});
+      }catch(error){if(error instanceof StoredDataError)results.push({label,raw:error.raw});}
+    }
+    return results;
+  }
   private cache(next: SavedWorkspace): Promise<void> {
     const db = this.db;
     if (!db) return Promise.resolve();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction('workspace', 'readwrite');
       const store = transaction.objectStore('workspace');
-      const current = store.get('current');
+      const current = store.get('cloud-current');
       current.onsuccess = () => {
         const previous = current.result;
-        if (previous?.source === 'cloud' && previous.revision > next.revision) return;
-        if (previous && previous.source !== 'cloud') store.put(previous, 'recovery');
-        store.put({ ...next, source: 'cloud' }, 'current');
+        if(previous&&previous.revision>next.revision)return;
+        store.put(next,'cloud-current');
       };
       transaction.oncomplete = () => resolve();
       transaction.onabort = () => reject(transaction.error ?? new Error('Cache write interrupted'));

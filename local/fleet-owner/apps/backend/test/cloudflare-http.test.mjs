@@ -453,6 +453,9 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
        action:'Synthetic action',why:'Synthetic reason',proof:'Synthetic proof',priority:'high',kind:'action',dependencies:[]}))};
    const board=createWorkspace(syntheticSnapshot,'2026-10-22T00:00:00.000Z');
    assert.equal((await saveWorkspace('scoreboard',JSON.stringify({...board,snapshot:{...syntheticSnapshot,projects:[]}}))).status,400);
+   assert.equal((await saveWorkspace('scoreboard',JSON.stringify({...board,undeclared:true}))).status,400);
+   const malformedReading=structuredClone(board);malformedReading.snapshot.projects[0].scores.product.originalValue={unexpected:true};
+   assert.equal((await saveWorkspace('scoreboard',JSON.stringify(malformedReading))).status,400);
    assert.equal((await saveWorkspace('scoreboard',JSON.stringify(board),0,{origin:'https://other.example'})).status,403);
    assert.equal((await saveWorkspace('scoreboard',JSON.stringify(board))).status,200);
    assert.equal((await saveWorkspace('scoreboard',JSON.stringify(board))).status,200);

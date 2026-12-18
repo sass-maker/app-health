@@ -540,6 +540,8 @@ function validateReading(s: unknown): asserts s is Score {
     ['high', 'medium', 'low'].includes(s.confidence as string) && isText(s.reason),
     'Every score needs confidence and reasoning.'
   );
+  requireValue(s.originalValue===undefined||typeof s.originalValue==='string'&&s.originalValue.length<=20_000
+    ||typeof s.originalValue==='number'&&Number.isFinite(s.originalValue),'Invalid original score value.');
   requireValue(
     Array.isArray(s.evidence) &&
       s.evidence.length > 0 &&

@@ -54,8 +54,14 @@ function prepareHostedSeed(stageId, migration, evidence) {
     throw new Error('The staging seed requires a populated catalog and project collections');
   }
   const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
-  if(!catalog.projects.every(project=>object(project)&&typeof project.id==='string')
-    ||new Set(catalog.projects.map(project=>project.id)).size!==catalog.projects.length)throw new Error('Invalid catalog project identity');
+  const supplemental=project=>project.id.startsWith('repo:')&&project.audience==null&&project.portfolioStatus==null
+    &&(project.lifecycle?.status??project.lifecycle)==='inactive'&&(project.domains?.length??0)===0;
+  const ids=new Map();
+  for(const project of catalog.projects){
+    if(!object(project)||typeof project.id!=='string'||!project.id)throw new Error('Invalid catalog project identity');
+    if(ids.has(project.id)&&(!supplemental(project)||!supplemental(ids.get(project.id))))throw new Error('Invalid catalog project identity');
+    ids.set(project.id,project);
+  }
   const dashboard=evidence.dashboard.payload,ui=evidence.uiLibrary.payload,capabilities=evidence.capabilities.payload,spend=evidence.spend.payload,clarity=evidence.clarityPolicy.payload;
   if(!object(dashboard)||!Number.isFinite(Date.parse(dashboard.generatedAt))||!object(dashboard.outcomes)
     ||!['domains','search','performance'].every(family=>Array.isArray(dashboard.outcomes[family]))

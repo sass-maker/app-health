@@ -99,6 +99,7 @@ export function ScoreboardWorkbench({
   onExport,
   saved,
   hosted = false,
+  cloudPending = false,
 }: {
   workspace: ScoreWorkspace;
   onChange: (fn: (current: ScoreWorkspace) => ScoreWorkspace) => void;
@@ -106,6 +107,7 @@ export function ScoreboardWorkbench({
   onExport: () => void;
   saved: boolean;
   hosted?: boolean;
+  cloudPending?: boolean;
 }) {
   const { snapshot } = workspace;
   const router = useRouter();
@@ -907,7 +909,7 @@ export function ScoreboardWorkbench({
           </NativeDisclosure>
           <footer className={styles.workspaceFooter}>
             <UiButton variant="outline" onClick={() => setSheet('review')}>
-              {saved ? (hosted ? 'Saved in private cloud' : 'Saved on this device') : 'Unsaved · export now'} · review & backup
+              {saved ? (cloudPending?'Browser copy · upload pending':hosted ? 'Saved in private cloud' : 'Saved on this device') : 'Unsaved · export now'} · review & backup
             </UiButton>
             <UiButton variant="outline" onClick={() => void copyFocus()}>
               <Link size={12} />
@@ -992,7 +994,7 @@ export function ScoreboardWorkbench({
                 <h3>Your private workspace</h3>
                 <p>
                   {saved
-                    ? (hosted ? 'Saved in the private owner cloud workspace.' : 'Saved on this device.')
+                    ? (cloudPending?'Browser copy awaits cloud upload.':hosted ? 'Saved in the private owner cloud workspace.' : 'Saved on this device.')
                     : 'Changes are only in this tab. Export before closing it.'}{' '}
                   {hosted
                     ? 'Dated assessments and evidence sync to your private owner workspace. Export a backup after a review session.'

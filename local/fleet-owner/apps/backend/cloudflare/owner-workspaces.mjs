@@ -14,6 +14,9 @@ async function digest(raw) {
 function validateRaw(kind, raw) {
   if (typeof raw !== 'string') throw new Error('Workspace document required');
   if (kind === 'scoreboard') {
+    const input=JSON.parse(raw);
+    if(!input||typeof input!=='object'||!Object.hasOwn(input,'snapshot')
+      ||Object.keys(input).some(key=>!['schemaVersion','snapshot','progress','history','updatedAt','assessments','usage'].includes(key)))throw new Error('Invalid persisted scoreboard fields');
     parseWorkspace(raw);
     return raw;
   }

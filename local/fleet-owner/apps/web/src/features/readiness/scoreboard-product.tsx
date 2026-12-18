@@ -1,3 +1,4 @@
+import { ownerWorkspaceHosted } from '../../lib/owner-workspace';
 import { NativeDisclosure, NativeSummary, NativeInput } from '@saas-maker/ui/components/native-controls';
 import { Button as UiButton } from '@saas-maker/ui/components/button';
 import { useState } from 'react';
@@ -245,7 +246,7 @@ export function ScoreboardProduct({
               required
             />
           </label>
-          <p>Owner-reported, saved only in this browser, and not added to the audience proxy.</p>
+          <p>{ownerWorkspaceHosted()?'Owner-reported, saved in your private cloud workspace, and excluded from the audience proxy.':'Owner-reported, saved in this browser, and excluded from the audience proxy.'}</p>
           <UiButton variant="outline" type="submit">Record my use</UiButton>
         </form>
         {usage?.ownerReports?.[project.id]?.length ? (

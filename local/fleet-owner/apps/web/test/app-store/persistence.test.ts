@@ -17,7 +17,7 @@ import {
   SaveError,
   withDraftGuard,
 } from '../../src/features/app-store/persistence.ts';
-import { ConflictError, StoredDataError, WorkspaceStore } from '../../src/features/app-store/storage.ts';
+import { ConflictError, StoredDataError, CloudWorkspaceUnavailable, WorkspaceStore } from '../../src/features/app-store/storage.ts';
 const now = '2026-10-25T10:00:00.000Z';
 const app: App = {
   id: '1',
@@ -282,4 +282,24 @@ test('production workspace hydrates without browser storage, saves with CAS and 
     first.close();
     second.close();
   }
+});
+
+
+test('empty production workspace exposes browser migration without claiming a cloud save, and outages export valid recovery', async t=>{
+  const client=new WorkspaceStore(null,true);
+  const local={revision:3,data:base()};
+  const stub=client as unknown as {readLocal:(key?:string)=>Promise<typeof local>};
+  stub.readLocal=async key=>key==='cloud-current'?{revision:0,data:emptyWorkspace()}:local;
+  let unavailable=false;
+  t.mock.method(globalThis,'fetch',async()=>unavailable?Response.json({}, {status:503}):Response.json({revision:0,raw:null}));
+  try{
+    const initial=await client.read();assert.equal(initial.revision,0);assert.equal(initial.cloudPending,true);
+    assert.equal(initial.data.drafts[0].name,'Original');
+    assert.equal((await client.recoveryVersions(emptyWorkspace())).length,1);
+    unavailable=true;
+    await assert.rejects(client.read(),(error:unknown)=>error instanceof CloudWorkspaceUnavailable&&error.recovery?.drafts[0].name==='Original');
+    unavailable=false;
+    stub.readLocal=async()=>{throw new StoredDataError('unsupported',{revision:3,data:{version:99}});};
+    await assert.rejects(client.read(),(error:unknown)=>error instanceof StoredDataError&&JSON.stringify(error.raw).includes('99'));
+  }finally{client.close();}
 });

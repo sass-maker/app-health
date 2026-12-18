@@ -924,3 +924,19 @@ describe('production scoreboard storage', () => {
     }
   });
 });
+
+
+it('scoreboard production empty cloud exposes local migration and divergent recovery copy',async()=>{
+  const workspace=createWorkspace(fixture());
+  const localRaw=JSON.stringify(workspace);
+  let remote:{revision:number;raw:string|null}={revision:0,raw:null};
+  vi.stubGlobal('document',{querySelector:()=>({getAttribute:()=> 'production'})});
+  vi.stubGlobal('localStorage',{getItem:()=>localRaw,setItem:()=>{}});
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json(remote)));
+  try{
+    const empty=await readWorkspaceStore('fixture');expect(empty.cloudPending).toBe(true);expect(empty.revision).toBe(0);
+    remote={revision:2,raw:JSON.stringify({...workspace,snapshot:{...workspace.snapshot,label:'Cloud review'}})};
+    const read=await readWorkspaceStore('fixture');expect(read.cloudPending).toBe(false);
+    expect(parseWorkspace(read.raw!).snapshot.label).toBe('Cloud review');expect(read.recoveries).toContain(localRaw);
+  }finally{vi.unstubAllGlobals();}
+});
