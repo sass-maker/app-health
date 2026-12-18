@@ -9,7 +9,7 @@ export { FleetOwnerMcp } from '../../../cloudflare/worker.mjs';
 export class DashboardState extends Dashboard {
   activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
   now(){return this.readOnlyDashboardStore()?.getMetadata('test:clock')?.value??super.now();}
-  async scheduleJobs(){this.scheduleCalls=(this.scheduleCalls??0)+1;if(this.env.TEST_PARK_BACKGROUND_ALARMS==='1')throw new Error('Unexpected scheduler initialization during named MCP read');if(this.store?.getMetadata('test:fail-schedule')?.value){this.store.setMetadata('test:fail-schedule',false);throw new Error('Synthetic scheduling failure');}if(this.store?.getMetadata('test:pause')?.value){await this.ctx.storage.deleteAlarm();return;}return super.scheduleJobs();}
+  async scheduleJobs(){this.scheduleCalls=(this.scheduleCalls??0)+1;if(this.env.TEST_PARK_BACKGROUND_ALARMS==='1')throw new Error('Unexpected scheduler initialization during named MCP read');if(this.dashboardStore()?.getMetadata('test:fail-schedule')?.value){this.dashboardStore().setMetadata('test:fail-schedule',false);throw new Error('Synthetic scheduling failure');}if(this.dashboardStore()?.getMetadata('test:pause')?.value){await this.ctx.storage.deleteAlarm();return;}return super.scheduleJobs();}
   async alarm(){if(this.env.TEST_PARK_BACKGROUND_ALARMS==='1')return;this.lastAlarm=super.alarm();return this.lastAlarm;}
   runAlarm(){return this.alarm();}
   idle(){return this.lastAlarm??Promise.resolve();}
@@ -21,10 +21,10 @@ export class DashboardState extends Dashboard {
     this.database.exec=sql=>{if(sql.includes("CREATE TABLE IF NOT EXISTS _cloud_publications"))throw new Error("Synthetic schema failure");return exec(sql);};
     try{this.runtime();return false;}catch(error){return error.message==="Synthetic schema failure";}finally{this.database.exec=exec;}
   }
-  async recoverDashboardInitialization(){await this.route(new Request("https://fixture.example/v1/projects"),null,[]);return this.jobs.nextAlarm()===null&&this.database.prepare("SELECT name FROM sqlite_schema WHERE name='_cloud_schedules'").get()?.name==="_cloud_schedules";}
+  async recoverDashboardInitialization(){await this.route(new Request("https://fixture.example/v1/projects"),null,[]);return this.dashboardJobs().nextAlarm()===null&&this.database.prepare("SELECT name FROM sqlite_schema WHERE name='_cloud_schedules'").get()?.name==="_cloud_schedules";}
   mcpReadOnlyTables(){return durableTransaction(this.ctx.storage)(()=>exportStoreSnapshot(this.database,'dashboard')).tables;}
   mcpReadOnlyState(){const names=this.database.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row=>row.name);return this.ctx.storage.getAlarm().then(alarm=>({names,alarm,scheduleCalls:this.scheduleCalls??0,schedules:names.includes('_cloud_schedules')?this.database.prepare('SELECT * FROM _cloud_schedules ORDER BY family').all():[]}));}
-  control(){return {publications:this.database.prepare('SELECT * FROM _cloud_publications ORDER BY job_id,batch_id').all(),schedules:this.database.prepare('SELECT * FROM _cloud_schedules ORDER BY family').all(),metadata:this.store.listMetadata()};}
+  control(){return {publications:this.database.prepare('SELECT * FROM _cloud_publications ORDER BY job_id,batch_id').all(),schedules:this.database.prepare('SELECT * FROM _cloud_schedules ORDER BY family').all(),metadata:this.dashboardStore().listMetadata()};}
 
   async interleavedCatalog(firstHasProject) {
     const project={id:'fixture',name:'Fixture',status:'active',lifecycle:{status:'active'}};
@@ -41,13 +41,13 @@ export class DashboardState extends Dashboard {
     return {status:result.status,body:await result.json(),otherProjects};
   }
   test(action, value) {
-    if (action === 'readMetadata') return this.store.getMetadata(value);
+    if (action === 'readMetadata') return this.dashboardStore().getMetadata(value);
     if (action === 'deleteMetadata'){this.database.prepare('DELETE FROM local_metadata WHERE key=?').run(value);return true;}
-    if (action === 'metadata') return this.store.setMetadata(value.key,value.value);
-    if (action === 'events') return this.store.listEvents();
-    if (action === 'append') return this.store.append(value);
-    if (action === 'project') { this.store.projects=value; return true; }
-    if (action === 'rollback') return this.transaction(() => { this.store.setMetadata('rollback',true); throw new Error('Synthetic rollback'); });
+    if (action === 'metadata') return this.dashboardStore().setMetadata(value.key,value.value);
+    if (action === 'events') return this.dashboardStore().listEvents();
+    if (action === 'append') return this.dashboardStore().append(value);
+    if (action === 'project') { this.dashboardStore().projects=value; return true; }
+    if (action === 'rollback') return this.transaction(() => { this.dashboardStore().setMetadata('rollback',true); throw new Error('Synthetic rollback'); });
     if (action === 'evict') this.ctx.abort('Synthetic eviction');
   }
 }

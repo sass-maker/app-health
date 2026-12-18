@@ -478,7 +478,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal(await callCold('failDashboardInitialization'),true);
    assert.equal(await callCold('recoverDashboardInitialization'),true);
  }finally{await cold.dispose();}
- const dashboardState=async(method,args=[])=>{const response=await production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({name:productionId,method,args})});assert.equal(response.status,200);return (await response.json()).result;};
+ const dashboardState=async(method,args=[])=>{const response=await production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({name:productionId,method,args})});const body=await response.json();assert.equal(response.status,200,JSON.stringify(body));return body.result;};
  try {
    assert.equal((await productionRequest('/')).status,503);
    assert.equal((await productionSchedule()).status,503);
