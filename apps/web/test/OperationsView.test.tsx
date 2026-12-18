@@ -14,11 +14,16 @@ beforeEach(() => {
   updateWorkspaceRole('owner', workspaceScope().epoch);
 });
 afterEach(() => vi.unstubAllGlobals());
+const membershipHeaders = { 'x-app-health-fleet-membership': 'a'.repeat(64) };
+const previewResponse = (snapshot = operationsFixture()) =>
+  Response.json(snapshot, {
+    headers: { 'x-app-health-operations-source': 'local-preview' },
+  });
 
 it('shows actual scope, keeps inaccessible feeds out of the attention inbox, and filters public/internal', async () => {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => Response.json(operationsFixture())),
+    vi.fn(async () => previewResponse()),
   );
   render(<OperationsView ownerToken="owner" />);
   expect(await screen.findByText('Current build failed')).toBeTruthy();
@@ -36,7 +41,7 @@ it('shows actual scope, keeps inaccessible feeds out of the attention inbox, and
 it('shows producers, collectors and explicit missing connections in the source inventory', async () => {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => Response.json(operationsFixture())),
+    vi.fn(async () => previewResponse()),
   );
   render(<OperationsView ownerToken="owner" />);
   await screen.findByText('Current build failed');
@@ -52,7 +57,7 @@ it('shows producers, collectors and explicit missing connections in the source i
 it('searches observations and labels a failed API without inventing sample rows', async () => {
   const fetch = vi
     .fn()
-    .mockResolvedValueOnce(Response.json(operationsFixture()))
+    .mockResolvedValueOnce(previewResponse())
     .mockResolvedValueOnce(new Response(null, { status: 503 }));
   vi.stubGlobal('fetch', fetch);
   render(<OperationsView ownerToken="owner" />);
@@ -73,7 +78,7 @@ it('retains scope and search while a same-owner snapshot reload is pending and c
     'fetch',
     vi
       .fn()
-      .mockResolvedValueOnce(Response.json(operationsFixture()))
+      .mockResolvedValueOnce(previewResponse())
       .mockImplementationOnce(
         () =>
           new Promise<Response>((resolve) => {
@@ -90,7 +95,7 @@ it('retains scope and search while a same-owner snapshot reload is pending and c
   expect(screen.getByRole('button', { name: 'public 1' })).toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByLabelText('Search observations')).toHaveValue('build');
   expect(screen.getByText('Current build failed')).toBeTruthy();
-  finish(Response.json(operationsFixture()));
+  finish(previewResponse());
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'reload snapshot' })).toBeEnabled(),
   );
@@ -114,7 +119,7 @@ it.each([401, 403])(
       'fetch',
       vi
         .fn()
-        .mockResolvedValueOnce(Response.json(operationsFixture()))
+        .mockResolvedValueOnce(previewResponse())
         .mockResolvedValueOnce(new Response(null, { status })),
     );
     render(<OperationsView ownerToken="owner" />);
@@ -151,7 +156,7 @@ it('keeps an unavailable Site Health connection in attention while security perm
   });
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => Response.json(snapshot)),
+    vi.fn(async () => previewResponse(snapshot)),
   );
   render(<OperationsView ownerToken="owner" />);
   expect(await screen.findByText('Site Health connection failed')).toBeTruthy();
@@ -168,7 +173,7 @@ it('orders equal-severity observations newest first and leaves unknown dates las
   ];
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => Response.json(snapshot)),
+    vi.fn(async () => previewResponse(snapshot)),
   );
   render(<OperationsView ownerToken="owner" />);
   await screen.findByText('New probe error');
@@ -180,7 +185,7 @@ it('does not keep previous owner data visible while changing owner context', asy
     'fetch',
     vi
       .fn()
-      .mockResolvedValueOnce(Response.json(operationsFixture()))
+      .mockResolvedValueOnce(previewResponse())
       .mockImplementation(() => new Promise<Response>(() => {})),
   );
   const view = render(<OperationsView ownerToken="first" />);
@@ -226,7 +231,7 @@ it.each([401, 403])(
       'fetch',
       vi
         .fn()
-        .mockResolvedValueOnce(Response.json({ snapshot }))
+        .mockResolvedValueOnce(Response.json({ snapshot }, { headers: membershipHeaders }))
         .mockResolvedValueOnce(new Response(null, { status })),
     );
     render(<FleetMetrics ownerToken="owner" />);
@@ -264,8 +269,8 @@ it.each(['operations', 'fleet'])(
       'fetch',
       vi
         .fn()
-        .mockResolvedValueOnce(Response.json(operationsFixture()))
-        .mockResolvedValueOnce(Response.json({ snapshot }))
+        .mockResolvedValueOnce(Response.json(operationsFixture(), { headers: membershipHeaders }))
+        .mockResolvedValueOnce(Response.json({ snapshot }, { headers: membershipHeaders }))
         .mockResolvedValueOnce(new Response(null, { status: 401 })),
     );
     render(<OperationsView ownerToken="owner" />);
@@ -389,5 +394,71 @@ it.each(['operations', 'fleet'])(
     await screen.findByText('Fleet owner workspace required');
     expect(screen.queryByText('private-fixture')).toBeNull();
     expect(screen.queryByText('Current build failed')).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  'rejects headerless production Operations before any private data is displayed, including first-qualified failure (%s)',
+  async (qualified) => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(operationsFixture()))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 503, headers: qualified ? membershipHeaders : {} }),
+      );
+    vi.stubGlobal('fetch', fetch);
+    render(<OperationsView ownerToken="owner" />);
+    await screen.findByText('Fleet owner workspace required');
+    expect(screen.queryByText('Current build failed')).toBeNull();
+    act(() => updateWorkspaceRole('owner', workspaceScope().epoch));
+    fireEvent.click(await screen.findByRole('button', { name: 'try again' }));
+    await screen.findByText('Operations sources are unavailable');
+    expect(screen.queryByText('Current build failed')).toBeNull();
+    expect(workspaceScope().fleetMembershipRevision).toBe('');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  },
+);
+it.each([false, true])(
+  'rejects unqualified cloud Fleet metrics without adopting revision from failure (%s)',
+  async (qualified) => {
+    const now = Date.now(),
+      snapshot = {
+        schema_version: 1,
+        source: 'fleet-cloud',
+        generated_at: now,
+        projects: [
+          {
+            catalog_id: 'private-fixture',
+            observations: [
+              {
+                metric: 'domain_rating',
+                value: 42,
+                observed_at: now - 100,
+                fresh_until: now + 1000,
+                state: 'current',
+              },
+            ],
+          },
+        ],
+      };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ snapshot }))
+      .mockResolvedValueOnce(
+        Response.json(
+          { source: 'fleet-cloud', error: 'Unavailable' },
+          { status: 503, headers: qualified ? membershipHeaders : {} },
+        ),
+      );
+    vi.stubGlobal('fetch', fetch);
+    render(<FleetMetrics ownerToken="owner" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open Fleet metrics' }));
+    await waitFor(() => expect(workspaceScope().role).toBe('unknown'));
+    expect(screen.queryByText('private-fixture')).toBeNull();
+    act(() => updateWorkspaceRole('owner', workspaceScope().epoch));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Fleet metrics' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unavailable');
+    expect(screen.queryByText('private-fixture')).toBeNull();
+    expect(workspaceScope().fleetMembershipRevision).toBe('');
   },
 );

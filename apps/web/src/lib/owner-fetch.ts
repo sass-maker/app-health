@@ -12,6 +12,9 @@ export function apiUrl(path: string): URL {
 }
 
 const fleetMembershipHeader = 'x-app-health-fleet-membership';
+export function hasFleetReadRevision(response: Response): boolean {
+  return /^[0-9a-f]{64}$/.test(response.headers?.get(fleetMembershipHeader) ?? '');
+}
 function ownFleetRead(response: Response, epoch: number, operations: boolean) {
   const returned = response.headers?.get(fleetMembershipHeader) ?? null;
   const known = workspaceScope().fleetMembershipRevision;
@@ -20,7 +23,7 @@ function ownFleetRead(response: Response, epoch: number, operations: boolean) {
     void response.body?.cancel().catch(() => {});
     return new Response(null, { status: 403 });
   }
-  if (returned) rememberFleetMembership(returned, epoch);
+  if (returned && response.ok) rememberFleetMembership(returned, epoch);
   return response;
 }
 

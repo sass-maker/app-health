@@ -5,8 +5,12 @@ import {
 } from '@app-health/contracts';
 import { useState, type FormEvent } from 'react';
 import { Button } from '@saas-maker/ui/components/button';
-import { ownerFetch } from './lib/owner-fetch.js';
-import { useWorkspaceScope, workspaceScope } from './lib/workspace-scope.js';
+import { hasFleetReadRevision, ownerFetch } from './lib/owner-fetch.js';
+import {
+  invalidateWorkspaceAuthorization,
+  useWorkspaceScope,
+  workspaceScope,
+} from './lib/workspace-scope.js';
 
 const route = '/v1/workspace/fleet-metrics';
 const labels = {
@@ -47,6 +51,17 @@ export function FleetMetrics({ ownerToken }: { ownerToken: string }) {
   );
 }
 
+function assertCloudMetricRevision(
+  response: Response,
+  snapshot: FleetMetricSummary | null,
+  epoch: number,
+) {
+  if (snapshot?.source === 'fleet-cloud' && !hasFleetReadRevision(response)) {
+    invalidateWorkspaceAuthorization(epoch);
+    throw new Error('Production Fleet metrics authorization is unavailable.');
+  }
+}
+
 function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
   const [snapshot, setSnapshot] = useState<FleetMetricSummary | null>();
   const [opened, setOpened] = useState(false);
@@ -57,6 +72,7 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
   const [cloud, setCloud] = useState(false);
 
   async function read() {
+    const epoch = workspaceScope().epoch;
     const response = await ownerFetch(route, ownerToken);
     if (response.status === 401 || response.status === 403) {
       setSnapshot(undefined);
@@ -75,6 +91,7 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
     if (!result) throw new Error('Invalid Fleet metric response.');
     const parsed =
       result.snapshot === null ? null : FleetMetricReadSummaryV1.parse(result.snapshot);
+    assertCloudMetricRevision(response, parsed, epoch);
     setCloud(parsed?.source === 'fleet-cloud');
     setSnapshot(parsed);
   }

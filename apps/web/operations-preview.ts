@@ -64,6 +64,7 @@ function writeResponse(response: ServerResponse, status: number, body: unknown):
   response.statusCode = status;
   response.setHeader('content-type', 'application/json');
   response.setHeader('cache-control', 'no-store');
+  response.setHeader('x-app-health-operations-source', 'local-preview');
   response.setHeader('x-content-type-options', 'nosniff');
   response.end(JSON.stringify(body));
 }

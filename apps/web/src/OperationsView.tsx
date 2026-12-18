@@ -1,4 +1,9 @@
-import { retryOperations, useWorkspaceScope } from './lib/workspace-scope.js';
+import {
+  invalidateWorkspaceAuthorization,
+  retryOperations,
+  useWorkspaceScope,
+  workspaceScope,
+} from './lib/workspace-scope.js';
 import { FleetMetrics } from './FleetMetrics.js';
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
@@ -9,7 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@saas-maker/ui/compone
 import { ErrorState } from '@saas-maker/ui/components/error-state';
 import { EmptyState } from '@saas-maker/ui/components/empty-state';
 import { LabeledSelect } from './LabeledSelect.js';
-import { ownerFetch } from './lib/owner-fetch.js';
+import { hasFleetReadRevision, ownerFetch } from './lib/owner-fetch.js';
 import { dateLabel, EvidenceLink, SourceInventory } from './OperationsSources.js';
 import {
   currentOperationsSnapshot,
@@ -438,6 +443,7 @@ function useOperationsSnapshot(ownerToken: string) {
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
+    const epoch = workspaceScope().epoch;
     let disposed = false;
     setState((previous) => ({
       token: ownerToken,
@@ -475,6 +481,14 @@ function useOperationsSnapshot(ownerToken: string) {
           return;
         }
         if (!response.ok) throw new Error(snapshotReadError(response.status));
+        if (
+          !hasFleetReadRevision(response) &&
+          response.headers.get('x-app-health-operations-source') !== 'local-preview'
+        ) {
+          void response.body?.cancel().catch(() => {});
+          invalidateWorkspaceAuthorization(epoch, true);
+          return;
+        }
         const data = readOperationsSnapshot(await response.json());
         if (!disposed)
           setState({ token: ownerToken, data, error: '', loading: false, unavailable: false });
