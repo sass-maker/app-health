@@ -18,7 +18,7 @@ import { readPublicJson } from './public-body.js';
 interface CatalogMember {
   catalog_id: string;
   app_id: string;
-  kind: string;
+  kind: string | null;
 }
 const catalogSql = `SELECT catalog.catalog_id,catalog.app_id,catalog.kind FROM current_workspace_catalog catalog
  JOIN workspace_apps membership ON membership.workspace_id=catalog.workspace_id AND membership.app_id=catalog.app_id
@@ -50,7 +50,7 @@ async function membership(db: D1DatabaseLike, workspaceId: string) {
     results.some(
       (row) =>
         !/^[a-z0-9][a-z0-9-]{0,99}$/u.test(row.catalog_id) ||
-        !['product', 'experiment', 'platform'].includes(row.kind) ||
+        (row.kind !== null && !/^[a-z][a-z0-9-]{0,59}$/u.test(row.kind)) ||
         !row.app_id,
     )
   )
@@ -201,12 +201,26 @@ export function appendOperationsSources(
     for (const project of monitoring.projects) {
       if (!allowed.has(project.catalog_id)) continue;
       for (const check of project.checks) {
-        const observed = check.observations.map((row) => row.last_seen_at),
-          maximum = check.observations.length
-            ? Math.min(...check.observations.map((row) => row.interval_seconds * 3000))
-            : 3_600_000;
+        const fresh = check.observations.filter((row) => row.freshness === 'fresh');
+        const supporting = check.health
+          ? fresh.filter((row) => row.health === check.health)
+          : fresh;
+        // Use the actual receipt that supports the displayed current verdict,
+        // never an expired location's timestamp or an unrelated interval.
+        const relevant = (
+          supporting.length ? supporting : fresh.length ? fresh : check.observations
+        ).reduce<(typeof check.observations)[number] | null>(
+          (best, row) =>
+            !best ||
+            row.last_seen_at + row.interval_seconds * 3000 >
+              best.last_seen_at + best.interval_seconds * 3000
+              ? row
+              : best,
+          null,
+        );
+        const maximum = relevant ? relevant.interval_seconds * 3000 : 3_600_000;
         const freshness: OperationsFeed['freshness'] =
-          check.freshness === 'fresh' && observed.length
+          check.freshness === 'fresh' && fresh.length && relevant
             ? 'current'
             : check.freshness === 'stale' || check.freshness === 'offline'
               ? 'stale'
@@ -223,7 +237,7 @@ export function appendOperationsSources(
             producer: 'App Health scheduled journey pollers',
             collector: 'Production monitoring report',
             collectedAt: iso(monitoring.generated_at),
-            observedAt: iso(observed.length ? Math.min(...observed) : null),
+            observedAt: iso(relevant?.last_seen_at),
             maximumAgeMs: maximum,
             freshness,
             health,
@@ -289,7 +303,9 @@ export async function handleFleetOperations(
     const result = await Promise.race([
       Promise.all([
         service
-          .fleetOperations(members.map((row) => ({ id: row.catalog_id, kind: row.kind })))
+          .fleetOperations(
+            members.map((row) => ({ id: row.catalog_id, kind: row.kind ?? 'unknown' })),
+          )
           .then(async (response) => {
             if (
               response.status !== 200 ||

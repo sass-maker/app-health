@@ -40,36 +40,16 @@ collection, gateway credential resolution or startup prefill.
 
 ## Hosted metrics
 
-In hosted App Health, open **Catalog sync → Automatic catalog updates** and
-select **Enable Fleet metrics sync** for the connected Mac. An existing catalog
-publisher needs the current build to send metrics. Build with
-`pnpm catalog:publisher:build` and run
-`node dist/catalog-publisher/catalog-publisher.mjs install` from the paired Mac to
-refresh its installed service. Restart the local App Health dashboard after
-upgrading App Health. Refresh the local catalog with SaaS Maker’s
-`pnpm catalog:sync` so the generated registry carries its canonical revision.
-The existing pairing is reused.
+The production Fleet owner account reads its current qualified metrics directly
+from the private App Health production workspace under **Operations → Fleet metrics**.
+The existing connected Mac can continue publishing canonical catalog changes;
+its local metric upload is disabled for this production owner workspace.
 
-The current publisher sends a
-validated snapshot about every 15 minutes while the local dashboard is running.
-The last accepted snapshot stays available while the Mac sleeps or collection
-is unavailable. A scheduled check can take up to 15 minutes after enabling
-sync. For an immediate check, run the installed publisher with the `run`
-command. Keep the
-publisher installed for the same local catalog and workspace.
-
-For a manual refresh, export from the running local dashboard with
-`pnpm fleet:export-metrics <new-json-path-under-~/.fleet>`. In hosted App Health,
-open **Operations → Fleet metrics** to import that file as the workspace account
-owner. The hosted snapshot stores fixed Domain Rating, desktop and mobile PSI
-and LCP, and Search Console measures whose observation and source window can be
-verified. It keeps only the latest accepted snapshot for the selected workspace.
-Project IDs must belong to the workspace’s current catalog.
-
-The local estate remains the source for readiness, notes, raw provider reports,
-browser state, collector inputs and history. The sync file has only aggregate
-values, stable project IDs and their observation dates, reporting windows and
-freshness. Normal production analytics and probes continue independently.
+The established local summary import remains available for other independently
+configured workspace owners. These summaries contain only approved aggregates,
+observation dates and source windows for current project IDs. The production
+owner uses the live private binding, so a local file or publisher cannot claim
+production provenance.
 
 ## Private owner production workspace
 

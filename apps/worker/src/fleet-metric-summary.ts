@@ -32,6 +32,31 @@ export interface FleetProductionMetricBindings {
   };
 }
 
+export function isConfiguredFleetOwner(
+  env: FleetProductionMetricBindings,
+  owner: Pick<OwnerIdentity, 'id' | 'workspaceId'>,
+) {
+  return (
+    !!env.FLEET_PRODUCTION_ACCOUNT_USER_ID &&
+    !!env.FLEET_PRODUCTION_WORKSPACE_ID &&
+    owner.id === env.FLEET_PRODUCTION_ACCOUNT_USER_ID &&
+    owner.workspaceId === env.FLEET_PRODUCTION_WORKSPACE_ID
+  );
+}
+export async function isConfiguredFleetWorkspace(
+  env: FleetProductionMetricBindings,
+  db: D1DatabaseLike,
+  workspaceId: string,
+) {
+  if (!env.FLEET_PRODUCTION_ACCOUNT_USER_ID || env.FLEET_PRODUCTION_WORKSPACE_ID !== workspaceId)
+    return false;
+  const row = await db
+    .prepare('SELECT owner_id FROM workspaces WHERE id = ?')
+    .bind(workspaceId)
+    .first<{ owner_id: string }>();
+  return row?.owner_id === env.FLEET_PRODUCTION_ACCOUNT_USER_ID;
+}
+
 export async function handleFleetMetricSummary(
   request: Request,
   db: D1DatabaseLike | undefined,
@@ -50,11 +75,7 @@ export async function handleFleetMetricSummary(
   )
     return json(403, { error: 'Only the workspace account owner can access Fleet metrics' });
   if (!db) return json(503, { error: 'Fleet metrics storage is unavailable' });
-  const cloud =
-    !!env.FLEET_PRODUCTION_ACCOUNT_USER_ID &&
-    !!env.FLEET_PRODUCTION_WORKSPACE_ID &&
-    owner.id === env.FLEET_PRODUCTION_ACCOUNT_USER_ID &&
-    workspaceId === env.FLEET_PRODUCTION_WORKSPACE_ID;
+  const cloud = isConfiguredFleetOwner(env, owner);
   if (cloud) {
     if (request.method !== 'GET')
       return json(405, {

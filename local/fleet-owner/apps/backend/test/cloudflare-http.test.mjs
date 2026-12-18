@@ -579,13 +579,13 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const seedObjects=await sourceEvidence.list();assert.equal(seedObjects.truncated,false);
    for(const {key} of seedObjects.objects){const object=await sourceEvidence.get(key);await probeEvidence.put(key,await object.arrayBuffer(),{customMetadata:object.customMetadata,httpMetadata:object.httpMetadata});}
    production=probe;
-   assert.equal(await dashboardState('prepareMcpColdProbe',[activatedSnapshot]),true);
+   assert.equal(await dashboardState('prepareMcpColdProbe',[activatedSnapshot]),true);assert.equal(await dashboardState('seedOperationsHistory'),true);
    const coldActiveBefore=await dashboardState('mcpReadOnlyState');
    assert.equal(coldActiveBefore.scheduleCalls,0);assert.equal(coldActiveBefore.alarm,null);assert.equal(coldActiveBefore.schedules[0].next_due,123456);
    const beforeMcp=await dashboardState('mcpReadOnlyTables');
    const fleetRead=(path,data)=>production.dispatchFetch(`http://localhost/__test-fleet-${path}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});
    const metricsResponse=await fleetRead('metrics',['fixture']);assert.equal(metricsResponse.status,200);const metrics=await metricsResponse.json();assert.equal(metrics.source,'fleet-cloud');assert.ok(metrics.projects.every(row=>row.catalog_id==='fixture'));
-   const operationsResponse=await fleetRead('operations',[{id:'fixture',kind:'product'}]);assert.equal(operationsResponse.status,200);const operations=await operationsResponse.json();assert.equal(operations.schemaVersion,'operations.v1');assert.deepEqual(operations.projects.map(row=>row.id),['fixture']);assert.ok(operations.feeds.some(row=>row.familyId==='collectors'));
+   const operationsResponse=await fleetRead('operations',[{id:'fixture',kind:'product'}]);assert.equal(operationsResponse.status,200);const operations=await operationsResponse.json();assert.equal(operations.schemaVersion,'operations.v1');assert.deepEqual(operations.projects.map(row=>row.id),['fixture']);assert.ok(operations.feeds.some(row=>row.familyId==='collectors'));const campaignFeed=operations.feeds.find(row=>row.id==='collector:campaigns');assert.equal(campaignFeed.freshness,'stale');assert.equal(campaignFeed.health,'unknown');
    assert.equal((await fleetRead('operations',[{id:'foreign',kind:'product'}])).status,503);assert.equal((await fleetRead('metrics',['fixture','fixture'])).status,503);
    assert.equal((await namedMcp(toolList,await auth0Token({},keys.privateKey,null))).status,401);
    assert.equal((await namedMcp(toolList,await auth0Token({},wrongSigningKey.privateKey))).status,401);

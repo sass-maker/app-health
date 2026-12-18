@@ -17,6 +17,7 @@ export const CatalogPublisherV1 = z.object({
   last_success_at: timestamp.nullable(),
   last_error: CatalogPublisherError.nullable(),
   fleet_metrics_enabled: z.boolean().optional(),
+  fleet_metrics_source: z.literal('fleet-cloud').optional(),
 });
 export type CatalogPublisher = z.infer<typeof CatalogPublisherV1>;
 export const CatalogPublishersV1 = z.object({ publishers: z.array(CatalogPublisherV1).max(10) });

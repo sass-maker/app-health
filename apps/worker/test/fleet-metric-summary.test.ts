@@ -32,7 +32,7 @@ beforeAll(async () => {
     'CREATE TABLE apps (id TEXT PRIMARY KEY, archived_at INTEGER)',
     'CREATE TABLE workspace_apps (workspace_id TEXT, app_id TEXT)',
     'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT,kind TEXT)',
-    'CREATE TABLE catalog_publishers (id TEXT, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER)',
+    'CREATE TABLE catalog_publishers (id TEXT, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER,label TEXT,last_attempt_at INTEGER,last_success_at INTEGER,last_error TEXT)',
     await readFile(
       new URL('../migrations/0050_catalog_publisher_fleet_metrics.sql', import.meta.url),
       'utf8',
@@ -173,6 +173,41 @@ test('only a publisher explicitly enabled by this workspace owner can publish ag
   expect((await publish(snapshot(now + 1), undefined, 'd'.repeat(64)))?.status).toBe(409);
   expect((await publish(snapshot(now + 1)))?.status).toBe(200);
   expect((await publish(snapshot(now + 1)))?.status).toBe(200);
+  const cloudEnv = {
+    FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
+    FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
+  };
+  const cloudStatus = await handleCatalogPublisher(
+    new Request(`${root}/publisher/fleet-metrics`, { headers }),
+    db,
+    now,
+    undefined,
+    cloudEnv,
+  );
+  expect(await cloudStatus?.json()).toEqual({ publisher_id: id, enabled: false });
+  const cloudWrite = await handleCatalogPublisher(
+    new Request(`${root}/publisher/fleet-metrics`, {
+      method: 'POST',
+      headers: { ...headers, 'if-match': `"${projectionHash}"` },
+      body: JSON.stringify(snapshot(now + 2)),
+    }),
+    db,
+    now,
+    undefined,
+    cloudEnv,
+  );
+  expect(cloudWrite?.status).toBe(409);
+  const cloudList = await handleCatalogPublisherOwner(
+    new Request(`${root}/publishers`),
+    db,
+    owner,
+    now,
+    cloudEnv,
+  );
+  expect(await cloudList?.json()).toMatchObject({
+    publishers: [{ fleet_metrics_enabled: false, fleet_metrics_source: 'fleet-cloud' }],
+  });
+
   expect((await change(owner, false))?.status).toBe(200);
   const revokedDuringUpload = await writeFleetMetrics(
     new Request(`${root}/publisher/fleet-metrics`, {
@@ -328,21 +363,30 @@ test('production Operations includes scoped runtime and latest actual journey re
         journeys: ['home'],
         app_id: 'a',
         environment_id: 'prod',
-        state: 'healthy',
+        state: 'failing',
         checks: [
           {
             journey: 'home',
             freshness: 'fresh',
-            health: 'healthy',
+            health: 'failing',
             observations: [
               {
                 location: 'fixture',
                 last_seen_at: now - 1000,
                 interval_seconds: 60,
                 freshness: 'fresh',
-                health: 'healthy',
-                failure: null,
+                health: 'failing',
+                failure: 'http',
                 total_ms: 100,
+              },
+              {
+                location: 'old',
+                last_seen_at: now - 600000,
+                interval_seconds: 60,
+                freshness: 'stale',
+                health: null,
+                failure: null,
+                total_ms: null,
               },
             ],
           },
@@ -370,7 +414,8 @@ test('production Operations includes scoped runtime and latest actual journey re
     observedAt: new Date(now - 100).toISOString(),
   });
   expect(report.feeds.find((feed) => feed.id === 'poller:one:home')).toMatchObject({
-    health: 'healthy',
+    health: 'failing',
+    freshness: 'current',
     observedAt: new Date(now - 1000).toISOString(),
   });
   expect(report.feeds.some((feed) => feed.id.includes(':b:'))).toBe(false);

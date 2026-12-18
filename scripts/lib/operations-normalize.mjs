@@ -123,7 +123,8 @@ export function catalogProjects(catalog) {
         typeof p.id !== 'string' ||
         typeof p.name !== 'string' ||
         !['public', 'internal'].includes(p.purpose?.audience) ||
-        !['product', 'experiment', 'platform'].includes(p.classification?.kind)
+        typeof p.classification?.kind !== 'string' ||
+        !/^[a-z][a-z0-9-]{0,59}$/u.test(p.classification.kind)
       )
         throw new Error('Active catalog classification is incomplete');
       return {
@@ -388,7 +389,16 @@ function normalizeSiteHealth(builder, siteHealth) {
             : source.cadence === 'every-3-days'
               ? 3 * 24 * HOUR
               : 7 * 24 * HOUR,
-      freshness: state === 'fresh' ? 'current' : source.observedAt ? 'stale' : 'missing',
+      freshness:
+        state === 'fresh'
+          ? 'current'
+          : (
+                Object.hasOwn(source, 'coverageObservedAt')
+                  ? source.coverageObservedAt
+                  : source.observedAt
+              )
+            ? 'stale'
+            : 'missing',
       health:
         refreshState === 'running'
           ? 'running'

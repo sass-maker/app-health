@@ -1,8 +1,18 @@
+import { FleetMetrics } from '../src/FleetMetrics.js';
+import {
+  updateWorkspaceRole,
+  workspaceScope,
+  selectWorkspace,
+} from '../src/lib/workspace-scope.js';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { OperationsView } from '../src/OperationsView.js';
 import { operationsFixture } from './operations-fixture.js';
 
+beforeEach(() => {
+  selectWorkspace('operations-fixture');
+  updateWorkspaceRole('owner', workspaceScope().epoch);
+});
 afterEach(() => vi.unstubAllGlobals());
 
 it('shows actual scope, keeps inaccessible feeds out of the attention inbox, and filters public/internal', async () => {
@@ -94,7 +104,7 @@ it('explains a forbidden workspace instead of advising another collection', asyn
     vi.fn(async () => new Response(null, { status: 403 })),
   );
   render(<OperationsView ownerToken="owner" />);
-  expect(await screen.findByRole('alert')).toHaveTextContent("local owner's personal workspace");
+  expect(await screen.findByRole('alert')).toHaveTextContent('authorized Fleet owner workspace');
   expect(screen.getByRole('alert')).not.toHaveTextContent('Collect the sources again');
 });
 
@@ -111,7 +121,7 @@ it.each([401, 403])(
     render(<OperationsView ownerToken="owner" />);
     await screen.findByText('Current build failed');
     fireEvent.click(screen.getByRole('button', { name: 'reload snapshot' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent("local owner's personal workspace");
+    expect(await screen.findByRole('alert')).toHaveTextContent('authorized Fleet owner workspace');
     expect(screen.queryByText('Current build failed')).toBeNull();
   },
 );
@@ -189,3 +199,42 @@ it('shows an explicit not-connected state when the production route is absent', 
   expect(await screen.findByText('Operations sources are not connected here.')).toBeTruthy();
   expect(screen.queryByText('Current build failed')).toBeNull();
 });
+
+it.each([401, 403])(
+  'clears previously rendered cloud metric values when authorization is denied (%s)',
+  async (status) => {
+    const now = Date.now(),
+      snapshot = {
+        schema_version: 1,
+        source: 'fleet-cloud',
+        generated_at: now,
+        projects: [
+          {
+            catalog_id: 'private-fixture',
+            observations: [
+              {
+                metric: 'domain_rating',
+                value: 42,
+                observed_at: now - 100,
+                fresh_until: now + 1000,
+                state: 'current',
+              },
+            ],
+          },
+        ],
+      };
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ snapshot }))
+        .mockResolvedValueOnce(new Response(null, { status })),
+    );
+    render(<FleetMetrics ownerToken="owner" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open Fleet metrics' }));
+    await screen.findByText('private-fixture');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByRole('alert');
+    expect(screen.queryByText('private-fixture')).toBeNull();
+  },
+);

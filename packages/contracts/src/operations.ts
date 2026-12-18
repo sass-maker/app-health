@@ -5,7 +5,7 @@ interface OperationsProject {
   id: string;
   name: string;
   audience: 'public' | 'internal';
-  kind: 'product' | 'experiment' | 'platform';
+  kind: string;
 }
 interface OperationsFamily {
   id: string;
@@ -86,7 +86,8 @@ function validProject(value: unknown): value is OperationsProject {
     record(value) &&
     textFields(value, ['id', 'name']) &&
     ['public', 'internal'].includes(String(value.audience)) &&
-    ['product', 'experiment', 'platform'].includes(String(value.kind))
+    typeof value.kind === 'string' &&
+    /^[a-z][a-z0-9-]{0,59}$/u.test(value.kind)
   );
 }
 function validFamily(value: unknown): value is OperationsFamily {

@@ -251,6 +251,9 @@ function OperationsScope({
       <p className="text-xs text-muted-foreground">
         {counts('product')} products · {counts('experiment')} experiments · {counts('platform')}{' '}
         platforms
+        {projects.some((project) => !['product', 'experiment', 'platform'].includes(project.kind))
+          ? ` · ${projects.length - counts('product') - counts('experiment') - counts('platform')} other classifications`
+          : null}
       </p>
     </div>
   );

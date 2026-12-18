@@ -1,5 +1,8 @@
 import { handleFleetOperations } from './operations.js';
-import { handleFleetMetricSummary, type FleetProductionMetricBindings } from './fleet-metric-summary.js';
+import {
+  handleFleetMetricSummary,
+  type FleetProductionMetricBindings,
+} from './fleet-metric-summary.js';
 import { withOwnerBuildAttestation } from './build-attestation.js';
 import {
   catalogManualWriteResponse,
@@ -123,7 +126,12 @@ const MAX_BODY_BYTES = 256 * 1024;
 const MAX_OTLP_BODY_BYTES = 1024 * 1024;
 
 export interface Env
-  extends AccountBindings, BrowserEnvironment, SelfAnalyticsBindings, SelfBackendBindings, FleetProductionMetricBindings {
+  extends
+    AccountBindings,
+    BrowserEnvironment,
+    SelfAnalyticsBindings,
+    SelfBackendBindings,
+    FleetProductionMetricBindings {
   APP_HEALTH_MODE?: string;
   APP_HEALTH_DASHBOARD_HOST?: string;
   APP_HEALTH_INGEST_HOST?: string;
@@ -1113,18 +1121,33 @@ async function handleOwnerRoutes(
     return new Response(integrationSkill(owner, url.origin), {
       headers: { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store' },
     });
-  const fleetOperations=await handleFleetOperations(request,env.DB,owner,env,{runtime:()=>bundle.service.queryWorkspaceHealth(Date.now()),monitoring:async()=>{
-    const response=await handleMonitoringRoute(new Request(`${url.origin}/v1/workspace/monitoring`),env.DB,owner,env);
-    if(!response?.ok)throw Error('Monitoring unavailable');return response.json();
-  }});
-  if(fleetOperations)return fleetOperations;
+  const fleetOperations = await handleFleetOperations(request, env.DB, owner, env, {
+    runtime: () => bundle.service.queryWorkspaceHealth(Date.now()),
+    monitoring: async () => {
+      const response = await handleMonitoringRoute(
+        new Request(`${url.origin}/v1/workspace/monitoring`),
+        env.DB,
+        owner,
+        env,
+      );
+      if (!response?.ok) throw Error('Monitoring unavailable');
+      return response.json();
+    },
+  });
+  if (fleetOperations) return fleetOperations;
   const fleetMetrics = await handleFleetMetricSummary(request, env.DB, owner, Date.now(), env);
   if (fleetMetrics) return fleetMetrics;
   const manualCatalogResponse = await catalogManualWriteResponse(request, env.DB, owner);
   if (manualCatalogResponse) return manualCatalogResponse;
   const catalogSyncResponse = await handleCatalogSyncRoute(request, env.DB, owner);
   if (catalogSyncResponse) return catalogSyncResponse;
-  const catalogPublisherResponse = await handleCatalogPublisherOwner(request, env.DB, owner);
+  const catalogPublisherResponse = await handleCatalogPublisherOwner(
+    request,
+    env.DB,
+    owner,
+    Date.now(),
+    env,
+  );
   if (catalogPublisherResponse) return catalogPublisherResponse;
   if (url.pathname === '/v1/catalog/import') return handleCatalogImportRoute(request, owner, env);
   const monitoringResponse = await handleMonitoringRoute(request, env.DB, owner, env);
@@ -1592,7 +1615,13 @@ async function handleCredentialRoutes(
   bundle: AdapterBundle,
   ctx?: WorkerContext,
 ) {
-  const publisher = await handleCatalogPublisher(request, env.DB, Date.now(), env.OWNER_AUTH_TOKEN);
+  const publisher = await handleCatalogPublisher(
+    request,
+    env.DB,
+    Date.now(),
+    env.OWNER_AUTH_TOKEN,
+    env,
+  );
   if (publisher) return publisher;
   if (['/mcp', '/v1/mcp'].includes(new URL(request.url).pathname))
     return handleMcpRequest(request, env, bundle, ctx);

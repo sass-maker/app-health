@@ -58,15 +58,21 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
 
   async function read() {
     const response = await ownerFetch(route, ownerToken);
-    const result = (await response.json()) as {
+    if (response.status === 401 || response.status === 403) {
+      setSnapshot(undefined);
+      setFile(null);
+      throw new Error('Fleet metrics authorization is unavailable.');
+    }
+    const result = (await response.json().catch(() => null)) as {
       snapshot?: unknown;
       source?: string;
       error?: string;
     };
     if (!response.ok) {
-      if (result.source === 'fleet-cloud') setCloud(true);
-      throw new Error(result.error ?? 'Could not load Fleet metrics.');
+      if (result?.source === 'fleet-cloud') setCloud(true);
+      throw new Error(result?.error ?? 'Could not load Fleet metrics.');
     }
+    if (!result) throw new Error('Invalid Fleet metric response.');
     const parsed =
       result.snapshot === null ? null : FleetMetricReadSummaryV1.parse(result.snapshot);
     setCloud(parsed?.source === 'fleet-cloud');
@@ -223,7 +229,11 @@ function FleetMetricValue({
 function FleetMetricTable({ snapshot }: { snapshot: FleetMetricSummary }) {
   if (snapshot.projects.length === 0) {
     return (
-      <p className="text-sm text-muted-foreground">The saved summary has no active projects.</p>
+      <p className="text-sm text-muted-foreground">
+        {snapshot.source === 'fleet-cloud'
+          ? 'No qualified Fleet metric observations are available for the current catalog.'
+          : 'The saved summary has no active projects.'}
+      </p>
     );
   }
   const now = Date.now();
