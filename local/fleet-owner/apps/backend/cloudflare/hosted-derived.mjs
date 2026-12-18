@@ -45,7 +45,7 @@ export async function campaignTargets(env,runtime,catalog,now){
     return Object.fromEntries(['campaignId','itemKey','projectId','targetRoot','provider','originalOutcome','resultUrl','recordedAt','dueAt','manifestHash','itemIdentity','approvalDecidedAt','receiptDigest'].map(key=>[key,row[key]]));
   });
 }
-function safeLink(value,base){try{const url=new URL(value,base);return url.protocol==='https:'&&!url.username&&!url.password&&!url.port?url:null;}catch{return null;}}
+function safeLink(value,base){if(typeof value!=='string'||!value.trim())return null;try{const url=new URL(value,base);return url.protocol==='https:'&&!url.username&&!url.password&&!url.port?url:null;}catch{return null;}}
 async function probe(candidate,now,fetchImpl){
   try{
     const signal=AbortSignal.timeout(6000),response=await fetchImpl(candidate.resultUrl,{redirect:'manual',signal,headers:{accept:'text/html','user-agent':'AppHealth/1.0 public campaign evidence'}});
@@ -132,7 +132,8 @@ export async function refreshWeekly({env,runtime,store,now,projection,authorized
   const current=await readCurrent(env,runtime,week);
   if(current&&Date.parse(current.document.generatedAt)>Date.parse(now))throw unavailable();
   if(current&&Date.parse(now)-Date.parse(current.document.generatedAt)<hour){if(authorized())store.setMetadata(weeklyKey,{week,generatedAt:current.document.generatedAt},{now});return false;}
-  const previous=current?.document??await hostedWeeklyReport(env,runtime,store);
+  const priorWeek=weeklyReviewWeek(Date.parse(week)-day);
+  const previous=current?.document??(await readCurrent(env,runtime,priorWeek))?.document??await hostedWeeklyReport(env,runtime,store);
   if(previous?.week>week)throw unavailable();
   const report=buildWeeklyReview({projection:await projection(),previous,now}),body=new TextEncoder().encode(JSON.stringify(report));
   if(body.byteLength>reportLimit||!authorized())throw unavailable();

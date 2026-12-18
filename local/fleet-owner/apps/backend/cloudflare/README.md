@@ -479,3 +479,30 @@ collection or mutation. Each request is bounded to 256 KB, a 10-second deadline,
 at most 50 rows, and a 1 MB response. The default public Worker fetch route is unchanged.
 The binding and gateway must be configured and independently qualified before
 the hosted MCP becomes available to the owner.
+
+### Hosted campaign evidence and weekly reviews
+
+`SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST` enables daily reconciliation of the
+seed-qualified owner-approved campaign receipt manifest in `COLLECTOR_TARGETS`.
+Only exact previously approved public artifact URLs are fetched (60 maximum,
+four concurrent, six seconds and 256 KB each, no redirects or publication).
+The private evidence-status route shows the latest receipt outcomes and retains
+last verified evidence on provider failure. Owner prefill queues a refresh,
+with a fifteen-minute minimum interval; interrupted cycles allow one retry.
+
+`SITE_HEALTH_PRODUCTION_WEEKLY_IMPORT_DIGEST` identifies a seed-qualified
+immutable historical report manifest in `EVIDENCE`. Each original report is
+verified by exact byte digest when read. The hosted projection refreshes at
+most hourly on the same ISO Monday comparison window; current and imported
+reports are separately retained. Existing readiness scores and the prior-week
+baseline stay intact. The private `GET /v1/weekly-review` route returns the
+latest report, or a specific ISO Monday via `?week=YYYY-MM-DD`. Each hosted
+report is bounded to 8 MiB with one current R2 object per week.
+
+The optional `FREE_AI` service binding must name `AppHealthGateway` on the
+existing Free AI Worker, with no API key or alternate endpoint. Hosted checks
+respect saved project schedules, use the existing model panel and private
+community draft routes, and reserve up to 200 model calls per UTC day through
+the private budget. A missing binding or quota cooldown preserves evidence and
+leaves the acquisition unavailable. The dashboard's readiness projection uses
+only typed API-panel aggregates, separate from consumer-assistant evidence.

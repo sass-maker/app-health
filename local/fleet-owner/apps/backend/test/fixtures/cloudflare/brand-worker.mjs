@@ -5,11 +5,14 @@ import { productionWriterActive } from '../../../lib/hosted-owner-identity.mjs';
 export class DashboardState extends DurableObject {
   runtime(){return {ownerStoreId:this.env.OWNER_STORE_ID,productionSeedDigest:'a'.repeat(64),productionActivationDigest:'b'.repeat(64),revision:2,productionActivationRevision:2,catalog:this.env.TEST_CATALOG_REF};}
   writerAvailable(){return productionWriterActive(this.env,this.runtime());}
+  async publishHostedBrandReadings(seed,rows){if(seed!==this.runtime().productionSeedDigest)throw Error('Unexpected seed');await this.ctx.storage.put('brandReadings',rows);}
+  brandReadings(){return this.ctx.storage.get('brandReadings');}
 }
 export class BrandState extends Brand {
   brandNow(){return this.testClock??super.brandNow();}
   clock(value){this.testClock=value;return true;}
   async alarm(){/* The fixture calls the exact cadence step explicitly. */}
+  projectedReadings(){return this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID).brandReadings();}
   step(){return this.brandCadence.step(async()=>{});}
   async parkedAlarm(){const at=await this.ctx.storage.getAlarm();await this.ctx.storage.deleteAlarm();return at;}
   interrupted(){

@@ -580,10 +580,12 @@ export class BrandState extends StoreState {
     return catalog.projects;
   }
   async publishBrandReadings(){
-    if(!await this.hostedBrandAllowed())return;
-    const dashboard=this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID),runtime=await dashboard.runtime(),projects=(await this.hostedBrandCatalog()).filter(isCurrentBrandProject);
-    const rows=apiModelObservations(projects,this.store).map(row=>{const last=this.store.lastCheck(row.projectId);return last&&['failed','partial','interrupted'].includes(last.status)&&row.value!=null&&Date.parse(row.observedAt)<Date.parse(last.startedAt)?{...row,status:'retained'}:row;});
-    try{await dashboard.publishHostedBrandReadings(runtime.productionSeedDigest,rows);}catch{console.warn('Hosted brand readiness publication will retry');}
+    try{
+      if(!await this.hostedBrandAllowed())return;
+      const dashboard=this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID),runtime=await dashboard.runtime(),projects=(await this.hostedBrandCatalog()).filter(isCurrentBrandProject);
+      const rows=apiModelObservations(projects,this.store).map(row=>{const last=this.store.lastCheck(row.projectId);return last&&['failed','partial','interrupted'].includes(last.status)&&row.value!=null&&Date.parse(row.observedAt)<Date.parse(last.startedAt)?{...row,status:'retained'}:row;});
+      await dashboard.publishHostedBrandReadings(runtime.productionSeedDigest,rows);
+    }catch{console.warn('Hosted brand readiness publication will retry');}
   }
   async scheduleHostedBrand(){
     if(!await this.hostedBrandWriter())return false;

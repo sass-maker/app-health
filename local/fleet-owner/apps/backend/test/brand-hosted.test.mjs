@@ -91,8 +91,9 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
      return Response.json({model:'fixture-free-model',choices:[{message:{content}}]});
    };
    await restart({}, {FREE_AI:gateway});await control('clock',Date.parse('2026-12-21T00:00:00.000Z'));
-   assert.equal((await call('/profile','PUT',{...profile,schedule:null})).status,200);assert.equal((await call('/prompts','POST',{promptText:'Which monitoring product is useful?'})).status,201);
+   assert.equal((await call('/profile','PUT',{...profile,schedule:null})).status,200);assert.equal((await call('/prompts','POST',{promptText:'Which monitoring product is useful?',category:'panel-v1:category'})).status,201);
    const checked=await (await call('/checks','POST',{})).json();assert.equal(checked.status,'completed');assert.equal(checked.completed,1);assert.equal(gatewayCalls,1);
+   const aggregate=(await control('projectedReadings')).find(row=>row.projectId==='fixture'&&row.id==='api-model:category');assert.equal(aggregate.value,100);assert.equal(aggregate.context.completed,1);assert.equal(aggregate.source,'free-ai.api-model');
    assert.equal((await (await call()).json()).readiness.api.ready,true);
    redirectWebsite=false;briefMode=true;
    const brief=await (await call('/community-brief','POST',{url:project.websiteUrl})).json();assert.equal(brief.status,'completed');assert.equal(brief.drafts.length,2);assert.equal(brief.provider,'free-ai');assert.equal(gatewayCalls,4);
