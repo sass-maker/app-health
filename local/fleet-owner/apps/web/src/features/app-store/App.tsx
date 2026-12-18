@@ -244,7 +244,7 @@ export default function ResearchApp() {
             const proposed = update(data);
             requestedCaptures = proposed.observations.length;
             return proposed;
-          },{retryConflicts:!options.destructive,allowMigration:options.allowMigration});
+          },{retryConflicts:!options.destructive&&options.expectedRevision===undefined&&!options.allowMigration,allowMigration:options.allowMigration,retryHostedConflicts:true});
           if (requestedCaptures > result.data.observations.length) setRetentionNotice(`${requestedCaptures - result.data.observations.length} oldest captures were trimmed to keep this workspace within 120 captures / 12 MB. Export a backup to keep a separate archive.`);
           saved.current = result;
           setWorkspace(result.data);
@@ -1094,9 +1094,9 @@ export default function ResearchApp() {
                         <label className="auto-refresh">
                           <Input
                             type="checkbox"
-                            checked={active.autoRefresh}
-                            disabled={busy || !active.cadenceHours || ownerWorkspaceReadOnly() || (!ownerWorkspaceHosted()&&!navigator.locks)}
-                            onChange={(e) => updateProject({ autoRefresh: e.target.checked })}
+                            checked={ownerWorkspaceHosted()?active.hostedAutoRefresh===true:active.autoRefresh}
+                            disabled={busy || ownerWorkspaceReadOnly() || (ownerWorkspaceHosted()?(!active.hostedAutoRefresh&&(!active.cadenceHours||!active.keywords.length||!active.countries.length||active.keywords.length*active.countries.length>MAX_CELLS)):(!active.cadenceHours||!navigator.locks))}
+                            onChange={(e) => updateProject(ownerWorkspaceHosted()?{ hostedAutoRefresh:e.target.checked }:{ autoRefresh: e.target.checked })}
                           />
                           {ownerWorkspaceHosted()?'Automatically collect when due in the private cloud':'Automatically collect when due while this project is open'}
                         </label>
@@ -1106,10 +1106,10 @@ export default function ResearchApp() {
                             remains available.
                           </p>
                         )}
+                        {ownerWorkspaceHosted()&&(!active.cadenceHours||!active.keywords.length||!active.countries.length||active.keywords.length*active.countries.length>MAX_CELLS)&&<p className="caption">Cloud automatic collection is paused. Choose a cadence and configure 1–60 keyword × storefront cells.</p>}
+                        {ownerWorkspaceHosted()&&active.hostedResearchNotice&&<p className="caption" role="status">{active.hostedResearchNotice}</p>}
                         <p className="caption">
-                          Refresh runs only while this tab is open. A due opted-in project refreshes
-                          when reopened. At most 60 cells per run; attempts reset the cadence,
-                          including partial failures.
+                          {ownerWorkspaceReadOnly()?'This preview shows saved settings. Automatic collection is paused until production activation.':ownerWorkspaceHosted()?'Cloud collection continues while the browser is closed for explicitly enabled projects. Uncheck to stop it. Previously saved browser-only settings require a separate cloud opt-in.':'Refresh runs only while this tab is open. A due opted-in project refreshes when reopened.'} At most 60 cells per run; attempts reset the cadence, including partial failures.
                         </p>
                       </div>
                     </div>
@@ -1607,9 +1607,7 @@ export default function ResearchApp() {
           measure search volume or official Apple difficulty.
         </p>
         <p>
-          No background collection runs while this website is closed. Optional automatic refresh
-          collects only an open, opted-in project when due. Collection attempts and original cache
-          timestamps remain inspectable.
+          {ownerWorkspaceReadOnly()?'This read-only preview does not run automatic collection.':ownerWorkspaceHosted()?'Explicitly enabled cloud projects collect public Apple search results when due, including while the browser is closed. Disable automatic collection in Data & connections.':'No background collection runs while this website is closed. Optional automatic refresh collects only an open, opted-in project when due.'} Collection attempts and original cache timestamps remain inspectable.
         </p>
         <p>
           Server observability samples requests with query strings redacted. This application does

@@ -1,3 +1,4 @@
+import { OwnerWorkspaceConflict } from '../../lib/owner-workspace.ts';
 import { retain, type ListingDraft, type Workspace } from './domain.ts';
 import { ConflictError, type SavedWorkspace } from './storage.ts';
 export interface WorkspaceIO {
@@ -17,7 +18,7 @@ export async function commitWorkspace(
   io: WorkspaceIO,
   initial: SavedWorkspace,
   update: (data: Workspace) => Workspace,
-  options:{retryConflicts?:boolean;allowMigration?:boolean}={},
+  options:{retryConflicts?:boolean;allowMigration?:boolean;retryHostedConflicts?:boolean}={},
 ): Promise<SavedWorkspace> {
   let current = initial;
   for (let retry = 0; ; retry++) {
@@ -25,9 +26,12 @@ export async function commitWorkspace(
     try {
       return await io.write(next,current.revision,options.allowMigration);
     } catch (error) {
-      if (options.retryConflicts!==false&&error instanceof ConflictError && retry < 2) {
+      const rebaseHosted=error instanceof OwnerWorkspaceConflict&&options.retryHostedConflicts===true&&initial.revision>0&&!options.allowMigration;
+      if (options.retryConflicts!==false&&(error instanceof ConflictError||rebaseHosted) && retry < 2) {
         try {
-          current = await io.read();
+          const latest=await io.read();
+          if(rebaseHosted&&(latest.revision<=current.revision||latest.cloudPending||latest.invalidBrowser))throw error;
+          current=latest;
         } catch (readError) {
           throw new SaveError(readError, next);
         }

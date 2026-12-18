@@ -55,6 +55,8 @@ export type Project = {
   limit: number;
   cadenceHours: number;
   autoRefresh: boolean;
+  hostedAutoRefresh?: boolean;
+  hostedResearchNotice?: string;
   lastRunAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -334,8 +336,9 @@ export function validateWorkspace(input: unknown): Workspace {
       return s;
     });
     unique(keywords);
-    const cadence = Number(p.cadenceHours);
-    if (![0, 24, 72, 168].includes(cadence)) throw new Error('Invalid cadence.');
+    const cadence = p.cadenceHours;
+    if (typeof cadence !== 'number' || ![0, 24, 72, 168].includes(cadence)) throw new Error('Invalid cadence.');
+    if (typeof p.autoRefresh !== 'boolean' || (p.hostedAutoRefresh !== undefined && typeof p.hostedAutoRefresh !== 'boolean')) throw new Error('Invalid automatic collection setting.');
     if (p.appSourceUrl !== undefined) {
       const source = new URL(str(p.appSourceUrl, 2000));
       if (
@@ -361,7 +364,9 @@ export function validateWorkspace(input: unknown): Workspace {
       limit: key.limit,
       cadenceHours: cadence,
       autoRefresh: p.autoRefresh === true,
-      ...(p.lastRunAt ? { lastRunAt: date(p.lastRunAt) } : {}),
+      ...(typeof p.hostedAutoRefresh === 'boolean' ? { hostedAutoRefresh: p.hostedAutoRefresh } : {}),
+      ...(p.hostedResearchNotice !== undefined ? { hostedResearchNotice: str(p.hostedResearchNotice, 600) } : {}),
+      ...(p.lastRunAt !== undefined ? { lastRunAt: date(p.lastRunAt) } : {}),
       createdAt: date(p.createdAt),
       updatedAt: date(p.updatedAt),
     };

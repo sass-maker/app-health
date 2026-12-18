@@ -9,7 +9,9 @@ import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { generateKeyPair,exportJWK,SignJWT } from 'jose';
 import { AUTOMATIC_CELL_LIMIT } from '../cloudflare/app-store-cadence.mjs';
-import { validateWorkspace } from '../../web/src/features/app-store/domain.ts';
+import { commitWorkspace } from '../../web/src/features/app-store/persistence.ts';
+import { WorkspaceStore } from '../../web/src/features/app-store/storage.ts';
+import { validateWorkspace, appleSearchUrl } from '../../web/src/features/app-store/domain.ts';
 
 const packageRoot=fileURLToPath(new URL('../../../',import.meta.url));
 const ownerStoreId='production-app-store-fixture',origin='https://fixture.example',issuer='https://fixture.cloudflareaccess.com';
@@ -30,7 +32,7 @@ async function harness(){
       if(request.url===issuer+'/cdn-cgi/access/certs')return Response.json({keys:[jwk]});
       const url=new URL(request.url);assert.equal(url.origin,'https://itunes.apple.com');assert.equal(url.pathname,'/search');requests.push(url.searchParams.get('term'));
       if(hold){const paused=hold;paused.started();await paused.release;hold=null;}
-      if(upstreamFailure)return Response.json({error:'synthetic unavailable'},{status:503});
+      if(upstreamFailure)return Response.json({error:'synthetic unavailable'},typeof upstreamFailure==='object'?upstreamFailure:{status:503});
       return Response.json({resultCount:1,results:[{wrapperType:'software',kind:'software',trackId:123,trackName:'Synthetic Notes',artistName:'Fixture',trackViewUrl:app.url,description:'Public metadata',userRatingCount:0,averageUserRating:0}]});
     }};
   let mf=new Miniflare(options),clock=Date.now()+60000;
@@ -43,7 +45,7 @@ async function harness(){
   return {rpc,read,write,requests,request,clockAt,get clock(){return clock;},fail(value){upstreamFailure=value;},schedule:async()=>{const result=await mf.dispatchFetch('http://localhost/__test-scheduled');assert.equal(result.status,204);},pause:()=>{let started,release;const waiting=new Promise(resolve=>{started=resolve;});hold={started,release:new Promise(resolve=>{release=resolve;})};return {waiting,release};},restart:async role=>{await mf.dispose();mf=new Miniflare({...options,bindings:{...options.bindings,...(role?{SITE_HEALTH_WRITER_ROLE:role}:{})}});await clockAt(clock);},close:()=>mf.dispose()};
 }
 
-function project(id,clock,enabled=false){return {id,name:id,app,platform:'ios',countries:['us'],keywords:['notes','writing'],limit:20,cadenceHours:24,autoRefresh:enabled,createdAt:date(clock-86400000),updatedAt:date(clock-86400000)};}
+function project(id,clock,enabled=false){return {id,name:id,app,platform:'ios',countries:['us'],keywords:['notes','writing'],limit:20,cadenceHours:24,autoRefresh:false,hostedAutoRefresh:enabled,createdAt:date(clock-86400000),updatedAt:date(clock-86400000)};}
 const workspace=(clock,enabled=false)=>validateWorkspace({version:1,projects:[project('enabled',clock,enabled),project('disabled',clock,false)],observations:[],attempts:[],drafts:[]});
 
 test('hosted App Store cadence respects opt-in, shared cache, durable resume, manual changes and standby',async()=>{
@@ -74,7 +76,7 @@ test('hosted App Store cadence respects opt-in, shared cache, durable resume, ma
     assert.equal(f.requests.length,2);
     // A due run is claimed, but an opt-out made by the owner stops the next fetch.
     await f.clockAt(f.clock+86401000);await f.rpc('APP_STORE','runCadenceStep');
-    const current=await f.read();current.data.projects[0].autoRefresh=false;await f.write(current.data,current.revision);
+    const current=await f.read();current.data.projects[0].hostedAutoRefresh=false;await f.write(current.data,current.revision);
     await f.rpc('APP_STORE','runCadenceStep');assert.equal(f.requests.length,2);
     assert.equal((await f.rpc('APP_STORE','cadenceState')).job,null);
     const beforeStandby=await f.read();await f.restart('production-standby');assert.equal(await f.rpc('APP_STORE','scheduleAutomaticResearch'),false);assert.equal(await f.rpc('APP_STORE','runCadenceStep'),null);assert.deepEqual(await f.read(),beforeStandby);
@@ -104,5 +106,72 @@ test('a capture in flight cannot mutate a project which was disabled or deleted 
     const current=await f.read();current.data.projects=current.data.projects.filter(item=>item.id!=='enabled');await f.write(current.data,current.revision);
     const expected=await f.read();paused.release();await processing;
     assert.deepEqual(await f.read(),expected);assert.equal(f.requests.length,1);assert.equal((await f.rpc('APP_STORE','cadenceState')).job,null);
+  }finally{await f.close();}
+});
+
+test('legacy browser consent does not activate hosted collection and malformed hosted fields are rejected',async()=>{
+  const f=await harness();
+  try{
+    const legacy=workspace(f.clock);delete legacy.projects[0].hostedAutoRefresh;legacy.projects[0].autoRefresh=true;
+    await f.write(legacy,0);
+    assert.equal(await f.rpc('APP_STORE','runCadenceStep'),null);assert.equal(f.requests.length,0);
+    for(const patch of [{cadenceHours:[24]},{lastRunAt:false},{hostedAutoRefresh:'true'}]){
+      const candidate=workspace(f.clock,true);Object.assign(candidate.projects[0],patch);
+      const response=await f.request('/v1/owner-workspaces/app-store',{method:'PUT',headers:{origin,'content-type':'application/json'},body:JSON.stringify({raw:JSON.stringify(candidate),expectedRevision:1})});
+      assert.equal(response.status,400);
+    }
+    assert.equal((await f.read()).revision,1);assert.equal(f.requests.length,0);
+    const oversized=workspace(f.clock,true);oversized.projects[0].keywords=Array.from({length:31},(_,i)=>'term'+i);oversized.projects[0].countries=['us','gb'];
+    await f.write(oversized,1);assert.equal(await f.rpc('APP_STORE','runCadenceStep'),null);assert.equal(f.requests.length,0);
+  }finally{await f.close();}
+});
+
+test('a stale hosted browser can explicitly opt out after a scheduler claim',async t=>{
+  const f=await harness(),client=new WorkspaceStore(null,true);
+  const nativeFetch=globalThis.fetch;
+  try{
+    await f.write(workspace(f.clock,true),0);
+    t.mock.method(globalThis,'fetch',async(resource,init)=>typeof resource==='string'&&resource.startsWith('/api/dashboard/v1/owner-workspaces/')?f.request(resource.replace('/api/dashboard',''),{...init,headers:{origin,...init?.headers}}):nativeFetch(resource,init));
+    const initial=await client.read();await f.rpc('APP_STORE','runCadenceStep');
+    const optedOut=await commitWorkspace(client,initial,data=>({...data,projects:data.projects.map(p=>p.id==='enabled'?{...p,hostedAutoRefresh:false}:p)}),{retryHostedConflicts:true});
+    assert.equal(optedOut.revision,3);assert.equal(optedOut.data.projects[0].hostedAutoRefresh,false);
+    assert.equal(optedOut.data.projects[0].lastRunAt,date(f.clock));
+    await f.rpc('APP_STORE','runCadenceStep');assert.equal(f.requests.length,0);
+  }finally{client.close();await f.close();}
+});
+
+test('shared pacing waits do not use provider retries and long Retry-After is honored across cells',async()=>{
+  const f=await harness();
+  try{
+    await f.write(workspace(f.clock,true),0);await f.rpc('APP_STORE','runCadenceStep');
+    const manual=await f.request('/v1/seo/app-store/search?term=manual&country=us&platform=ios&limit=20',{method:'POST',headers:{origin,'content-type':'application/json'},body:'{}'});assert.equal(manual.status,200);
+    assert.ok(await f.rpc('APP_STORE','runCadenceStep')>=f.clock+3334);
+    assert.equal((await f.rpc('APP_STORE','cadenceState')).job.tries,0);assert.deepEqual(f.requests,['manual']);
+    await f.clockAt(f.clock+4000);f.fail({status:429,headers:{'Retry-After':'120'}});
+    assert.equal(await f.rpc('APP_STORE','runCadenceStep'),f.clock+120000);assert.equal(f.requests.length,2);
+    await f.clockAt(f.clock+60000);assert.equal(await f.rpc('APP_STORE','runCadenceStep'),f.clock+60000);assert.equal(f.requests.length,2);
+    await f.clockAt(f.clock+60000);f.fail(false);await f.rpc('APP_STORE','runCadenceStep');assert.equal(f.requests.length,3);
+    await f.clockAt(f.clock+4000);await f.rpc('APP_STORE','runCadenceStep');assert.equal(f.requests.length,4);
+    assert.equal((await f.read()).data.attempts.filter(a=>a.status==='success').length,2);
+  }finally{await f.close();}
+});
+
+test('conflicting imported observations and retained cache hits become visible failures without wedging later cells',async()=>{
+  const f=await harness();
+  try{
+    const manual=await f.request('/v1/seo/app-store/search?term=notes&country=us&platform=ios&limit=20',{method:'POST',headers:{origin,'content-type':'application/json'},body:'{}'});
+    const {observation}=await manual.json();assert.ok(observation);
+    const conflict=workspace(f.clock,true),key={...observation.key,term:'other'};
+    conflict.observations=[{...observation,key,sourceUrl:appleSearchUrl(key)}];await f.write(conflict,0);await f.rpc('APP_STORE','runCadenceStep');
+    await f.rpc('APP_STORE','runCadenceStep');let failed=await f.read();assert.equal(failed.data.attempts[0].status,'failure');assert.equal(failed.data.observations[0].key.term,'other');
+    await f.clockAt(f.clock+4000);await f.rpc('APP_STORE','runCadenceStep');assert.equal((await f.read()).data.attempts.at(-1).status,'success');
+    // A full imported history with fresher observations trims the genuine cached capture.
+    const current=await f.read(),next=workspace(f.clock,true);
+    next.observations=Array.from({length:120},(_,index)=>({...observation,id:'retained-'+index,fetchedAt:date(f.clock+1000+index)}));
+    await f.write(next,current.revision);await f.rpc('APP_STORE','runCadenceStep');
+    await f.rpc('APP_STORE','runCadenceStep');failed=await f.read();
+    assert.equal(failed.data.attempts[0].status,'failure');assert.match(failed.data.attempts[0].message,/retained history/);
+    assert.equal(failed.data.observations.length,120);
+    assert.equal((await f.rpc('APP_STORE','cadenceState')).job.index,1);
   }finally{await f.close();}
 });

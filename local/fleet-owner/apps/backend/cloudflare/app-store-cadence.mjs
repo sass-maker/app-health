@@ -13,10 +13,11 @@ const day=now=>new Date(now).toISOString().slice(0,10);
 const untilTomorrow=now=>Math.floor(now/dayMs)*dayMs+dayMs+1000;
 const iso=now=>new Date(now).toISOString();
 const keysFor=project=>project.keywords.flatMap(term=>project.countries.map(country=>({term,country,platform:project.platform,limit:project.limit})));
-const eligible=project=>project?.autoRefresh===true&&project.cadenceHours>0&&project.keywords.length*project.countries.length>0&&project.keywords.length*project.countries.length<=MAX_CELLS;
-const configuration=project=>snapshotDigest({id:project.id,createdAt:project.createdAt,appId:project.app.id,cadenceHours:project.cadenceHours,autoRefresh:project.autoRefresh,keys:keysFor(project)});
+const eligible=project=>project?.hostedAutoRefresh===true&&project.cadenceHours>0&&project.keywords.length*project.countries.length>0&&project.keywords.length*project.countries.length<=MAX_CELLS;
+const configuration=project=>snapshotDigest({id:project.id,createdAt:project.createdAt,appId:project.app.id,cadenceHours:project.cadenceHours,hostedAutoRefresh:project.hostedAutoRefresh,keys:keysFor(project)});
 const lastCollection=(workspace,project)=>[project.lastRunAt,latestSuccessfulCapture(workspace,project)].filter(Boolean).sort().at(-1)??'';
 const validDate=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
+const sameRecord=(a,b)=>snapshotDigest(a)===snapshotDigest(b);
 const retryable=error=>{
   const status=error?.statusCode??error?.status;
   return status===429||[502,503,504].includes(status)&&!['provider_shape','platform_mismatch','response_too_large'].includes(error?.code);
@@ -33,6 +34,7 @@ export class HostedAppStoreCadence {
     const today=day(this.now());
     const state=data?JSON.parse(data):{day:today,used:0,mutations:0,job:null};
     if(!/^\d{4}-\d{2}-\d{2}$/.test(state.day)||!Number.isInteger(state.used)||state.used<0||!Number.isInteger(state.mutations)||state.mutations<0)throw new Error('Invalid automatic research checkpoint');
+    if(state.providerNotBefore!==undefined&&(!Number.isSafeInteger(state.providerNotBefore)||state.providerNotBefore<0))throw new Error('Invalid provider cooldown');
     if(today>state.day){state.day=today;state.used=0;state.mutations=0;}
     return state;
   }
@@ -64,18 +66,40 @@ export class HostedAppStoreCadence {
     const {attempt,observation}=job.pending;
     const target=keysFor(project)[job.index];
     if(!target||attempt?.id!==`auto-${job.id}-${job.index}`||attempt.projectId!==project.id||!sameKey(attempt.key,target))throw new Error('Invalid automatic capture checkpoint');
-    if(!workspace.attempts.some(item=>item.id===attempt.id)){
-      const next={...workspace,observations:observation&&!workspace.observations.some(item=>item.id===observation.id)?[...workspace.observations,observation]:workspace.observations,attempts:[...workspace.attempts,attempt]};
-      if(!await this.write(state,record,next))return this.now()+retryDelay;
+    const existingAttempt=workspace.attempts.find(item=>item.id===attempt.id);
+    const existingObservation=observation&&workspace.observations.find(item=>item.id===observation.id);
+    const matchingObservation=!observation||existingObservation&&sameRecord(compactObservation(existingObservation),observation);
+    if(!existingAttempt||!sameRecord(existingAttempt,attempt)||!matchingObservation){
+      // Imported records can reuse public observation IDs. Never attach an
+      // attempt to different evidence or silently discard a completed capture.
+      let next=null;
+      let failure=existingAttempt?'A saved attempt conflicts with scheduled evidence. Existing records were preserved.':existingObservation&&!matchingObservation?'A saved observation conflicts with scheduled evidence. Existing records were preserved.':null;
+      if(!failure){
+        try{
+          next=retain({...workspace,observations:observation&&!existingObservation?[...workspace.observations,observation]:workspace.observations,attempts:[...workspace.attempts,attempt]});
+          if(!next.attempts.some(item=>item.id===attempt.id)||observation&&!next.observations.some(item=>item.id===observation.id))failure='Scheduled evidence could not fit within the retained history. Export or shorten older records.';
+        }catch{failure='Scheduled evidence could not fit within the retained history. Export or shorten older records.';}
+      }
+      if(failure){
+        const failed={id:attempt.id,projectId:project.id,key:target,at:attempt.at,status:'failure',message:failure};
+        next=workspace;
+        if(!existingAttempt){try{next=retain({...workspace,attempts:[...workspace.attempts,failed]});}catch{/* Keep the failure as a project notice when retention is exhausted. */}}
+        // If even the bounded failure attempt is excluded by retention (or an
+        // ID collision), retain the explanation on the project instead.
+        if(!existingAttempt&&next.attempts.some(item=>item.id===failed.id)){job.pending={attempt:failed};this.save(state);}
+        else next={...workspace,projects:workspace.projects.map(item=>item.id===project.id?{...item,hostedResearchNotice:failure}:item)};
+      }
+      if(!await this.write(state,record,next,{prune:false}))return this.now()+retryDelay;
     }
     job.index++;job.pending=null;job.tries=0;job.retryAt=null;
     if(job.index>=job.keys.length)return this.clear(state);
-    this.save(state);return this.now()+1000;
+    this.save(state);return this.now()+3334;
   }
   async step(){
     if(!await this.allowed())return null;
     const state=this.state(),now=this.now();
     if(state.job?.pending)return this.publish(state);
+    if(state.providerNotBefore>now)return Math.min(state.providerNotBefore,now+dayMs);
     if(state.used>=AUTOMATIC_CELL_LIMIT||state.mutations>=MUTATION_LIMIT){this.save(state);return untilTomorrow(now);}
     const {record,workspace}=await this.read();
     if(!workspace){if(state.job)this.clear(state);return null;}
@@ -92,7 +116,7 @@ export class HostedAppStoreCadence {
     if(job.claiming){
       if(project.lastRunAt!==job.startedAt){
         if((project.lastRunAt??null)!==job.previousRunAt||!collectionDue(workspace,project,now))return this.clear(state);
-        const next={...workspace,projects:workspace.projects.map(item=>item.id===project.id?{...item,lastRunAt:job.startedAt}:item)};
+        const next={...workspace,projects:workspace.projects.map(item=>item.id===project.id?{...item,lastRunAt:job.startedAt,hostedResearchNotice:undefined}:item)};
         if(!await this.write(state,record,next,{prune:false}))return this.now()+retryDelay;
       }
       job.claiming=false;this.save(state);return this.now()+1000;
@@ -116,9 +140,15 @@ export class HostedAppStoreCadence {
       if(!sameKey(observation.key,key)||!['hit','miss'].includes(capture.cache)||Buffer.byteLength(JSON.stringify(observation))>1_500_000)throw new Error('Automatic capture does not match its target or size bound');
       job.pending={observation,attempt:{...base,at:iso(this.now()),status:'success',observationId:observation.id,cache:capture.cache}};
     }catch(error){
-      if(retryable(error)&&job.tries<retryLimit){
-        const seconds=Math.min(60,Math.max(5,Number(error.retryAfter)||0));
-        job.retryAt=iso(this.now()+seconds*1000);this.save(state);return Date.parse(job.retryAt);
+      if(error?.code==='apple_pacing'){
+        // Local reservation waits are bounded processing work, but no provider
+        // request was made and they must not exhaust the provider retry budget.
+        job.tries--;this.save(state);return this.now()+Math.max(1000,error.retryAfter*1000);
+      }
+      if(retryable(error)){
+        const delay=Math.max(5,Number(error.retryAfter)||0)*1000;
+        state.providerNotBefore=Math.min(Number.MAX_SAFE_INTEGER,Math.max(state.providerNotBefore??0,this.now()+delay));
+        if(job.tries<retryLimit){this.save(state);return Math.min(state.providerNotBefore,this.now()+dayMs);}
       }
       job.pending={attempt:{...base,at:iso(this.now()),status:'failure',message:'Scheduled Apple collection unavailable; retry at the next cadence or manually.'}};
     }

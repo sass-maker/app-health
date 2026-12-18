@@ -281,8 +281,7 @@ belongs in the repository or static web assets.
 
 ## Hosted App Store research cadence
 
-The existing project-level automatic collection checkbox and 24/72/168-hour
-cadence persist in the owner workspace. The production cron checks opted-in
+The hosted project-level automatic collection checkbox persists explicit cloud consent separately from the legacy open-browser preference. The 24/72/168-hour cadence persists in the owner workspace. The production cron checks opted-in
 projects hourly and a private AppStore Durable Object alarm processes one cell
 at a time. Local workspaces retain the open-browser collector; hosted browser
 views can still collect manually. Neither lane calls AI for automatic research.
