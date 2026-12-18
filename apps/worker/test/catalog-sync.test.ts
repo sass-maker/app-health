@@ -1337,7 +1337,8 @@ describe('canonical active portfolio synchronization', () => {
     );
     expect(projected.projects.filter((row) => row.future_form === 'support-tool')).toHaveLength(5);
     expect(projected.projects.filter((row) => row.future_form === 'personal-tool')).toHaveLength(
-      16,
+      canonical().projects.filter((row) => row.classification.futureForm === 'personal-tool')
+        .length,
     );
     expect(projected.monitoring.projects.filter((row) => row.scope === 'public')).toHaveLength(
       canonicalPublicProjectIds.length,
