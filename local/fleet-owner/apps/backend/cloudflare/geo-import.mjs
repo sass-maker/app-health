@@ -28,6 +28,11 @@ const keyForPolicy = (identity, seed, digest) => `geo-policy/${identity}/${seed}
 export const geoBatchKey = (identity, seed, policyDigest, date, digest) =>
   `geo-batches/${identity}/${seed}/${policyDigest}/${date}-${digest}.json`;
 
+function ownsCurrentRoot(projects, projectId, rootDomain) {
+  const project=projects.find(row=>row.id===projectId&&isCurrentPortfolioProject(row));
+  return !!project&&Array.isArray(project.domains)&&project.domains.some(value=>typeof value==='string'&&hostOf(value)===rootDomain);
+}
+
 function qualifyRoot(root, projects, rootDomains, projectIds, queryIds) {
   if (!exactKeys(root, 'projectId,queries,rootDomain') || !idOk(root.projectId)
     || typeof root.rootDomain !== 'string' || !/^[a-z0-9.-]{1,253}$/u.test(root.rootDomain)
@@ -35,8 +40,7 @@ function qualifyRoot(root, projects, rootDomains, projectIds, queryIds) {
     || rootDomains.has(root.rootDomain) || projectIds.has(root.projectId)
     || !Array.isArray(root.queries) || root.queries.length !== kinds.length)
     fail('Invalid root search policy', 503);
-  const project = projects.find(row => row.id === root.projectId && isCurrentPortfolioProject(row));
-  if (!project || !(project.domains ?? []).filter(value => typeof value === 'string').some(value => hostOf(value) === root.rootDomain))
+  if (!ownsCurrentRoot(projects,root.projectId,root.rootDomain))
     fail('Root search policy does not match the current product catalog', 503);
   const queryKinds = new Set(), queryTexts = new Set();
   for (const query of root.queries) {
@@ -141,8 +145,8 @@ export function geoProjectionForBatch(batch, policy, baseline, previous, now, pr
       observedAt:null,queries:root.queries.length,runCount:0,coverage:{scope:'root-search',expected:root.queries.length,observed:0,missing:root.queries.map(query=>query.id),legacy:prior?.coverage?.scope==='legacy-panel'?prior.coverage:null},observations:[],
     };
     const latest = previous.find(row => row.projectId === root.projectId && row.domain === root.rootDomain) ?? base;
-    if (latest.observedAt && Date.parse(latest.observedAt) >= Date.parse(observedAt)) fail('Root search batch is not newer than retained evidence', 409);
     const samePanel = matchesPanel(latest, root);
+    if (samePanel&&latest.observedAt&&Date.parse(latest.observedAt)>=Date.parse(observedAt))fail('Root search batch is not newer than retained evidence',409);
     const counts = { A: 0, B: 0, C: 0 };
     const readings = new Map(batch.observations.filter(row => row.product === root.projectId).map(row => [row.qid, row]));
     const observations = root.queries.map(query => {
@@ -155,15 +159,21 @@ export function geoProjectionForBatch(batch, policy, baseline, previous, now, pr
       coverage: { ...base.coverage, scope: 'root-search', observedAt, expected: observations.length, observed: observations.length, complete: true, missing: [] },
       topThree: addSignal(samePanel ? latest.topThree : null, 'GEO top-three rate', counts.A / observations.length * 100, observedAt),
       pageOne: addSignal(samePanel ? latest.pageOne : null, 'GEO page-one rate', (counts.A + counts.B) / observations.length * 100, observedAt),
-      ...(samePanel ? {} : {retainedGeo:historicalReading(latest.observedAt?latest:prior)}),
+      ...(samePanel ? (latest.retainedGeo?{retainedGeo:latest.retainedGeo}:{}) : {retainedGeo:historicalReading(latest.observedAt?latest:prior)}),
       hostedImport: { date: batch.date, policyDigest: batch.policyDigest, source: 'owner-qualified-web-search',scope:'current-root-policy' } };
   });
 }
 
 export function reserveGeoBatch(store, batch, policy, baseline, now, projects=[]) {
-  const current = state(store), digest = snapshotDigest(batch);
+  const current = state(store);let digest=snapshotDigest(batch);
   if(current.runs.some(run=>run.ownerStoreId!==batch.ownerStoreId||run.seedDigest!==batch.seedDigest))fail('Root search history belongs to another owner seed',409);
   const existing = current.runs.find(run => run.date === batch.date);
+  const recorded=existing??current.pending;
+  if(recorded?.date===batch.date&&recorded.policyDigest===batch.policyDigest&&recorded.digest!==digest){
+    // Earlier qualified builds sorted by query ID. Recover only the exact already-reserved digest.
+    const previousOrdering={...batch,observations:[...batch.observations].sort((a,b)=>a.qid.localeCompare(b.qid))};
+    if(snapshotDigest(previousOrdering)===recorded.digest){batch=previousOrdering;digest=recorded.digest;}
+  }
   if (existing) {
     if (existing.digest !== digest || existing.policyDigest !== batch.policyDigest) fail('Another root search batch already owns this date', 409);
     return { existing };
@@ -178,7 +188,7 @@ export function reserveGeoBatch(store, batch, policy, baseline, now, projects=[]
   const reservedAt = current.pending?.reservedAt ?? new Date(now).toISOString();
   const projection = geoProjectionForBatch(batch, policy, baseline, current.projection, Date.parse(reservedAt),projects);
   store.setMetadata(metadataKey, { ...current, pending: { date: batch.date, digest, policyDigest: batch.policyDigest, reservedAt } }, {now: reservedAt});
-  return { digest, projection };
+  return { digest, projection, batch };
 }
 export async function persistGeoBatch(bucket, batch, digest) {
   const key = geoBatchKey(batch.ownerStoreId, batch.seedDigest, batch.policyDigest, batch.date, digest);
@@ -237,21 +247,29 @@ export async function replayAcceptedGeoBatch(bucket,store,identity,seedDigest,in
   return {...run,created:false};
 }
 
-export function overlayHostedGeo(store, payload, now = new Date().toISOString(), configuredPolicyDigest) {
+export function overlayHostedGeo(store, payload, now = new Date().toISOString(), configuredPolicyDigest, projects=[]) {
   const current = state(store), runtime=store.getMetadata('cloud:runtime')?.value;
   if(ownerEnvironment(runtime?.ownerStoreId)!=='production'||!validDigest(runtime?.productionSeedDigest))return payload;
   if (!Array.isArray(current.projection) || !current.projection.length || !Array.isArray(current.runs) || !current.runs.length || current.runs.some(run=>run.ownerStoreId!==runtime.ownerStoreId||run.seedDigest!==runtime.productionSeedDigest)) return payload;
-  const latest = current.runs.at(-1), generatedAt = latest?.acceptedAt,active=validDigest(configuredPolicyDigest)&&latest.policyDigest===configuredPolicyDigest;
+  const latest = current.runs.at(-1), generatedAt = latest?.acceptedAt;
+  const batchRows=current.projection.filter(row=>row.hostedImport?.policyDigest===latest.policyDigest&&row.hostedImport?.date===latest.date);
+  const active=validDigest(configuredPolicyDigest)&&latest.policyDigest===configuredPolicyDigest
+    &&batchRows.length===latest.roots&&batchRows.reduce((count,row)=>count+(row.queries??0),0)===latest.observations
+    &&batchRows.every(row=>ownsCurrentRoot(projects,row.projectId,row.domain));
   const currentRows=new Map(), historicalRows=new Map();
   for(const row of current.projection){
-    if(active&&row.hostedImport.policyDigest===configuredPolicyDigest)currentRows.set(row.projectId,row);
+    if(active&&row.hostedImport.policyDigest===configuredPolicyDigest&&row.hostedImport.date===latest.date)currentRows.set(row.projectId,row);
     else if(!historicalRows.has(row.projectId)||Date.parse(row.observedAt)>Date.parse(historicalRows.get(row.projectId).observedAt))historicalRows.set(row.projectId,historicalReading(row));
   }
   const baselineRows=payload.outcomes?.geoAwareness??[],seen=new Set();
   const geoAwareness=baselineRows.map(row=>{
     seen.add(row.projectId);
     const latest=currentRows.get(row.projectId),historical=historicalRows.get(row.projectId);
-    if(latest&&Date.parse(latest.observedAt)>(Date.parse(row.observedAt)||0))return {...latest,...(historical||latest.domain!==row.domain?{retainedGeo:historical??historicalReading(row)}:{})};
+    if(latest){
+      const comparable=matchesPanel(row,{rootDomain:latest.domain,queries:latest.observations.map(query=>({id:query.qid,text:query.query}))});
+      if(!comparable||Date.parse(latest.observedAt)>(Date.parse(row.observedAt)||0))
+        return {...latest,...(historical||!comparable?{retainedGeo:historical??latest.retainedGeo??historicalReading(row)}:{})};
+    }
     return historical??row;
   });
   for(const [id,row] of currentRows)if(!seen.has(id)){geoAwareness.push(row);seen.add(id);}

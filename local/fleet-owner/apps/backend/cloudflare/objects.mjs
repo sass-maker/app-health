@@ -353,10 +353,10 @@ export class DashboardState extends StoreState {
       await readGeoBatch(this.env.EVIDENCE,store,identity,seedDigest,batch.date);
       return jsonResponse(200,{...reservation.existing,created:false});
     }
-    await persistGeoBatch(this.env.EVIDENCE,batch,reservation.digest);
+    await persistGeoBatch(this.env.EVIDENCE,reservation.batch,reservation.digest);
     const result=this.transaction(()=>{
       if(!authorized())unavailable('Root search import authorization changed; retry the original batch');
-      return completeGeoBatch(store,batch,reservation,Date.parse(this.now()));
+      return completeGeoBatch(store,reservation.batch,reservation,Date.parse(this.now()));
     });
     return jsonResponse(result.created?201:200,result);
   }
@@ -449,7 +449,7 @@ export class DashboardState extends StoreState {
     if(!Array.isArray(catalog.projects)||!Array.isArray(catalog.collections))unavailable('Fleet owner catalog unavailable');
     if(args.tool==='list_project_collections')return mcpCollectionsResult(catalog.collections,args);
     const baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
-    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST);
+    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,catalog.projects);
     if(args.tool==='list_domain_outcomes'){
       const receipt=readRefreshReceipt(store,'drank');
       return mcpDomainResult(outcomeProjection(payload,'domains',{receipt,now:at}),receipt,args,at);
@@ -473,7 +473,7 @@ export class DashboardState extends StoreState {
     if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!productionWriterActive(this.env,runtime))unavailable('Fleet production metric read unavailable');
     if(!Array.isArray(catalogIds)||catalogIds.length>60||new Set(catalogIds).size!==catalogIds.length||catalogIds.some(id=>typeof id!=='string'||!/^[a-z0-9][a-z0-9-]{0,99}$/u.test(id)))fail('Invalid active catalog IDs');
     const at=this.now(),catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload,baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
-    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,catalog.projects),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
     const selected=projections.projects.filter(project=>isCurrentBrandProject(project)&&catalogIds.includes(project.id));
     const readiness=await this.readOnlyReadiness(store,runtime,payload,projections,selected,at);
     if(!productionWriterActive(this.env,store.getMetadata('cloud:runtime')?.value))unavailable('Fleet production metric read unavailable');
@@ -486,7 +486,7 @@ export class DashboardState extends StoreState {
     const at=this.now(),catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload,baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
     const current=catalog.projects.filter(isCurrentBrandProject),requestedKinds=new Map(requested.map(row=>[row.id,row.kind]));
     if(current.length!==requested.length||current.some(row=>!requestedKinds.has(row.id)))unavailable('Fleet production catalog membership differs');
-    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,catalog.projects),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
     const selected=projections.projects.filter(project=>requestedKinds.has(project.id));
     const readiness=await this.readOnlyReadiness(store,runtime,payload,projections,selected,at);
     const productionCoverage=store.getMetadata('cloud:production-performance-coverage');
@@ -581,7 +581,7 @@ export class DashboardState extends StoreState {
     if (url.pathname === '/v1/capabilities') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.capabilities, 'capabilities')).payload);
     if (url.pathname === '/v1/spend') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.spend, 'spend')).payload);
     const baseline = (await readEvidence(this.env.EVIDENCE, runtime?.dashboard, 'dashboard')).payload;
-    let payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.dashboardStore(), baseline, this.now(),this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST) : baseline;
+    let payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.dashboardStore(), baseline, this.now(),this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,projects) : baseline;
     if(runtime.productionSeedDigest&&url.pathname==='/v1/outcomes/search')payload=overlayHostedCohorts(payload,this.dashboardStore(),await this.indexCatalog(runtime),this.indexFollowupsEnabled(runtime));
     let clarityByProject=payload.clarityByProject??{};
     if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.dashboardStore(),this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}

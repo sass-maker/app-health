@@ -86,9 +86,14 @@ test('reservation survives upload failure; atomic completion and exact immutable
  assert.deepEqual(await readGeoBatch(bucket,store,identity,seedDigest,date),batch);
  let bucketReads=0;const guarded={get:async()=>{bucketReads++;throw Error('Do not access other seed');}};await assert.rejects(readGeoBatch(guarded,store,identity,'b'.repeat(64),date));assert.equal(bucketReads,0);
 
- const projection=overlayHostedGeo(store,baseline,new Date(at+4*86_400_000).toISOString(),policyDigest);
+ const projection=overlayHostedGeo(store,baseline,new Date(at+4*86_400_000).toISOString(),policyDigest,catalog.projects);
  assert.equal(projection.hostedGeo.state,'fresh');assert.equal(projection.hostedGeo.roots,1);assert.deepEqual(projection.hostedGeo.coverage,{expected:4,observed:4,complete:true});
  const envelope=outcomeProjection(projection,'geo-awareness',{now:new Date(at+4*86_400_000).toISOString()}).source;assert.equal(envelope.state,'stale');assert.equal(envelope.rootBatch.state,'fresh');
+ const sole=structuredClone(projection);sole.outcomes.geoAwareness=sole.outcomes.geoAwareness.slice(0,1);
+ assert.equal(outcomeProjection(sole,'geo-awareness',{now:new Date(at+4*86_400_000).toISOString()}).source.state,'stale');
+ sole.outcomes.geoAwareness[0].coverage.legacy={expected:2,observed:0,complete:false,observedAt:null};
+ const incomplete=outcomeProjection(sole,'geo-awareness',{now:new Date(at+4*86_400_000).toISOString()}).source;assert.equal(incomplete.state,'stale');assert.equal(incomplete.rootBatch.state,'fresh');
+
 
  assert.deepEqual(projection.outcomes.geoAwareness[1],other);
  const current=projection.outcomes.geoAwareness[0];assert.deepEqual(current.classes,{A:1,B:1,C:2});
@@ -98,7 +103,7 @@ test('reservation survives upload failure; atomic completion and exact immutable
  assert.deepEqual(current.coverage.legacy,row.coverage.legacy);assert.equal(current.hostedImport.date,date);
  const next=qualify(input('2026-12-22')),later=reserveGeoBatch(store,next,policy,baseline,at+4*86_400_000);
  await persistGeoBatch(bucket,next,later.digest);completeGeoBatch(store,next,later,at+4*86_400_000);
- assert.equal(overlayHostedGeo(store,baseline,new Date(at+4*86_400_000).toISOString(),policyDigest).outcomes.geoAwareness[0].runCount,4);
+ assert.equal(overlayHostedGeo(store,baseline,new Date(at+4*86_400_000).toISOString(),policyDigest,catalog.projects).outcomes.geoAwareness[0].runCount,4);
  assert.equal(geoImportStatus(store,policy,policyDigest).runs.length,2);
  store.setMetadata('cloud:runtime',{ownerStoreId:'staging-fixture',stagingSeedDigest:seedDigest});assert.deepEqual(overlayHostedGeo(store,baseline),baseline);
  store.setMetadata('cloud:runtime',{ownerStoreId:'production-other',productionSeedDigest:seedDigest});assert.deepEqual(overlayHostedGeo(store,baseline),baseline);
@@ -118,7 +123,7 @@ test('a qualified new current owner gets a first sample without archived-owner h
  const old={...baseline,outcomes:{geoAwareness:[{...row,projectId:'archived'}]}};
  const batch=qualify(input()),reservation=reserveGeoBatch(store,batch,policy,old,at,[{...catalog.projects[0],name:'Current Fixture'}]);
  await persistGeoBatch(bucket,batch,reservation.digest);completeGeoBatch(store,batch,reservation,at);
- const projected=overlayHostedGeo(store,old,new Date(at).toISOString(),policyDigest).outcomes.geoAwareness;
+ const projected=overlayHostedGeo(store,old,new Date(at).toISOString(),policyDigest,catalog.projects).outcomes.geoAwareness;
  assert.equal(projected.length,2);assert.deepEqual(projected[0],old.outcomes.geoAwareness[0]);assert.equal(projected[1].name,'Current Fixture');
  assert.equal(projected[1].runCount,1);assert.ok(projected[1].observations.every(item=>item.previousClass===null));
 });
@@ -127,20 +132,55 @@ test('policy rotation preserves raw replay and excludes removed or replaced meas
  const initial=qualify(input()),first=reserveGeoBatch(store,initial,policy,baseline,at);
  await persistGeoBatch(bucket,initial,first.digest);completeGeoBatch(store,initial,first,at);
  const rotatedRoot={projectId:'other',rootDomain:'other-public.net',queries:root.queries.map(q=>({...q,id:'other-'+q.id,text:'Other '+q.kind}))};
+ const allProjects=[...catalog.projects,{id:'other',name:'Other',lifecycle:{status:'active'},domains:['other-public.net']}];
  const rotatedPolicy={...policy,roots:[rotatedRoot]},digest=snapshotDigest(rotatedPolicy),nextDate='2026-12-19',next=at+86_400_000;
  const rotatedBody={...input(nextDate),policyDigest:digest,observations:rotatedRoot.queries.map(q=>({product:'other',qid:q.id,query:q.text,class:'C',source:'web-search',date:nextDate,notes:'Qualified organic search result for this fixed query.',top:['https://public-result.net/','https://second-result.net/']}))};
  const batch=qualifyGeoBatch(rotatedBody,rotatedPolicy,digest),reservation=reserveGeoBatch(store,batch,rotatedPolicy,baseline,next,[{id:'other',name:'Other'}]);
  await persistGeoBatch(bucket,batch,reservation.digest);completeGeoBatch(store,batch,reservation,next);
- const projection=overlayHostedGeo(store,baseline,new Date(next).toISOString(),digest),old=projection.outcomes.geoAwareness.find(item=>item.projectId===projectId);
+ const projection=overlayHostedGeo(store,baseline,new Date(next).toISOString(),digest,allProjects),old=projection.outcomes.geoAwareness.find(item=>item.projectId===projectId);
  assert.equal(old.hostedImport.scope,'historical-policy');assert.equal(old.status,'retained');assert.equal(projection.hostedGeo.roots,1);assert.equal(projection.hostedGeo.state,'fresh');
  const readings=readinessObservations(catalog.projects,projection,{}).filter(item=>item.source==='geoAwareness');assert.ok(readings.every(item=>qualifyObservation(item,new Date(next).toISOString()).measurement.state==='retained'));
  const previous=await replayAcceptedGeoBatch(bucket,store,identity,seedDigest,input());assert.equal(previous.created,false);assert.equal(previous.digest,first.digest);
  const conflict=input();conflict.observations[0].notes+=' Changed.';await assert.rejects(replayAcceptedGeoBatch(bucket,store,identity,seedDigest,conflict),/already owns/);
- const reverted=overlayHostedGeo(store,baseline,new Date(next).toISOString(),policyDigest);assert.equal(reverted.hostedGeo.state,'historical');assert.ok(reverted.outcomes.geoAwareness.every(item=>item.status==='retained'));
+ const reverted=overlayHostedGeo(store,baseline,new Date(next).toISOString(),policyDigest,allProjects);assert.equal(reverted.hostedGeo.state,'historical');assert.ok(reverted.outcomes.geoAwareness.every(item=>item.status==='retained'));
  const disabled=overlayHostedGeo(store,baseline,new Date(next).toISOString());assert.equal(disabled.hostedGeo.state,'historical');assert.ok(disabled.outcomes.geoAwareness.every(item=>item.status==='retained'));
  // The same current owner's changed query is a new baseline, not a comparison with the old panel.
  const amendedRoot={...root,queries:root.queries.map((q,i)=>i===0?{...q,text:'New exact brand phrase'}:q)},amendedPolicy={...policy,roots:[amendedRoot]},amendedDigest=snapshotDigest(amendedPolicy);
  const changed=input('2026-12-20');changed.policyDigest=amendedDigest;changed.observations[0].query=amendedRoot.queries[0].text;
  const changedBatch=qualifyGeoBatch(changed,amendedPolicy,amendedDigest),changedReservation=reserveGeoBatch(store,changedBatch,amendedPolicy,baseline,at+2*86_400_000);
  assert.equal(changedReservation.projection[0].runCount,1);assert.equal(changedReservation.projection[0].retainedGeo.hostedImport.policyDigest,policyDigest);
+ await persistGeoBatch(bucket,changedBatch,changedReservation.digest);completeGeoBatch(store,changedBatch,changedReservation,at+2*86_400_000);
+ const continued=structuredClone(changed);continued.date='2026-12-21';for(const item of continued.observations)item.date=continued.date;
+ const continuedBatch=qualifyGeoBatch(continued,amendedPolicy,amendedDigest),continuedReservation=reserveGeoBatch(store,continuedBatch,amendedPolicy,baseline,at+3*86_400_000);
+ assert.equal(continuedReservation.projection[0].runCount,2);assert.equal(continuedReservation.projection[0].retainedGeo.hostedImport.policyDigest,policyDigest);
+
+});
+
+test('previous query-ID-ordered pending reservation resumes with its exact immutable digest',async()=>{
+ const store=storeFixture(),bucket=bucketFixture(),batch=qualify(input());
+ const legacy={...batch,observations:[...batch.observations].sort((a,b)=>a.qid.localeCompare(b.qid))},oldDigest=snapshotDigest(legacy);
+ assert.notEqual(oldDigest,snapshotDigest(batch));
+ store.setMetadata('cloud:geo-root-import',{runs:[],projection:[],pending:{date:batch.date,policyDigest,digest:oldDigest,reservedAt:new Date(at).toISOString()}});
+ const reservation=reserveGeoBatch(store,batch,policy,baseline,at+1000);
+ assert.deepEqual(reservation.batch,legacy);assert.equal(reservation.digest,oldDigest);
+ await persistGeoBatch(bucket,reservation.batch,reservation.digest);completeGeoBatch(store,reservation.batch,reservation,at+1000);
+ assert.equal(snapshotDigest(await readGeoBatch(bucket,store,identity,seedDigest,date)),oldDigest);
+});
+test('equal or newer unrelated legacy and previous-domain baselines cannot hide a qualified current panel',async()=>{
+ for(const previous of [{...row,domain:'old-public.net',observedAt:'2026-12-18T18:00:00.000Z'},{...row,coverage:{...row.coverage,scope:'legacy-panel'},observedAt:'2026-12-18T12:00:00.000Z'}]){
+  const store=storeFixture(),bucket=bucketFixture(),old={...baseline,outcomes:{geoAwareness:[previous]}};store.setMetadata('cloud:runtime',{ownerStoreId:identity,productionSeedDigest:seedDigest});
+  const batch=qualify(input()),reservation=reserveGeoBatch(store,batch,policy,old,at,catalog.projects);
+  await persistGeoBatch(bucket,batch,reservation.digest);completeGeoBatch(store,batch,reservation,at);
+  const result=overlayHostedGeo(store,old,new Date(at).toISOString(),policyDigest,catalog.projects).outcomes.geoAwareness[0];
+  assert.equal(result.topThree.value,25);assert.equal(result.coverage.scope,'root-search');assert.equal(result.queries,4);assert.equal(result.retainedGeo.domain,previous.domain);
+ }
+});
+test('stored website-only ownership is historical after the explicit-domain upgrade',async()=>{
+ const store=storeFixture(),bucket=bucketFixture();store.setMetadata('cloud:runtime',{ownerStoreId:identity,productionSeedDigest:seedDigest});
+ const batch=qualify(input()),reservation=reserveGeoBatch(store,batch,policy,baseline,at,catalog.projects);
+ await persistGeoBatch(bucket,batch,reservation.digest);completeGeoBatch(store,batch,reservation,at);
+ const moved=[{...catalog.projects[0],domains:['new-root.net'],websiteUrl:`https://${rootDomain}/`},{id:'current-owner',lifecycle:{status:'active'},domains:[rootDomain]}];
+ const result=overlayHostedGeo(store,baseline,new Date(at).toISOString(),policyDigest,moved);assert.equal(result.hostedGeo.state,'historical');assert.equal(result.outcomes.geoAwareness[0].status,'retained');
+ const readings=readinessObservations(moved,result,{}).filter(item=>item.projectId===projectId&&item.source==='geoAwareness');assert.ok(readings.every(item=>qualifyObservation(item,new Date(at).toISOString()).measurement.state==='retained'));
+ assert.equal(snapshotDigest(await readGeoBatch(bucket,store,identity,seedDigest,date)),reservation.digest);
 });
