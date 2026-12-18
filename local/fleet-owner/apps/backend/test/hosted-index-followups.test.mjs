@@ -101,6 +101,9 @@ test('actual HTTP errors preserve structured Google quota and authorization reas
    [{message:'The caller does not have permission'},1,'AUTH'],
    [{message:'Insufficient authentication scopes',details:[{reason:'ACCESS_TOKEN_SCOPE_INSUFFICIENT'}]},1,'AUTH'],
    [{message:`User does not have sufficient permission for site '${property}'. See also: https://support.google.com/webmasters/answer/2451999.`,details:[{reason:'USER_PROJECT_DENIED'}]},1,'AUTH'],
+   [{message:`User does not have sufficient permission for site '${property}'. See also: https://support.google.com/webmasters/answer/2451999.`,details:[...Array.from({length:12},()=>({reason:'forbidden'})),{reason:'USER_PROJECT_DENIED'}]},1,'AUTH'],
+   [{message:`User does not have sufficient permission for site '${property}'. See also: https://support.google.com/webmasters/answer/2451999.`,errors:[...Array.from({length:12},()=>({reason:'forbidden'})),{reason:'rateLimitExceeded'}]},1,'AUTH'],
+
  ];
  for(const [error,expectedCalls,category] of cases){
   let reserved=0,inspected=0,published=[];

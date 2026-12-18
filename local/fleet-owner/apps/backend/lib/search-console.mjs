@@ -360,7 +360,8 @@ async function googleRequest(path, {
       ...(Array.isArray(payload?.error?.details) ? payload.error.details.slice(0, 12) : [])];
     const reasons = records.map(record => record?.reason).filter(reason => typeof reason === 'string' && reason.length <= 100);
     throw Object.assign(new Error(`Search Console request failed (${response.status}): ${message}`),
-      { googleStatus: response.status, googleErrorMessage: message, googleReasons: reasons });
+      { googleStatus: response.status, googleErrorMessage: message, googleReasons: reasons,
+       googleReasonsTruncated: (payload?.error?.errors?.length??0)>12 || (payload?.error?.details?.length??0)>12 });
   }
   return payload;
 }
@@ -530,7 +531,7 @@ function inspectionFailureCategory(error, siteUrl) {
   if (status === 429 || reasons.some(reason => /(?:QUOTA|RATELIMIT|DAILYLIMIT|CONCURRENTLIMIT|RESOURCEEXHAUSTED|LIMITEXCEEDED)/.test(reason)))
     return 'QUOTA';
   if (status !== 401 && status !== 403) return 'PROVIDER';
-  if (status === 403 && reasons.every(reason => reason === 'FORBIDDEN')) {
+  if (status === 403 && !error.googleReasonsTruncated && reasons.every(reason => reason === 'FORBIDDEN')) {
     const message = error.googleErrorMessage ?? '';
     const prefixes = [`User does not have sufficient permission for site '${siteUrl}'`, `User does not have sufficient permission for site ${siteUrl}`];
     if (prefixes.some(prefix => message === prefix || message.startsWith(prefix + '. See also:') || message.startsWith(prefix + ' See also:')))
