@@ -141,14 +141,14 @@ export class DashboardState extends StoreState {
     return this.transaction(()=>{
       const runtime=this.runtime(),seedDigest=hostedCollectorSeed(this.env,runtime);
       if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!seedDigest||manifestDigest!==this.env.SITE_HEALTH_PRODUCTION_UI_TARGETS_DIGEST||feed.attempt?.seedDigest!==seedDigest||feed.attempt?.stageId!==this.env.OWNER_STORE_ID||feed.attempt?.manifestDigest!==manifestDigest)fail('UI source publication unavailable',403);
-      const current=this.store.getMetadata(uiSourceMetadataKey)?.value;
+      const current=this.dashboardStore().getMetadata(uiSourceMetadataKey)?.value;
       if(current?.attempt?.manifestDigest===manifestDigest&&Date.parse(current.attempt.finishedAt)>=Date.parse(feed.attempt.finishedAt))return false;
-      this.store.setMetadata(uiSourceMetadataKey,reconcileUiSourceFeed(current,feed),{now:feed.attempt.finishedAt});return true;
+      this.dashboardStore().setMetadata(uiSourceMetadataKey,reconcileUiSourceFeed(current,feed),{now:feed.attempt.finishedAt});return true;
     });
   }
-  async uiSourceProjection(runtime){
+  async uiSourceProjection(runtime,store=this.dashboardStore()){
     const baseline=(await readEvidence(this.env.EVIDENCE,runtime.uiLibrary,'ui-library')).payload;
-    return overlayUiSource(baseline,this.store.getMetadata(uiSourceMetadataKey)?.value,this.env.SITE_HEALTH_PRODUCTION_UI_TARGETS_DIGEST,this.now());
+    return overlayUiSource(baseline,store.getMetadata(uiSourceMetadataKey)?.value,this.env.SITE_HEALTH_PRODUCTION_UI_TARGETS_DIGEST,this.now());
   }
   collectorAttempt(seedDigest,family){
     if(hostedCollectorSeed(this.env,this.runtime())!==seedDigest||!collectorFamilies.includes(family))return null;
@@ -326,7 +326,7 @@ export class DashboardState extends StoreState {
     if(runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(store,this.env.EVIDENCE,selected,runtime,at)};}catch{/* Retained seed remains available. */}}
     const httpEvidence=await httpReadinessObservations(store,this.env.EVIDENCE,selected,payload.readinessObservations??[],false);
     const full=buildReadinessProjection({...projections,projects:selected,
-      uiCoverage:runtime.uiLibrary?(await readEvidence(this.env.EVIDENCE,runtime.uiLibrary,'ui-library')).payload.coverage:null,
+      uiCoverage:runtime.uiLibrary?await this.uiSourceProjection(runtime,store):null,coverageProvider:hostedUiCoverage,
       generatedAt:at,observations:[...readinessObservations(selected,payload,clarityByProject),...httpEvidence]});
     return mcpReadinessResult(full,args);
   }
