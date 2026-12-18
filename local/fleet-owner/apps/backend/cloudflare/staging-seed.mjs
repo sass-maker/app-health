@@ -62,11 +62,14 @@ function prepareHostedSeed(stageId, migration, evidence) {
     if(ids.has(project.id)&&(!supplemental(project)||!supplemental(ids.get(project.id))))throw new Error('Invalid catalog project identity');
     ids.set(project.id,project);
   }
+  if(catalog.collections.some(collection=>!object(collection)||typeof collection.id!=='string'||!collection.id
+    ||!Array.isArray(collection.projectIds)||collection.projectIds.some(id=>typeof id!=='string'||!id)))throw new Error('Invalid catalog collection evidence');
   const dashboard=evidence.dashboard.payload,ui=evidence.uiLibrary.payload,capabilities=evidence.capabilities.payload,spend=evidence.spend.payload,clarity=evidence.clarityPolicy.payload;
   if(!object(dashboard)||!Number.isFinite(Date.parse(dashboard.generatedAt))||!object(dashboard.outcomes)
     ||!['domains','search','performance'].every(family=>Array.isArray(dashboard.outcomes[family]))
     ||(dashboard.readinessObservations!==undefined&&(!Array.isArray(dashboard.readinessObservations)||dashboard.readinessObservations.some(row=>!object(row)||typeof row.projectId!=='string'||typeof row.source!=='string')))
-    ||!object(ui)||!Array.isArray(ui.projects)||(ui.siteHealth!==null&&!object(ui.siteHealth))
+    ||!object(ui)||!Array.isArray(ui.projects)||ui.projects.some(project=>!object(project)||typeof project.id!=='string'||!project.id)
+    ||(ui.siteHealth!==null&&!object(ui.siteHealth))
     ||!object(capabilities)||!object(capabilities.sources)||!object(spend)||typeof spend.state!=='string'
     ||!object(clarity)||!Array.isArray(clarity.journeys?.projects))throw new Error('Invalid hosted runtime evidence payload');
   createClarityRegistry(clarity.registry,clarity.capabilities,new Map(clarity.journeys.projects.map(row=>[row.id,row])));

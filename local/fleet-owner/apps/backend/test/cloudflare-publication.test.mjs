@@ -76,6 +76,7 @@ test('first project HTTP refresh preserves untouched seeded projects and disting
  const observedAt=new Date().toISOString(),window=`${new Date(Date.parse(observedAt)-30*86400000).toISOString()} to ${observedAt}`;
  const seeded=['alpha','beta'].flatMap(projectId=>[
    {projectId,id:'monthly-browser-proxy',label:'Browser proxy',value:9,unit:'browsers',observedAt,window,qualification:'proxy',source:'app-health.browser-report',status:'available'},
+   {projectId,id:'high-intent-events',label:'Named events',value:null,unit:'events',observedAt,window,qualification:'unknown',source:'app-health.browser-report',status:'unknown'},
    {projectId,id:'provider-revenue:0',label:'Seeded provider',value:9,unit:'USD minor units',observedAt,window,qualification:'proxy',source:'app-health.provider-revenue',status:'available'},
  ]);
  const f=await harness({projects:[project('alpha'),project('beta')],seeded});try{
@@ -90,6 +91,7 @@ test('first project HTTP refresh preserves untouched seeded projects and disting
    const beta=await evidence('beta');
    assert.equal(beta.find(row=>row.id==='monthly-browser-proxy').value,null);
    assert.match(beta.find(row=>row.id==='monthly-browser-proxy').gap,/last-known seeded 9/);
+   assert.equal(beta.find(row=>row.id==='high-intent-events').value,null);
    assert.match(beta.find(row=>row.id==='provider-revenue:0').gap,/last-known seeded 9/);
  }finally{await f.close();}
 });

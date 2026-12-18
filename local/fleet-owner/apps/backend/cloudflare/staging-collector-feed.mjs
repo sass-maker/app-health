@@ -121,6 +121,7 @@ export function buildCollectorManifest(stageId, runtime, projection, catalog) {
       projectId: row.projectId, url: publicUrl(row.url),
     })),
   };
+  validateCollectorManifest(manifest);
   const domainRoots = new Set(domainStrengthRoots(catalog.projects));
   const performance = new Map(externalPerformanceTargets(catalog.projects, catalog.publicDirectory?.projects).map(row=>[row.projectId,publicUrl(row.url)]));
   const projects = new Map(catalog.projects.map(project=>[project.id,project]));
@@ -163,8 +164,11 @@ export function validateCollectorManifest(manifest) {
     if (!Array.isArray(rows) || rows.length > 100 || rows.some(row => {
       if (family === 'domains') return !validHost(row?.domain);
       const url = family === 'search' ? row?.surfaceUrl : row?.url;
-      return !/^[a-z0-9][a-z0-9-]{0,99}$/.test(row?.projectId ?? '') || !url || publicUrl(url) !== url
-        || (family === 'search' && typeof row.explicit !== 'boolean');
+      if(!/^[a-z0-9][a-z0-9-]{0,99}$/.test(row?.projectId??'')||!url||publicUrl(url)!==url)return true;
+      if(family!=='search')return false;
+      if(typeof row.explicit!=='boolean')return true;
+      const parsed=new URL(url);
+      try{return searchConsoleTarget({id:row.projectId,domains:[parsed.hostname],systems:row.explicit?{searchConsole:{surfaceUrl:url}}:{}})?.surfaceUrl!==url;}catch{return true;}
     }) || new Set(rows.map(row => targetKey(family, row))).size !== rows.length) throw new Error('Invalid staging collector targets');
   }
   if (new TextEncoder().encode(JSON.stringify(manifest)).length > collectorManifestLimit) {
@@ -272,7 +276,7 @@ export function overlayStagingObservations(store, payload, now) {
       const freshDomain = observedAt => observationFreshness(observedAt, now, EVIDENCE_POLICIES.drank.maximumAgeMs) === 'current' ? 'fresh' : 'stale';
       const base = family === 'domains' && ['fresh', 'stale'].includes(row.status)
         ? { ...row, status: freshDomain(row.observedAt) } : row;
-      if (!latest) return base;
+      if (!latest || family==='performance'&&publicUrl(row.url)!==latest.url) return base;
       const { observedAt } = latest;
       const time = readingTime(observedAt);
       const newer = time > (readingTime(row.observedAt) || 0)

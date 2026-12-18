@@ -597,8 +597,7 @@ async function renderProjects() {
   host.removeAttribute('aria-busy');
   host.removeAttribute('role');
   host.removeAttribute('aria-live');
-  const currentIds=new Set(current.map((project:JsonRecord)=>project.id));
-  const searchPeriod=searchPeriodSummary((search.rows??[]).filter((row:JsonRecord)=>currentIds.has(row.projectId)));
+  const searchPeriod=searchPeriodSummary(current.map((project:JsonRecord)=>(search.rows??[]).find((row:JsonRecord)=>row.projectId===project.id)).filter(Boolean));
   projectsDirectoryRoot ??= createRoot(host);
   projectsDirectoryRoot.render(createElement(ProjectsDirectory, {
     current, collections, collectionsUnavailable, evidence, projectHref,

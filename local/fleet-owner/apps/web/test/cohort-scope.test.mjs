@@ -25,7 +25,9 @@ test('search period and mixed state reflect measured rows in active, all and emp
   const missing={projectId:'missing',observedAt:'2026-12-18',period:{start:'2026-11-18',end:'2026-12-15'},impressions:null};
   const scope=createOutcomeScope(async()=>[{id:'active',lifecycle:{status:'active'}},{id:'inactive',lifecycle:{status:'inactive'}},{id:'missing',lifecycle:{status:'active'}}],()=>{});
   const input={family:'search',rows:[active,inactive,missing],source:{period:inactive.period,mixedPeriods:true}};
-  assert.deepEqual((await scope(input)).source,{period:active.period,mixedPeriods:false});
-  assert.deepEqual((await scope(input,true)).source,{period:inactive.period,mixedPeriods:true});
+  const activeSource=(await scope(input)).source;assert.deepEqual(activeSource.period,active.period);assert.equal(activeSource.mixedPeriods,false);assert.equal(activeSource.observedAt,active.observedAt);
+  const allSource=(await scope(input,true)).source;assert.deepEqual(allSource.period,inactive.period);assert.equal(allSource.mixedPeriods,true);assert.equal(allSource.observedAt,inactive.observedAt);
+  const empty=(await scope({...input,rows:[inactive,missing],source:{...input.source,state:'fresh',observedAt:inactive.observedAt}})).source;
+  assert.equal(empty.state,'stale');assert.equal(empty.observedAt,null);assert.equal(empty.resultCount,0);
   assert.deepEqual(searchPeriodSummary([missing]),{period:null,mixedPeriods:false});
 });

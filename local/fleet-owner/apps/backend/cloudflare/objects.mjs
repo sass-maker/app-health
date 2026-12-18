@@ -216,7 +216,7 @@ export class DashboardState extends StoreState {
     const payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.store, baseline, this.now()) : baseline;
     let clarityByProject=payload.clarityByProject??{};
     if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.store,this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}
-    const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.store,this.env.EVIDENCE,projections.projects,payload.readinessObservations??[]):[];
+    const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.store,this.env.EVIDENCE,projections.projects,payload.readinessObservations??[],this.activeWriter()):[];
     if (url.pathname === '/v1/readiness') return jsonResponse(200, buildReadinessProjection({ ...projections,
       uiCoverage: runtime?.uiLibrary ? (await readEvidence(this.env.EVIDENCE, runtime.uiLibrary, 'ui-library')).payload.coverage : null,
       generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...httpEvidence] }));

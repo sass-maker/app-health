@@ -32,7 +32,7 @@ const reportingPeriod=(observedAt,previous=false)=>{const day=Date.parse(`${obse
 
 test('staging overlay preserves newer seeded history and compares performance presets independently',()=>{
  const now='2026-12-17T12:00:00.000Z', measured='2026-12-16T12:00:00.000Z', seeded='2026-12-15T18:00:00.000Z';
- const hosted={observedAt:measured,runnerImage:'fixture',chromeVersion:'148.0.0.0',
+ const hosted={url:'https://fixture.example/',observedAt:measured,runnerImage:'fixture',chromeVersion:'148.0.0.0',
    desktop:{score:81,lcp:1200,samples:5,lighthouseVersion:'13.0.0'},mobile:{score:82,lcp:1200,samples:5,lighthouseVersion:'13.0.0'}};
  const readings={
    domains:{'fixture.example':{observedAt:measured,rating:64,series:[{observedAt:'2026-12-15T01:00:00.000Z',value:25},{observedAt:measured,value:64}]}},
@@ -42,8 +42,8 @@ test('staging overlay preserves newer seeded history and compares performance pr
  const payload={generatedAt:seeded,outcomes:{
    domains:[{domain:'fixture.example',provider:'Ahrefs',status:'fresh',observedAt:seeded,signal:{series:[{observedAt:seeded,value:55}]}},
      {domain:'retained.example',status:'fresh',observedAt:expired,signal:{value:38,observedAt:expired}}],
-   performance:[{projectId:'desktopOlder',observedAt:seeded,psi:{value:33},pendingBatch:{observedAt:now},mobile:{observedAt:now,psi:{value:95}}},
-     {projectId:'mobileOlder',observedAt:now,psi:{value:96},mobile:{observedAt:seeded,psi:{value:37},pendingBatch:{observedAt:now}}}],
+   performance:[{projectId:'desktopOlder',url:hosted.url,observedAt:seeded,psi:{value:33},pendingBatch:{observedAt:now},mobile:{observedAt:now,psi:{value:95}}},
+     {projectId:'mobileOlder',url:hosted.url,observedAt:now,psi:{value:96},mobile:{observedAt:seeded,psi:{value:37},pendingBatch:{observedAt:now}}}],
  }};
  const result=overlayStagingObservations({getMetadata:key=>({value:readings[key.split(':').at(-1)]})},payload,now);
  assert.equal(result.generatedAt,measured);
@@ -52,6 +52,8 @@ test('staging overlay preserves newer seeded history and compares performance pr
  assert.deepEqual(result.outcomes.performance.map(row=>[row.psi.value,row.mobile.psi.value]),[[81,95],[96,82]]);
  assert.equal(result.outcomes.performance[0].status,'retained');
  assert.equal(result.outcomes.performance[1].mobile.status,'retained');
+ const unrelated=overlayStagingObservations({getMetadata:key=>({value:readings[key.split(':').at(-1)]})},{...payload,outcomes:{...payload.outcomes,performance:[{...payload.outcomes.performance[0],url:'https://other.example/'}]}},now);
+ assert.equal(unrelated.outcomes.performance[0].psi.value,33);
 });
 
 test('staging publication keeps complete Search Console rows under its byte limit',()=>{
@@ -229,6 +231,16 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  unauthorizedEvidence.dashboard.payload.outcomes.performance[0].audience='public';
  unauthorizedEvidence.catalog.payload.projects[0].audience='internal';
  assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,unauthorizedEvidence),/contradict catalog/);
+ const duplicate=structuredClone(seed.evidence);duplicate.dashboard.payload.outcomes.performance.unshift({...duplicate.dashboard.payload.outcomes.performance[0],url:'https://other.example/'});
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,duplicate),/Invalid staging collector targets/);
+ const brokenUi=structuredClone(seed.evidence);brokenUi.uiLibrary.payload.projects=[null];
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,brokenUi),/runtime evidence/);
+ const brokenCollections=structuredClone(seed.evidence);brokenCollections.catalog.payload.collections=[{id:'fixture'}];
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,brokenCollections),/collection evidence/);
+ const invalidSurface=structuredClone(seed.evidence);invalidSurface.catalog.payload.collectorTargets.search[0].surfaceUrl='https://fixture.example/docs/';
+ invalidSurface.dashboard.payload.outcomes.search[0].surfaceUrl='https://fixture.example/docs/';
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,invalidSurface),/Invalid staging collector targets/);
+
  const [stagedEvent]=seed.migration.stores.dashboard.tables.find(table=>table.name==='events').rows;
  assert.equal(stagedEvent.idempotency_key,'staging-fixture');
  assert.equal(Object.hasOwn(stagedEvent,'mission_id'),false);

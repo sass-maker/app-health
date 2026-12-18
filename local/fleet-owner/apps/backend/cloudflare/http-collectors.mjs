@@ -108,28 +108,40 @@ export function commitBatchPublication({store,database,job,publication,now}) {
   database.prepare('INSERT INTO _cloud_publications(job_id,batch_id,digest,published_at) VALUES (?,?,?,?)').run(job.runId,batchId,digest,now);
   return {duplicate:false};
 }
-export async function httpReadinessObservations(store,bucket,projects,seeded=[]){
-  const observations=[],authoritativeKeys=new Set(),failedKeys=new Set();
-  const key=row=>`${row.projectId}\0${row.source}`;
+export async function httpReadinessObservations(store,bucket,projects,seeded=[],allowBackfill=false){
+  const observations=[],authoritativeKeys=new Set(),providerGroups=new Set(),failedGroups=new Set();
+  const group=row=>`${row.projectId}\0${row.source}`;
+  const key=row=>`${group(row)}\0${row.id}`;
   for(const family of ['usage','provider-revenue']){
-    if(!store.getMetadata(`cloud:source:${family}`)?.value)continue;
+    const reference=store.getMetadata(`cloud:source:${family}`)?.value;
+    if(!reference)continue;
+    const coverageKey=`cloud:source-projects:${family}`;
     let snapshot;
-    try{snapshot=await sourceSnapshot(store,bucket,family);}
-    catch{
-      const covered=new Set(store.getMetadata(`cloud:source-projects:${family}`)?.value??[]);
-      snapshot=(family==='usage'?usageFailureSnapshot:providerRevenueFailureSnapshot)(projects.filter(project=>covered.has(project.id)));
+    try{
+      snapshot=await sourceSnapshot(store,bucket,family);
+      if(allowBackfill&&!store.getMetadata(coverageKey)&&store.getMetadata(`cloud:source:${family}`)?.value?.digest===reference.digest){
+        store.setMetadata(coverageKey,Object.keys(snapshot.records));
+      }
+    }catch{
+      const coverage=store.getMetadata(coverageKey)?.value;
+      // Pre-coverage runtimes cannot establish which projects were attempted.
+      // A missing/corrupt cloud snapshot must not requalify any old seed reading.
+      const possiblyAttempted=Array.isArray(coverage)?projects.filter(project=>coverage.includes(project.id)):projects;
+      snapshot=(family==='usage'?usageFailureSnapshot:providerRevenueFailureSnapshot)(possiblyAttempted);
     }
     const attempted=projects.filter(project=>Object.hasOwn(snapshot?.records??{},project.id));
     const rows=(family==='usage'?usageObservations:providerRevenueObservations)(attempted,snapshot);
     for(const row of rows){
       authoritativeKeys.add(key(row));
-      if(snapshot.records[row.projectId]?.status==='failed')failedKeys.add(key(row));
+      if(family==='provider-revenue')providerGroups.add(group(row));
+      if(snapshot.records[row.projectId]?.status==='failed')failedGroups.add(group(row));
       observations.push(row);
     }
   }
-  const retained=seeded.filter(row=>failedKeys.has(key(row))&&row.value!=null);
+  const replaced=row=>authoritativeKeys.has(key(row))||providerGroups.has(group(row));
+  const retained=seeded.filter(row=>replaced(row)&&failedGroups.has(group(row))&&row.value!=null);
   const retainedKeys=new Set(retained.map(key));
-  return [...seeded.filter(row=>!authoritativeKeys.has(key(row))),
+  return [...seeded.filter(row=>!replaced(row)),
     ...retained.map(row=>({...row,value:null,qualification:'unknown',status:'retained',
       gap:`Refresh unavailable; last-known seeded ${row.value} ${row.unit??''} observed ${row.observedAt??'at an unknown date'}. ${row.gap??''}`.slice(0,1600)})),
     ...observations.filter(row=>!retainedKeys.has(key(row)))];
