@@ -1,23 +1,22 @@
 const byteLimit=2_000_000,requestLimit=16;
 const clean=(value,limit)=>typeof value==='string'?value.replace(/\s+/gu,' ').trim().slice(0,limit):'';
-const parseHttps=value=>{
+const parseHttps=(value,{canonical=false}={})=>{
   const url=new URL(value);
+  if(canonical)url.hash='';
   if(url.protocol!=='https:'||url.username||url.password||url.port||url.hash||url.href.length>12_000)throw Error('Approved public HTTPS source required');
   return url;
 };
+function publicHostname(host){
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/iu.test(host)&&!/(?:^|\.)(?:localhost|local|internal|invalid|example|test|onion|lan|home\.arpa)$/iu.test(host);
+}
 export function approvedBrandWebsite(value,project){
   const url=parseHttps(value);
-  if(/%(?:2f|5c|00|2e|25)/iu.test(url.pathname))throw Error('Website path encoding outside the approved surface');
-  let primary;
-  try{if(project?.websiteUrl)primary=parseHttps(project.websiteUrl);}catch{}
-  const domains=new Set((project?.domains??[]).flatMap(domain=>{try{const candidate=parseHttps(`https://${domain}`);return candidate.pathname==='/'&&!candidate.search?[candidate.hostname]:[];}catch{return [];}}));
-  if(primary&&url.origin===primary.origin){
-    if(url.search!==primary.search)throw Error('Website query outside the approved surface');
-    const prefix=primary.pathname.replace(/\/$/u,'');
-    if(prefix&&url.pathname!==prefix&&!url.pathname.startsWith(prefix+'/'))throw Error('Website is outside the approved project surface');
-    return url;
-  }
-  if(url.search||!domains.has(url.hostname))throw Error('Website is outside the approved project surface');
+  let primary;try{primary=parseHttps(project?.websiteUrl,{canonical:true});}catch{throw Error('No approved canonical public website');}
+  // The deployed global fetch API also blocks private/reserved DNS targets.
+  // Reject IP literals and private/local hostnames before any fetch.
+  if(!publicHostname(primary.hostname)||url.origin!==primary.origin||url.search!==primary.search||/%(?:2f|5c|00|2e|25)/iu.test(url.pathname))throw Error('Website is outside the approved public project surface');
+  const prefix=primary.pathname.replace(/\/$/u,'');
+  if(prefix&&url.pathname!==prefix&&!url.pathname.startsWith(prefix+'/'))throw Error('Website is outside the approved project surface');
   return url;
 }
 function approvedCommunity(value){

@@ -443,8 +443,8 @@ in-flight scheduled response from publishing obsolete findings.
 
 The HTTP adapter accepts only the fixed public Hacker News, Reddit and Reddit
 Insights snapshot routes, plus the project's approved canonical HTTPS website
-surface. It refuses redirects, credentials, unrelated hosts and queries outside
-the approved website. Each collection uses at most 16 requests, 10 seconds and
+surface. It refuses redirects, credentials, IP literals, private hostnames, unrelated hosts and queries outside
+the approved website. Deployed global fetch also enforces [Cloudflare outbound IP protections](https://developers.cloudflare.com/workers/runtime-apis/fetch/#outbound-fetch-ip-protections). Each collection uses at most 16 requests, 10 seconds and
 2 MB per response, with no provider retries or authenticated consumer sessions.
 Unavailable sources produce explicit failures and retain prior evidence. The
 private brand interface continues to show saved findings and owner edits.

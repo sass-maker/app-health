@@ -1121,7 +1121,7 @@ function brandEvidenceSetup(projectId: string, view: JsonRecord, project: JsonRe
   ]);
   schedule.value = profile.schedule ?? ""; inputs.schedule = schedule;
   form.append(element("label", {}, [element("span", {}, ["Refresh cadence"]), schedule]));
-  const message = element("p", { role: "status", class: "measurement-boundary-note" }, ["Scheduled refreshes run while Site Health’s backend is open. Community collection covers the latest 30 days; API checks need an available model connection."]);
+  const message = element("p", { role: "status", class: "measurement-boundary-note" }, [`${view.readiness?.schedule ?? "Saved schedule unavailable."} Community collection covers the latest 30 days; API checks need an available model connection.`]);
   const save = createUiControl("button", { type: "submit", class: "secondary-action" }, ["Save brand"], { variant: "outline" });
   form.append(save, message);
   const lines = (key: string) => inputs[key].value.split("\n").map((value) => value.trim()).filter(Boolean);
@@ -1330,7 +1330,7 @@ async function renderBrandEvidence() {
       checkButton.disabled = busy || !view.readiness?.api?.ready || !(view.prompts ?? []).length || !project.active;
       checkButton.title = view.readiness?.api?.reason ?? "Run saved prompts through the configured API model";
     }
-    if (collectButton) collectButton.disabled = busy || !view.profile || !project.active;
+    if (collectButton) { collectButton.disabled = busy || !view.profile || !project.active || view.readiness?.community?.ready === false; collectButton.title = view.readiness?.community?.ready === false ? "Community collection unavailable for this project or runtime" : "Collect public community and website evidence"; }
     const growthSlot = element("div", {}, ["Reading saved growth cycle…"]);
     replace("brand-evidence", element("div", { class: "brand-evidence" }, [
       brandEvidenceSummary(view),

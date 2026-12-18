@@ -1,3 +1,4 @@
+import { isCurrentPortfolioProject as isCurrentBrandProject } from '../lib/dashboard-backend/domain-scope.mjs';
 import { uiSourceMetadataKey,overlayUiSource,hostedUiCoverage,reconcileUiSourceFeed } from './ui-source-feed.mjs';
 import { DurableObject } from 'cloudflare:workers';
 import dashboardSchema from '../lib/dashboard-backend/migrations/001-initial.sql';
@@ -521,7 +522,8 @@ export class BrandState extends StoreState {
     this.brandCadence=new HostedBrandCadence({store:this.store,database:this.database,transaction:this.transaction,allowed:()=>this.hostedBrandAllowed(),catalog:()=>this.hostedBrandCatalog(),now:()=>this.brandNow()});
   }
   brandNow(){return Date.now();}
-  async hostedBrandAllowed(){return this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS==='1'&&ownerEnvironment(this.env.OWNER_STORE_ID)==='production'&&await this.writerAvailable();}
+  async hostedBrandWriter(){return ownerEnvironment(this.env.OWNER_STORE_ID)==='production'&&await this.writerAvailable();}
+  async hostedBrandAllowed(){return this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS==='1'&&await this.hostedBrandWriter();}
   async hostedBrandCatalog(){
     const runtime=await this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID).runtime();
     if(!productionWriterActive(this.env,runtime))unavailable('Hosted brand collection unavailable');
@@ -530,7 +532,9 @@ export class BrandState extends StoreState {
     return catalog.projects;
   }
   async scheduleHostedBrand(){
-    if(!await this.hostedBrandAllowed())return false;
+    if(!await this.hostedBrandWriter())return false;
+    this.store.recoverHostedRuns(new Date(this.brandNow()).toISOString());
+    if(this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS!=='1')return false;
     if(await this.ctx.storage.getAlarm()===null)await this.ctx.storage.setAlarm(this.brandNow()+1000);
     return true;
   }
@@ -538,7 +542,9 @@ export class BrandState extends StoreState {
     if(this.#brandAlarmRunning)return;
     this.#brandAlarmRunning=true;
     try{
-      if(!await this.hostedBrandAllowed()){await this.ctx.storage.deleteAlarm();return;}
+      if(!await this.hostedBrandWriter()){await this.ctx.storage.deleteAlarm();return;}
+      this.store.recoverHostedRuns(new Date(this.brandNow()).toISOString());
+      if(this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS!=='1'){await this.ctx.storage.deleteAlarm();return;}
       await this.ctx.storage.setAlarm(this.brandNow()+60_000);
       const next=await this.brandCadence.step(at=>this.ctx.storage.setAlarm(at));
       if(next===null)await this.ctx.storage.deleteAlarm();else await this.ctx.storage.setAlarm(next);
@@ -547,10 +553,11 @@ export class BrandState extends StoreState {
   }
   async handleRoute(request, projects) {
     const url = new URL(request.url), method = request.method;
-    const enabled=await this.hostedBrandAllowed();
+    const writer=await this.hostedBrandWriter();if(writer)this.store.recoverHostedRuns(new Date(this.brandNow()).toISOString());
+    const enabled=writer&&this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS==='1';
     const routes = createBrandEvidenceRoutes({ store:this.store, env:this.env,
       checkReadiness: () => ({ready:false,reason:'Hosted AI checks unavailable; saved evidence retained'}),
-      communityReadiness:profile=>Boolean(enabled&&profile),
+      communityReadiness:(profile,project)=>Boolean(enabled&&profile&&project&&isCurrentBrandProject(project)),
       scheduleDescription: enabled?'Public community and website collection runs on each saved daily or weekly production schedule.':'Hosted brand collection disabled; saved evidence retained.',
       refreshBrandEvidence: ({projectId,scope,trigger})=>this.brandCadence.refresh(projectId,scope,trigger),
       prepareCommunityBrief: async () => unavailable('Cloud community brief model collector unavailable; drafts retained'),

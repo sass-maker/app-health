@@ -14,9 +14,10 @@ export class BrandState extends Brand {
   async parkedAlarm(){const at=await this.ctx.storage.getAlarm();await this.ctx.storage.deleteAlarm();return at;}
   interrupted(){
     const id=this.store.startCollection('fixture','hackernews','interrupted fixture',new Date(this.brandNow()).toISOString());
-    this.database.prepare("INSERT INTO collection_runs(id,project_id,source,query,status,started_at) VALUES('historical','fixture','website','historical imported unknown','running',?)").run(new Date(this.brandNow()).toISOString());
+    this.database.prepare("INSERT OR IGNORE INTO collection_runs(id,project_id,source,query,status,started_at) VALUES('historical','fixture','website','historical imported unknown','running',?)").run(new Date(this.brandNow()).toISOString());
     return id;
   }
+  floodHistory(){for(let i=0;i<31;i++){const id=this.store.startCollection('fixture','hackernews','synthetic failure',new Date(this.brandNow()).toISOString());this.store.finishCollection(id,{status:'error',errorMessage:'Synthetic source unavailable'},new Date(this.brandNow()).toISOString());}return true;}
   journal(){return this.database.prepare('SELECT * FROM _cloud_brand_active ORDER BY id').all();}
 }
 export default {async fetch(request,env){

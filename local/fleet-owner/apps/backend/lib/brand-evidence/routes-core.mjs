@@ -55,7 +55,7 @@ export function createBrandEvidenceRoutes({
       readiness: (() => {
         const source = checkReadiness(store.getProfile(match.projectId));
         return { api: { ready: source.ready, reason: source.reason ?? null },
-          community: { ready: communityReadiness(store.getProfile(match.projectId)) },
+          community: { ready: communityReadiness(store.getProfile(match.projectId),projects.find(project=>project.id===match.projectId)) },
           schedule: scheduleDescription };
       })(),
     });

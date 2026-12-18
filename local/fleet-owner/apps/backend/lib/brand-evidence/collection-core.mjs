@@ -39,17 +39,18 @@ export function communityTargets(profile, now = new Date().toISOString()) {
 }
 
 export async function collectWebsiteEvidence({
-  store, projectId, now = () => new Date().toISOString(), collectorFactory, validateUrl, assertCurrent=()=>{},
+  store, projectId, now = () => new Date().toISOString(), collectorFactory, validateUrl, authorizeWebsite, assertCurrent=()=>{},
 }) {
   assertCurrent();
   const profile = store.getProfile(projectId);
   if (!profile?.brandUrl) return { status: 'skipped', reason: 'No brand website configured.' };
-  const id = store.startCollection(projectId, 'website', profile.brandUrl, now());
+  let url;
+  try{url=new URL(profile.brandUrl);if(url.protocol!=='https:'||url.username||url.password)throw Error('Public HTTPS website required');if(authorizeWebsite)url=await authorizeWebsite(url.href);assertCurrent();}
+  catch{assertCurrent();const id=store.startCollection(projectId,'website','Rejected website URL',now());const errorMessage='Website is outside the approved public surface; previous evidence retained.';store.finishCollection(id,{status:'error',errorMessage},now());return {status:'error',errorMessage};}
+  const id = store.startCollection(projectId, 'website', url.origin+url.pathname, now());
   const collector = collectorFactory({ timeoutMs: 10_000, retries: 0, maxResponseBytes: 2_000_000,
     validateUrl });
   try {
-    const url = new URL(profile.brandUrl);
-    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Website requires HTTPS');
     const result = await collector.collect({ url: url.href, extractor: 'page', transport: 'http' });
     assertCurrent();
     const data = result.data;
@@ -154,12 +155,13 @@ export async function collectCommunityEvidence({
     }
     if ((profile.communities ?? []).length) {
       assertCurrent();
-      let catalog;
-      try { catalog = await loadRedditCatalog(collector, now()); } catch { catalog = new Map(); }
+      let catalog,snapshotBlocked=false;
+      try { catalog = await loadRedditCatalog(collector, now()); } catch(error) { catalog = new Map();snapshotBlocked=error?.code==='upstream_blocked'; }
       for (const name of profile.communities.slice(0, 5).map((value) => value.replace(/^r\//, ''))) {
         assertCurrent();
         const id = store.startCollection(projectId, 'reddit_insights', name, now());
         try {
+          if(snapshotBlocked)throw Error('Snapshot provider unavailable');
           const entry = catalog.get(name.toLowerCase());
           if (!entry) throw new Error('No current public snapshot');
           const snapshot = await loadRedditSnapshot(collector, entry, now());
@@ -177,7 +179,8 @@ export async function collectCommunityEvidence({
                 expiresAt: snapshot.expiresAt, window: snapshot.window, coverage: snapshot.coverage } }, now());
           });
           results.push({ source: 'reddit_insights', status: 'completed', received: snapshot.posts.length, matched: threads.length });
-        } catch {
+        } catch(error) {
+          if(error?.code==='upstream_blocked')snapshotBlocked=true;
           const errorMessage = 'Current public Reddit snapshot unavailable for this community; previous evidence is retained.';
           store.finishCollection(id, { status: 'error', errorMessage }, now());
           results.push({ source: 'reddit_insights', status: 'error', matched: null, errorMessage });

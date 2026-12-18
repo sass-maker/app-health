@@ -444,9 +444,10 @@ export class SqlBrandEvidenceStore {
   }
 
   listCollections(projectId) {
-    return this.database.prepare(
-      'SELECT * FROM collection_runs WHERE project_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 30',
-    ).all(projectId).map((row) => ({
+    const recent=this.database.prepare('SELECT * FROM collection_runs WHERE project_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 30').all(projectId);
+    const website=this.database.prepare("SELECT * FROM collection_runs WHERE project_id=? AND source='website' AND status='completed' ORDER BY started_at DESC,rowid DESC LIMIT 1").get(projectId);
+    if(website&&!recent.some(row=>row.id===website.id))recent.push(website);
+    return recent.map((row) => ({
       id: row.id, source: row.source, query: row.query, status: row.status,
       received: row.received, matched: row.matched, errorMessage: row.error_message,
       payload: parseJson(row.payload_json, null), startedAt: row.started_at, finishedAt: row.finished_at,
