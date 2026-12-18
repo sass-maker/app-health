@@ -15,7 +15,7 @@ import { Miniflare } from 'miniflare';
 import { evidenceReference,writeEvidence } from '../cloudflare/evidence.mjs';
 import { approvedBrandWebsite } from '../cloudflare/brand-http.mjs';
 const packageRoot=fileURLToPath(new URL('../../../',import.meta.url));
-const project={id:'fixture',name:'Example Product',websiteUrl:'https://brand.example.com/product',domains:['brand.example.com'],lifecycle:{status:'active'}};
+const project={id:'fixture',name:'Example Product',websiteUrl:'https://brand.example.com/product',domains:['brand.example.com','secondary.example.com'],lifecycle:{status:'active'}};
 const archived={id:'archived',name:'Archived',websiteUrl:'https://archived.example.com/',domains:['archived.example.com'],lifecycle:{status:'archived'}};
 const inactive={id:'inactive',name:'Inactive',websiteUrl:'https://inactive.example.com/',domains:['inactive.example.com'],lifecycle:'inactive',status:'active'};
 const projects=[project,archived,inactive],profile={brandName:'Example Product',brandUrl:project.websiteUrl,schedule:'weekly',provider:{mode:'free-ai'},keywords:[],aliases:[],communities:[]};
@@ -28,7 +28,9 @@ test('approved website hosts and owned path scopes exclude redirects, aliases ou
  assert.equal(approvedBrandWebsite('https://brand.example.com/product/details',project).pathname,'/product/details');
  for(const url of ['https://brand.example.com/other','https://brand.example.com/productx','https://brand.example.com/product%2f..%2fother','https://brand.example.com/product?private=value','https://other.example/product','https://user@brand.example/product','https://brand.example.com:444/product','http://brand.example.com/product'])assert.throws(()=>approvedBrandWebsite(url,project));
  for(const site of [null,'https://127.0.0.1/','https://[::1]/','https://localhost/','https://host.internal/'])assert.throws(()=>approvedBrandWebsite(site??'https://brand.example.com/',{...project,websiteUrl:site}));
- assert.throws(()=>approvedBrandWebsite('https://secondary.example.com/',{...project,domains:[...project.domains,'secondary.example.com']}));
+ assert.equal(approvedBrandWebsite('https://secondary.example.com/',{...project,domains:[...project.domains,'secondary.example.com']}).href,'https://secondary.example.com/');
+ assert.throws(()=>approvedBrandWebsite('https://unlisted.secondary.example.com/',{...project,domains:[...project.domains,'secondary.example.com']}));
+ assert.throws(()=>approvedBrandWebsite('https://brand.example.com/other',{...project,domains:[...project.domains,'brand.example.com']}));
  assert.throws(()=>approvedBrandWebsite('https://brand.example.com/other',{...project,websiteUrl:project.websiteUrl+'#intro'}));
  assert.equal(approvedBrandWebsite(project.websiteUrl+'#intro',{...project,websiteUrl:project.websiteUrl+'#intro'}).href,project.websiteUrl);
 });
@@ -42,9 +44,9 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
      hits++;if(blockNext){blockNext=false;blockedAdmit();await new Promise(resolve=>{blockedRelease=resolve;});}
      return Response.json({hits:[{objectID:'fixture-thread',title:'Discussion of Example Product',story_text:'Public Example Product evidence',created_at:'2026-12-11T00:00:00.000Z',points:2}]});
    }
-   if(url.hostname==='reddit-insights.highsignal.app'){if(url.pathname.endsWith('/catalog')&&briefMode)return Response.json({schema:'reddit-insights.catalog.v1',entries:[]});if(url.pathname.endsWith('/catalog')&&snapshotMode)return Response.json({schema:'reddit-insights.catalog.v1',entries:['saas','webdev'].map(subreddit=>({subreddit,date:'2026-12-21',source:{revision:'a'.repeat(12)},expiresAt:'2026-12-28T00:00:00Z',capturedAt:'2026-12-21T00:00:00Z'}))});snapshotGets++;return new Response('rate limited',{status:429});}
+   if(url.hostname==='reddit-insights.highsignal.app'){if(briefMode){const entry={subreddit:'SaaS',date:'2026-12-21',capturedAt:'2026-12-21T00:00:00.000Z',expiresAt:'2026-12-28T00:00:00.000Z',source:{revision:'a'.repeat(64)}};if(url.pathname.endsWith('/catalog'))return Response.json({schema:'reddit-insights.catalog.v1',entries:[entry]});return Response.json({...entry,schema:'reddit-insights.snapshot.v1',coverage:{status:'complete',note:'Sampled public discussion'},posts:[{id:'thread-1',title:'How do teams keep alerts useful?',body:'We need practical advice.',permalink:'/r/SaaS/comments/thread1/useful/',createdUtc:Date.parse('2026-12-21T00:00:00Z')/1000-3600,commentCount:3}],comments:[]});}if(url.pathname.endsWith('/catalog')&&snapshotMode)return Response.json({schema:'reddit-insights.catalog.v1',entries:['saas','webdev'].map(subreddit=>({subreddit,date:'2026-12-21',source:{revision:'a'.repeat(12)},expiresAt:'2026-12-28T00:00:00Z',capturedAt:'2026-12-21T00:00:00Z'}))});snapshotGets++;return new Response('rate limited',{status:429});}
    if(url.hostname==='www.reddit.com'){reddit++;if(briefMode){if(url.pathname.endsWith('about.json'))return Response.json({data:{display_name:'SaaS',public_description:'Software teams'}});if(url.pathname.endsWith('about/rules.json'))return Response.json({rules:[{short_name:'Be useful',description:'Disclose affiliations.'}]});if(url.pathname.endsWith('search.json'))return Response.json({data:{children:[{data:{id:'thread-1',title:'How do teams keep alerts useful?',selftext:'We need practical advice.',permalink:'/r/SaaS/comments/thread1/useful/',created_utc:Date.parse('2026-12-21T00:00:00.000Z')/1000-3600,num_comments:3}}]}});}return new Response('blocked',{status:429});}
-   if(url.href===project.websiteUrl){website++;if(redirectWebsite)return new Response(null,{status:302,headers:{location:'https://private.example/'}});return new Response('<html><head><title>Example Product</title><meta name="description" content="A useful product"></head><body><h1>Example Product</h1><script>Hidden secret text</script><p>Public product description.</p></body></html>',{headers:{'content-type':'text/html; charset=utf-8'}});}
+   if(url.href===project.websiteUrl||url.href===project.websiteUrl+'/redirected'||url.href==='https://secondary.example.com/'){website++;if(redirectWebsite==='same-origin'&&url.href===project.websiteUrl)return new Response(null,{status:302,headers:{location:'/product/redirected'}});if(redirectWebsite===true)return new Response(null,{status:302,headers:{location:'https://private.example/'}});return new Response('<html><head><title>Example Product</title><meta name="description" content="A useful product"></head><body><h1>Example Product</h1><script>Hidden secret text</script><p>Public product description.</p></body></html>',{headers:{'content-type':'text/html; charset=utf-8'}});}
    throw Error('Unexpected public source request');
  }};
  let mf=new Miniflare(options);
@@ -57,12 +59,12 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
    assert.equal((await call('/profile','PUT',profile)).status,200);
    const result=await (await call('/collect','POST',{})).json();
    assert.equal(result.status,'partial');assert.equal(result.website.status,'completed');assert.equal(result.website.payload.title,'Example Product');assert.ok(result.website.payload.matchedTerms.includes('Example Product'));assert.doesNotMatch(result.website.payload.textExcerpt,/Hidden secret/);
-   assert.equal(hits,1);assert.equal(reddit,1);assert.equal(website,1);
+   assert.equal(hits,1);assert.equal(reddit,0);assert.equal(website,1);
    const saved=await (await call()).json();assert.equal(saved.findings.length,1);assert.equal(saved.readiness.community.ready,true);
    const missingModel=await (await call('/checks','POST',{})).json();assert.equal(missingModel.status,'skipped');assert.match(missingModel.reason,/gateway unavailable/);
    await control('clock',Date.now()+60_000);assert.equal(await control('scheduleHostedBrand'),true);assert.ok(await control('parkedAlarm'));await control('clock',Date.parse('2026-12-14T00:00:00.000Z'));
    redirectWebsite=true;
-   await control('step');assert.equal(hits,2);assert.equal(website,2);assert.equal(reddit,2);
+   await control('step');assert.equal(hits,2);assert.equal(website,2);assert.equal(reddit,0);
    const stale=await (await call()).json();assert.equal(stale.findings.length,1);assert.equal(stale.collections[0].status,'error');
    await control('step');assert.equal(hits,2);
    // Simulate an interrupted hosted run and a separate historical unknown.
@@ -103,10 +105,12 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
    assert.equal((await call('/profile','PUT',{...profile,brandName:'Renamed Product',schedule:null})).status,200);
    const renamed=(await control('projectedReadings')).rows.find(row=>row.projectId==='fixture'&&row.id==='api-model:category');assert.equal(renamed.status,'retained');assert.equal(renamed.value,null);assert.equal(renamed.context.configured,1);
    assert.equal((await call('/profile','PUT',{...profile,schedule:null})).status,200);
-   redirectWebsite=false;briefMode=true;
+   redirectWebsite='same-origin';const redirected=await (await call('/collect','POST',{})).json();assert.equal(redirected.website.status,'completed');assert.equal(redirected.website.payload.sourceUrl,project.websiteUrl+'/redirected');
+   redirectWebsite=false;assert.equal((await call('/profile','PUT',{...profile,schedule:null,brandUrl:'https://secondary.example.com/'})).status,200);const alias=await(await call('/collect','POST',{})).json();assert.equal(alias.website.status,'completed');assert.equal(alias.website.payload.sourceUrl,'https://secondary.example.com/');assert.equal((await call('/profile','PUT',{...profile,schedule:null})).status,200);
+   briefMode=true;
    const extra=[];for(let i=0;i<16;i++){const created=await (await call('/prompts','POST',{promptText:`Extra independent prompt ${i}`})).json();extra.push(created.id);}
    const oversized=await (await call()).json();assert.equal(oversized.readiness.api.ready,false);assert.match(oversized.readiness.api.reason,/hosted limit/);
-   const brief=await (await call('/community-brief','POST',{url:project.websiteUrl+'#synthetic-private-fragment'})).json();assert.doesNotMatch(JSON.stringify(brief),/synthetic-private-fragment/);assert.equal(brief.status,'completed');assert.equal(brief.drafts.length,2);assert.equal(brief.provider,'free-ai');assert.equal(gatewayCalls,4);
+   const brief=await (await call('/community-brief','POST',{url:project.websiteUrl+'#synthetic-private-fragment'})).json();assert.doesNotMatch(JSON.stringify(brief),/synthetic-private-fragment/);assert.equal(brief.status,'partial');assert.equal(brief.communities[0].rulesStatus,'unavailable');assert.equal(reddit,0);assert.equal(brief.drafts.length,2);assert.equal(brief.provider,'free-ai');assert.equal(gatewayCalls,4);
    for(const id of extra)assert.equal((await call(`/prompts/${id}/remove`,'POST',{})).status,200);
    const existing=(await (await call()).json()).prompts.find(row=>row.category==='panel-v1:category');assert.equal((await call(`/prompts/${existing.id}/remove`,'POST',{})).status,200);
    const removed=(await control('projectedReadings')).rows.find(row=>row.projectId==='fixture'&&row.id==='api-model:category');assert.equal(removed.value,null);assert.equal(removed.context.configured,0);assert.equal(removed.window,'Panel not configured');
@@ -146,6 +150,11 @@ test('hosted brand check identity and profile fence survive exact full-store sna
   const run=store=>runApiModelCheck({store,projectId:'fixture',now,sourceResolver:()=>({ready:true,provider:'fixture',model:'fixture'}),ask:async()=>({answer:'Example Product is useful.',model:'fixture',latencyMs:1})});
   assert.equal((await run(original.store)).status,'completed');assert.equal(original.store.apiModelPanelObservations('fixture').length,1);
   original.store.saveProfile('fixture',{...profile,brandName:'Renamed Product'},{now:now()});assert.equal(original.store.apiModelPanelObservations('fixture').length,0);
+  const old=original.database.prepare('SELECT id,source_status FROM evidence_checks').get();
+  original.database.exec('CREATE TABLE _cloud_brand_check_identity(check_id TEXT PRIMARY KEY,brand_digest TEXT NOT NULL); CREATE TABLE _cloud_brand_identity_changed(project_id TEXT PRIMARY KEY);');
+  original.database.prepare('INSERT INTO _cloud_brand_check_identity VALUES(?,?)').run(old.id,old.source_status.split(':').at(-1));
+  original.database.exec("INSERT INTO _cloud_brand_identity_changed VALUES('fixture'); UPDATE evidence_checks SET source='site-health',source_status=NULL; DELETE FROM evidence_history WHERE action='brand-identity-changed'");
+  const upgraded=new HostedBrandEvidenceStore({database:original.database,transaction:original.transaction,schemaSql});assert.equal(upgraded.apiModelPanelObservations('fixture').length,0);
   const snapshot=exportStoreSnapshot(original.database,'brand',{now:now()});importStoreSnapshot(restored.database,restored.transaction,snapshot,'brand');
   assert.equal(restored.store.apiModelPanelObservations('fixture').length,0);assert.equal(restored.store.listObservations('fixture').length,1);assert.equal(exportStoreSnapshot(restored.database,'brand',{now:now()}).digest,snapshot.digest);
  }finally{original.database.close();restored.database.close();}

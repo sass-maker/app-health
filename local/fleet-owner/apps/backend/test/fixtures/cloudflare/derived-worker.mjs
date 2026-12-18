@@ -10,7 +10,7 @@ export class DerivedFixture extends DurableObject {
       if(action==='campaign')return Response.json({changed:await refreshCampaigns({env,runtime,catalog,store,now,authorized:()=>authorized}),result:store.getMetadata('campaign-reconciliation:portfolio')?.value});
       if(action==='weekly')return Response.json({changed:await refreshWeekly({env,runtime,store,now,authorized:()=>authorized,projection:()=>buildReadinessProjection({projects:catalog.projects,generatedAt:now})}),result:await hostedWeeklyReport(env,runtime,store)});
       if(action==='read')return Response.json(await hostedWeeklyReport(env,runtime,store,week));
-      if(action==='legacy-weekly'){this.ctx.storage.sql.exec('DELETE FROM metadata WHERE key=?',`cloud:weekly-review-published:${week}`);return Response.json({ok:true});}
+      if(action==='legacy-weekly'){this.ctx.storage.sql.exec('DELETE FROM metadata WHERE key=?',`cloud:weekly-review-published:${week}`);store.setMetadata('cloud:weekly-review-latest',{week,generatedAt:now});return Response.json({ok:true});}
       if(action==='attempt'){store.setMetadata('cloud:campaign-attempt',{digest:env.SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST,state:'running',attempts:1,cycleStartedAt:now,lastAttemptAt:now});return Response.json({ok:true});}
       return Response.json({ok:false});
     }catch{return Response.json({error:'Unavailable'},{status:503});}

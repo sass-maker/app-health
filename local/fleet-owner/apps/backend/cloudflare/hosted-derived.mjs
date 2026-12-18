@@ -47,6 +47,7 @@ export async function campaignTargets(env,runtime,catalog,now){
 }
 function safeLink(value,base){if(typeof value!=='string'||!value.trim())return null;try{const url=new URL(value,base);return url.protocol==='https:'&&!url.username&&!url.password&&!url.port?url:null;}catch{return null;}}
 async function probe(candidate,now,fetchImpl){
+  if(candidate.provider==='reddit')return {...candidate,state:'unavailable',checkedAt:now,failure:'REDDIT_OAUTH_REQUIRED'};
   try{
     const signal=AbortSignal.timeout(6000),response=await fetchImpl(candidate.resultUrl,{redirect:'manual',signal,headers:{accept:'text/html','user-agent':'AppHealth/1.0 public campaign evidence'}});
     if(response.status!==200||response.redirected||response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='text/html'){
@@ -130,11 +131,12 @@ export async function hostedWeeklyReport(env,runtime,store,week=null){
 }
 export async function refreshWeekly({env,runtime,store,now,projection,authorized=()=>true}){
   const week=weeklyReviewWeek(now),previousMeta=store.getMetadata(weeklyKey)?.value;
+  const protectPrior=()=>{if(previousMeta?.week&&previousMeta.week!==week&&!store.getMetadata(weeklyPublishedKey(previousMeta.week)))store.setMetadata(weeklyPublishedKey(previousMeta.week),{generatedAt:previousMeta.generatedAt},{now});};
   if(previousMeta?.week===week&&Date.parse(now)-Date.parse(previousMeta.generatedAt)<hour)return false;
   const current=await readCurrent(env,runtime,week);
   if(!current&&(previousMeta?.week===week||store.getMetadata(weeklyPublishedKey(week))))throw unavailable();
   if(current&&Date.parse(current.document.generatedAt)>Date.parse(now))throw unavailable();
-  if(current&&Date.parse(now)-Date.parse(current.document.generatedAt)<hour){if(authorized()){store.setMetadata(weeklyPublishedKey(week),{generatedAt:current.document.generatedAt},{now});store.setMetadata(weeklyKey,{week,generatedAt:current.document.generatedAt},{now});}return false;}
+  if(current&&Date.parse(now)-Date.parse(current.document.generatedAt)<hour){if(authorized()){protectPrior();store.setMetadata(weeklyPublishedKey(week),{generatedAt:current.document.generatedAt},{now});store.setMetadata(weeklyKey,{week,generatedAt:current.document.generatedAt},{now});}return false;}
   const priorWeek=weeklyReviewWeek(Date.parse(week)-day);
   const prior=current?null:await readCurrent(env,runtime,priorWeek);
   if(!current&&!prior&&store.getMetadata(weeklyPublishedKey(priorWeek)))throw unavailable();
@@ -142,7 +144,7 @@ export async function refreshWeekly({env,runtime,store,now,projection,authorized
   if(previous?.week>week)throw unavailable();
   const report=qualifyReport(buildWeeklyReview({projection:await projection(),previous,now}),week),body=new TextEncoder().encode(JSON.stringify(report));
   if(body.byteLength>reportLimit||!authorized())throw unavailable();
-  if(previousMeta?.week&&previousMeta.week!==week&&!store.getMetadata(weeklyPublishedKey(previousMeta.week)))store.setMetadata(weeklyPublishedKey(previousMeta.week),{generatedAt:previousMeta.generatedAt},{now});
+  protectPrior();
   if(prior&&!store.getMetadata(weeklyPublishedKey(priorWeek)))store.setMetadata(weeklyPublishedKey(priorWeek),{generatedAt:prior.document.generatedAt},{now});
   const key=`${weeklyPrefix(env,runtime)}/current/${week}.json`,digest=await sha256(body);
   if(!authorized())throw unavailable();

@@ -14,8 +14,16 @@ export function approvedBrandWebsite(value,project){
   let primary;try{primary=parseHttps(project?.websiteUrl,{canonical:true});}catch{throw Error('No approved canonical public website');}
   // The deployed global fetch API also blocks private/reserved DNS targets.
   // Reject IP literals and private/local hostnames before any fetch.
-  if(!publicHostname(primary.hostname)||url.origin!==primary.origin||url.search!==primary.search||/%(?:2f|5c|00|2e|25)/iu.test(url.pathname))throw Error('Website is outside the approved public project surface');
-  const prefix=primary.pathname.replace(/\/$/u,'');
+  if(!publicHostname(url.hostname)||/%(?:2f|5c|00|2e|25)/iu.test(url.pathname))throw Error('Website is outside the approved public project surface');
+  let approved=primary.origin===url.origin&&publicHostname(primary.hostname)?primary:null;
+  // A declared secondary hostname is an exact owner-approved origin. Never
+  // widen a primary path-scoped website to its whole domain via the aliases.
+  if(!approved&&url.origin!==primary.origin)for(const value of project.domains??[]){
+    if(typeof value!=='string')continue;
+    try{const alias=parseHttps(value.includes('://')?value:`https://${value}`,{canonical:true});if(publicHostname(alias.hostname)&&alias.origin===url.origin){approved=alias;break;}}catch{/* Ignore malformed catalog aliases. */}
+  }
+  if(!approved||url.search!==approved.search)throw Error('Website is outside the approved public project surface');
+  const prefix=approved.pathname.replace(/\/$/u,'');
   if(prefix&&url.pathname!==prefix&&!url.pathname.startsWith(prefix+'/'))throw Error('Website is outside the approved project surface');
   return url;
 }
@@ -62,16 +70,25 @@ export function hostedBrandCollector(project,{fetchImpl=fetch,assertCurrent=()=>
       if(closed||transport!=='http'||!['json','page'].includes(extractor)||requests>=requestLimit||deadline.aborted)throw Error('Source collection budget exhausted');
       assertCurrent();if(!await allowed())throw Error('Owner collection authorization changed');assertCurrent();
       const url=extractor==='page'?approvedBrandWebsite(value,project):approvedCommunity(value);
-      requests++;
+      if(url.origin==='https://www.reddit.com')throw Object.assign(Error('Reddit requires approved OAuth access'),{code:'upstream_blocked',providerPolicy:'approved-oauth-required'});
       const signal=AbortSignal.any([deadline,AbortSignal.timeout(10_000)]);
-      const response=await fetchImpl(url.href,{method:'GET',redirect:'manual',signal,headers:{accept:extractor==='json'?'application/json':'text/html,application/xhtml+xml','user-agent':'AppHealth/1.0 public source research'}});
+      const headers={accept:extractor==='json'?'application/json':'text/html,application/xhtml+xml','user-agent':'AppHealth/1.0 public source research'};
+      let finalUrl=url,response;
+      for(let redirects=0;;redirects++){
+        assertCurrent();if(!await allowed()||signal.aborted||requests>=requestLimit)throw Error('Source collection budget exhausted or authorization changed');assertCurrent();
+        requests++;response=await fetchImpl(finalUrl.href,{method:'GET',redirect:'manual',signal,headers});
+        if(extractor!=='page'||![301,302,303,307,308].includes(response.status)||response.redirected)break;
+        const location=response.headers.get('location');void response.body?.cancel().catch(()=>{});
+        if(!location||redirects>=2)throw Error('Website redirect limit exceeded');
+        finalUrl=approvedBrandWebsite(new URL(location,finalUrl).href,project);
+      }
       if([401,403,429].includes(response.status)){void response.body?.cancel().catch(()=>{});throw blocked(response);}
       if(response.status!==200||response.redirected){void response.body?.cancel().catch(()=>{});throw Error('Public source unavailable or redirected');}
       const contentType=response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()??'';
       if(extractor==='json'&&!/^(?:application\/json|application\/[\w.+-]+\+json)$/u.test(contentType)||extractor==='page'&&!['text/html','application/xhtml+xml'].includes(contentType)){void response.body?.cancel().catch(()=>{});throw Error('Unexpected public source type');}
       const bytes=await boundedBrandResponse(response,byteLimit,signal);assertCurrent();if(!await allowed())throw Error('Owner collection authorization changed');assertCurrent();
-      const data=extractor==='json'?JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)):await extractWebsite(bytes,url.href);
-      const fetchedAt=now();return {sourceUrl:url.href,finalUrl:url.href,fetchedAt,checkedAt:fetchedAt,data};
+      const data=extractor==='json'?JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)):await extractWebsite(bytes,finalUrl.href);
+      const fetchedAt=now();return {sourceUrl:url.href,finalUrl:finalUrl.href,fetchedAt,checkedAt:fetchedAt,data};
     },
     async close(){closed=true;},
   };

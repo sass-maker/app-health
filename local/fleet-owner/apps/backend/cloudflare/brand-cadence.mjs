@@ -22,6 +22,13 @@ export class HostedBrandEvidenceStore extends SqlBrandEvidenceStore {
   constructor(options){
     super(options);
     this.database.exec('CREATE TABLE IF NOT EXISTS _cloud_brand_active(kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))');
+    const oldTables=new Set(this.database.prepare("SELECT name FROM sqlite_schema WHERE name IN ('_cloud_brand_check_identity','_cloud_brand_identity_changed')").all().map(row=>row.name));
+    if(oldTables.size)this.transaction(()=>{
+      if(oldTables.has('_cloud_brand_check_identity'))this.database.exec(`UPDATE evidence_checks SET source='app-health-hosted',source_status='brand-identity:'||(SELECT brand_digest FROM _cloud_brand_check_identity WHERE check_id=evidence_checks.id) WHERE source!='app-health-hosted' AND id IN (SELECT check_id FROM _cloud_brand_check_identity)`);
+      if(oldTables.has('_cloud_brand_identity_changed'))for(const {project_id:projectId} of this.database.prepare('SELECT project_id FROM _cloud_brand_identity_changed').all()){
+        if(!this.database.prepare("SELECT id FROM evidence_history WHERE project_id=? AND source='app-health-hosted' AND action='brand-identity-changed' LIMIT 1").get(projectId))this.appendHistory({projectId,subjectKind:'profile',subjectId:projectId,action:'brand-identity-changed',source:'app-health-hosted'});
+      }
+    });
     this.recovered=false;
   }
   journalStart(kind,start){

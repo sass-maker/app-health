@@ -444,7 +444,7 @@ in-flight scheduled response from publishing obsolete findings.
 
 The HTTP adapter accepts only the fixed public Hacker News, Reddit and Reddit
 Insights snapshot routes, plus the project's approved canonical HTTPS website
-surface. It refuses redirects, credentials, IP literals, private hostnames, unrelated hosts and queries outside
+surface, including only catalog-declared secondary origins. It allows at most two reauthorized website redirects and refuses community redirects, credentials, IP literals, private hostnames, unrelated hosts and queries outside
 the approved website. Deployed global fetch also enforces [Cloudflare outbound IP protections](https://developers.cloudflare.com/workers/runtime-apis/fetch/#outbound-fetch-ip-protections). Each collection uses at most 16 requests, 10 seconds and
 2 MB per response, with no provider retries or authenticated consumer sessions.
 Unavailable sources produce explicit failures and retain prior evidence. The
@@ -507,3 +507,11 @@ community draft routes, and reserve up to 200 model calls per UTC day through
 the private budget. A missing binding or quota cooldown preserves evidence and
 leaves the acquisition unavailable. The dashboard's readiness projection uses
 only typed API-panel aggregates, separate from consumer-assistant evidence.
+
+Direct Reddit API reads are disabled in hosted collection until approved OAuth
+access is available, including Reddit campaign proof checks. Dated public Reddit Insights snapshots remain eligible;
+missing community rules are explicit and draft review stays private.
+
+Website collection may follow at most two HTTPS redirects; each destination is
+reauthorized against the exact canonical website or a catalog-declared owned
+secondary origin and path. Community source redirects remain disabled.

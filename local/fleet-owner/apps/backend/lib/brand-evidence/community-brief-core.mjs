@@ -10,6 +10,7 @@ const plain = (value) => clean(value, 8000).replace(/<[^>]*>/g, ' ').replace(/\s
 const parse = (answer) => JSON.parse(answer.trim().replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, ''));
 
 function sourceFailure(error) {
+  if(error?.providerPolicy==='approved-oauth-required')return 'Direct Reddit collection unavailable; approved Reddit OAuth access is required.';
   return error?.code === 'upstream_blocked'
     ? `Reddit access unavailable (HTTP ${error.status}).` : 'Reddit source unavailable or invalid.';
 }

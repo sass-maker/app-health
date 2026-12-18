@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { buildReadinessProjection } from '../lib/dashboard-backend/readiness.mjs';
-import { campaignTargets } from '../cloudflare/hosted-derived.mjs';
+import { campaignTargets,refreshCampaigns } from '../cloudflare/hosted-derived.mjs';
 import { buildWeeklyReview } from '../lib/dashboard-backend/weekly-review-core.mjs';
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 const project={id:'one',name:'One',lifecycle:{status:'active'},domains:['brand.example.com']},catalog={projects:[project],collections:[],catalogRevision:'c'.repeat(64)},stageId='production-derived-fixture',seedDigest='a'.repeat(64);
@@ -34,6 +34,7 @@ test('actual Workerd weekly baselines and campaign receipts keep qualified histo
   assert.equal((await call('weekly','2026-12-18T00:30:00Z')).changed,false);
   const first=result.result;await call('legacy-weekly','2026-12-18T01:00:00Z','2026-12-14');result=await call('weekly','2026-12-21T00:00:00Z');assert.equal(result.changed,true);assert.deepEqual(result.result.baseline,first.projects);
   assert.equal((await bucket.get(key)).size,bytes.length);
+  await call('legacy-weekly','2026-12-18T00:00:00Z','2026-12-14');assert.equal((await call('weekly','2026-12-21T00:10:00Z')).changed,false);
   await bucket.delete(`${prefix}/current/2026-12-14.json`);assert.equal((await request('read','2026-12-21T00:00:00Z','2026-12-14')).status,503);
   await bucket.put(`${prefix}/current/2026-12-14.json`,JSON.stringify(first),{customMetadata:{sha256:createHash('sha256').update(JSON.stringify(first)).digest('hex')}});
   await bucket.delete(`${prefix}/current/2026-12-21.json`);assert.equal((await request('read','2026-12-21T00:00:00Z')).status,503);
@@ -55,4 +56,13 @@ test('digest-qualified campaign targets reject encoded restricted paths and non-
   const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
   await assert.rejects(campaignTargets(env,{productionSeedDigest:seedDigest},catalog,'2026-12-18T00:00:00Z'));
  }
+});
+
+
+test('approved Reddit campaign proof stays unavailable without any unauthenticated outbound call',async()=>{
+ const reddit={...candidate,provider:'reddit',resultUrl:'https://www.reddit.com/r/SaaS/comments/item/proof'},doc={...campaign,targets:[reddit]},encoded=new TextEncoder().encode(JSON.stringify(doc));
+ const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
+ const map=new Map([['campaign-reconciliation:portfolio',{lastSuccessAt:'2026-12-15T00:00:00Z',items:[{...reddit,state:'externally-verified',checkedAt:'2026-12-15T00:00:00Z',firstVerifiedAt:'2026-12-15T00:00:00Z'}]}]]),store={getMetadata:key=>map.has(key)?{value:map.get(key)}:null,setMetadata:(key,value)=>map.set(key,value)};
+ let requests=0;await refreshCampaigns({env,runtime:{productionSeedDigest:seedDigest},catalog,store,now:'2026-12-18T00:00:00Z',fetchImpl:()=>{requests++;throw Error('No direct Reddit acquisition');}});
+ const row=map.get('campaign-reconciliation:portfolio').items[0];assert.equal(requests,0);assert.equal(row.state,'unavailable');assert.equal(row.failure,'REDDIT_OAUTH_REQUIRED');assert.equal(row.lastVerified.firstVerifiedAt,'2026-12-15T00:00:00Z');
 });
