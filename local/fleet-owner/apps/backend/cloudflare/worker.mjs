@@ -7,6 +7,7 @@ import { ownerEnvironment, productionSeedMatches, validDigest } from '../lib/hos
 import { syncStagingCollectorFeed } from './staging-collector-feed.mjs';
 import { collectorExchange } from './github-performance-exchange.mjs';
 import { ownerWorkspaceRoute } from './owner-workspaces.mjs';
+import { configuredArchives,ownerArchiveRoute } from './owner-archives.mjs';
 export { DashboardState, BrandState, AppStoreState } from './objects.mjs';
 
 // Cache only verified configuration and public JWKS state, never a principal
@@ -54,6 +55,8 @@ export default {
       const stagedRuntime = staging || production ? await env.DASHBOARD.getByName(env.OWNER_STORE_ID).runtime() : null;
       if (production && !productionSeedMatches(env, stagedRuntime)) return jsonResponse(503,{error:'Production import is pending'});
       if (staging && (!validDigest(stagingSeed) || env.SITE_HEALTH_WRITER_ROLE !== 'staging' || stagedRuntime?.stagingSeedDigest !== stagingSeed)) return jsonResponse(503,{error:'Staging import is pending'});
+      const archive = url.pathname.match(/^\/v1\/owner-archives\/(historical-evidence|current-sitemap-inventory)$/);
+      if(archive)return await ownerArchiveRoute(request,env,archive[1]);
       const workspace = url.pathname.match(/^\/v1\/owner-workspaces\/(scoreboard|app-store)$/);
       if (workspace) return await ownerWorkspaceRoute(request, env, workspace[1]);
       if (mountedApi || url.pathname === '/health' || url.pathname.startsWith('/v1/')) {
@@ -72,6 +75,8 @@ export default {
       if (production && request.method === 'GET' && asset.ok && asset.headers.get('content-type')?.includes('text/html')) {
         asset = new HTMLRewriter().on('head', {element(element) {
           element.append('<meta name="app-health-owner-workspaces" content="production">', {html:true});
+          const archives=configuredArchives(env);
+          if(archives.length)element.append(`<meta name="app-health-owner-archives" content="${archives.join(' ')}">`,{html:true});
         }}).transform(asset);
       }
       const headers = new Headers(asset.headers);

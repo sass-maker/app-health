@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -436,8 +437,11 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  assert.throws(()=>execFileSync(process.execPath,activationCommand,{cwd:packageRoot,encoding:'utf8',stdio:'pipe'}),/EEXIST/);
  assert.throws(()=>prepareProductionActivation({...activation,expectedRevision:2}),/Invalid production activation/);
  assert.throws(()=>prepareProductionActivation({...activation,collectors:{clarity:{enabled:false,schedule:true}}}),/collector policy/);
+ const historicalArchive=Buffer.from('synthetic historical archive bytes'),inventoryArchive=Buffer.from('synthetic inventory archive bytes');
+ const historicalDigest=createHash('sha256').update(historicalArchive).digest('hex'),inventoryDigest=createHash('sha256').update(inventoryArchive).digest('hex');
  const productionOptions={...options,bindings:{...options.bindings,SITE_HEALTH_WRITER_ROLE:'production-standby',
    OWNER_STORE_ID:productionId,SITE_HEALTH_PRODUCTION_SEED_DIGEST:productionSeed.digest,
+   SITE_HEALTH_HISTORICAL_ARCHIVE_SHA256:historicalDigest,SITE_HEALTH_SITEMAP_ARCHIVE_SHA256:inventoryDigest,
    SITE_HEALTH_PRODUCTION_COLLECTIONS:'1',CLARITY_API_TOKEN_FIXTURE:'synthetic-clarity-token'},r2Buckets:['EVIDENCE','COLLECTOR_TARGETS','COLLECTOR_EXCHANGE'],
    durableObjectsPersist:join(root,'production-objects'),r2Persist:join(root,'production-evidence')};
  let production=new Miniflare(productionOptions);
@@ -461,7 +465,20 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await (await productionRequest('/v1/projects/fixture/brand-evidence')).json()).profile.brandName,'Staged name');
    assert.equal((await productionWrite()).status,503);
    assert.equal((await productionRequest('/v1/owner-workspaces/scoreboard')).status,503);
-   assert.match(await (await productionRequest('/')).text(),/app-health-owner-workspaces/);
+   assert.match(await (await productionRequest('/')).text(),/app-health-owner-archives/);
+   const historicalKey=`migration/2026-12-18/historical-evidence-${historicalDigest}.tar.gz`,inventoryKey=`migration/2026-12-18/current-sitemap-inventory-${inventoryDigest}.tar.gz`;
+   await bucket.put(historicalKey,historicalArchive);await bucket.put(inventoryKey,inventoryArchive);
+   const archivePath='/api/dashboard/v1/owner-archives/historical-evidence';
+   assert.equal((await production.dispatchFetch(origin+archivePath)).status,401);
+   const archive=await productionRequest(archivePath);
+   assert.equal(archive.status,200);assert.equal(archive.headers.get('cache-control'),'private, no-store');assert.match(archive.headers.get('content-disposition'),/attachment/);
+   assert.deepEqual(Buffer.from(await archive.arrayBuffer()),historicalArchive);
+   assert.deepEqual(Buffer.from(await (await productionRequest('/api/dashboard/v1/owner-archives/current-sitemap-inventory')).arrayBuffer()),inventoryArchive);
+   assert.equal((await productionRequest(archivePath+'?key=other')).status,404);
+   assert.equal((await productionRequest('/'+historicalKey)).status,404);
+   await bucket.put(historicalKey,'damaged');assert.equal((await productionRequest(archivePath)).status,503);
+   await bucket.put(historicalKey,historicalArchive);
+
    const productionGet=await githubToken('production','GET',performanceTargetsPath);
    const productionPost=await githubToken('production','POST',performanceObservationsPath);
    assert.equal((await machineRequest(production,performanceTargetsPath,productionGet)).status,503);

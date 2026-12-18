@@ -98,4 +98,4 @@ GitHub OIDC. Actual measurements require the corresponding active environment an
 provider qualification. Technical SEO has a bounded public-probe workflow. Public sitemap inventory has a separate bounded credentialless workflow; historical Google inspection denominators are retained. Native-only signals, authenticated indexing follow-up,
 manual GEO/AI inputs and durable brand/community/brief collection have remaining
 acquisition gaps. The former native application MCP adapter is local. The runtime
-retains prior qualified evidence while a collector is unavailable.
+retains prior qualified evidence while a collector is unavailable. When the migration archive digests are configured, Review & backup also offers authenticated downloads of the historical Site Health evidence and the migrated sitemap inventory snapshot.

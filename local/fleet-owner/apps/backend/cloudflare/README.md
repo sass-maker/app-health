@@ -322,6 +322,19 @@ and observed timestamps. The Search surface shows current inventory separately
 from historical Google Page Indexing and URL Inspection cohorts. Authenticated
 Google inspection follow-up requires its own qualified provider collector.
 
+## Historical migration archives
+
+The verified production import can expose the two immutable, private migration
+archives through the owner-authenticated Review & backup menu. Set
+`SITE_HEALTH_HISTORICAL_ARCHIVE_SHA256` and `SITE_HEALTH_SITEMAP_ARCHIVE_SHA256`
+to the actual read-back digests. The exact archive keys are
+`migration/2026-12-18/historical-evidence-<sha256>.tar.gz` and
+`migration/2026-12-18/current-sitemap-inventory-<sha256>.tar.gz`.
+Each download requires owner authentication and a matched production seed,
+including read-only standby. The Worker verifies the digest and the 16 MiB
+object bound before returning private, no-store attachment bytes. These are
+migration snapshots; scheduled collector evidence is refreshed independently.
+
 ## Cutover and recovery sequence
 
 1. Finish every coverage gap above, required independent review and runtime tests.
