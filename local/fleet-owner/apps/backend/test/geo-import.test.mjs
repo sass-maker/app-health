@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
+import { outcomeProjection } from '../lib/dashboard-backend/outcome-projection.mjs';
 import { qualifyGeoPolicy,readGeoPolicy,qualifyGeoBatch,reserveGeoBatch,persistGeoBatch,completeGeoBatch,
   geoBatchKey,geoImportStatus,readGeoBatch,overlayHostedGeo } from '../cloudflare/geo-import.mjs';
 
@@ -15,7 +16,7 @@ const row={projectId,domain:rootDomain,name:'Fixture',observedAt:baselineAt,stat
  observations:root.queries.map(q=>({qid:q.id,query:q.text,kind:q.kind,class:'C',source:'web-search'})),
  topThree:{label:'GEO top-three rate',observedAt:baselineAt,value:0,series:[{observedAt:baselineAt,value:0}]},
  pageOne:{label:'GEO page-one rate',observedAt:baselineAt,value:0,series:[{observedAt:baselineAt,value:0}]}};
-const other={projectId:'other',domain:'other-public.net',observedAt:baselineAt,status:'top-three'};
+const other={projectId:'other',domain:'other-public.net',observedAt:baselineAt,status:'top-three',coverage:{scope:'legacy-panel',expected:2,observed:2,complete:true,observedAt:baselineAt}};
 const baseline={generatedAt:baselineAt,outcomes:{geoAwareness:[row,other]}};
 function input(day=date){return {format:'app-health.geo-root-batch.v1',policyDigest,date:day,observations:root.queries.map((q,i)=>({
  date:day,product:projectId,qid:q.id,query:q.text,source:'web-search',class:i===0?'A':i===1?'B':'C',
@@ -39,7 +40,7 @@ test('seed- and digest-bound policy accepts only current exact four-query roots'
  }
 });
 test('complete exact batches preserve observed URLs but reject partial, duplicate, unsafe, differing and invalid classes',()=>{
- assert.equal(qualify(input()).observations.length,4);
+ assert.equal(qualify(input()).observations.length,4);const reversed=input();reversed.observations.reverse();assert.equal(snapshotDigest(qualify(reversed)),snapshotDigest(qualify(input())));
  const values=[
   data=>data.observations.pop(),
   data=>data.observations[1]=data.observations[0],
@@ -79,6 +80,8 @@ test('reservation survives upload failure; atomic completion and exact immutable
  assert.deepEqual(await readGeoBatch(bucket,store,identity,seedDigest,date),batch);
  const projection=overlayHostedGeo(store,baseline,new Date(at+4*86_400_000).toISOString());
  assert.equal(projection.hostedGeo.state,'fresh');assert.equal(projection.hostedGeo.roots,1);assert.deepEqual(projection.hostedGeo.coverage,{expected:4,observed:4,complete:true});
+ const envelope=outcomeProjection(projection,'geo-awareness',{now:new Date(at+4*86_400_000).toISOString()}).source;assert.equal(envelope.state,'stale');assert.equal(envelope.rootBatch.state,'fresh');
+
  assert.deepEqual(projection.outcomes.geoAwareness[1],other);
  const current=projection.outcomes.geoAwareness[0];assert.deepEqual(current.classes,{A:1,B:1,C:2});
  assert.equal(current.topThree.value,25);assert.equal(current.pageOne.value,50);assert.equal(current.runCount,3);

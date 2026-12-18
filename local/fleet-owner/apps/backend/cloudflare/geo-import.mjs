@@ -94,19 +94,19 @@ export function qualifyGeoBatch(input, policy, policyDigest) {
     fail('Invalid root search batch');
   const expected = new Map(policy.roots.flatMap(root => root.queries.map(query => [`${root.projectId}|${query.id}`, { root, query }])));
   if (input.observations.length !== expected.size) fail('Root search batch must contain every current query');
-  const seen = new Set(), rows = [];
+  const submitted = new Map();
   for (const row of input.observations) {
     if (!exactKeys(row, 'class,date,notes,product,qid,query,source,top')) fail('Invalid organic search observation');
     const key = `${row.product}|${row.qid}`, entry = expected.get(key);
-    if (!idOk(row.product) || !idOk(row.qid) || !entry || seen.has(key) || row.query !== entry.query.text || row.date !== input.date || row.source !== 'web-search'
+    if (!idOk(row.product) || !idOk(row.qid) || !entry || submitted.has(key) || row.query !== entry.query.text || row.date !== input.date || row.source !== 'web-search'
       || !['A', 'B', 'C'].includes(row.class) || typeof row.notes !== 'string'
       || row.notes.trim().length < 20 || row.notes.length > 2000)
       fail('Incomplete, duplicate or mismatched root search observation');
     validateTop(row, entry.root.rootDomain);
-    seen.add(key); rows.push({ ...row });
+    submitted.set(key,{...row});
   }
   const batch = { format: input.format, ownerStoreId: policy.ownerStoreId, seedDigest: policy.seedDigest,
-    policyDigest, date: input.date, observations: rows.sort((a, b) => a.qid.localeCompare(b.qid)) };
+    policyDigest, date: input.date, observations: [...expected.keys()].map(key=>submitted.get(key)) };
   if (new TextEncoder().encode(JSON.stringify(batch)).length > geoBatchLimit) fail('Root search batch exceeds its size limit', 413);
   return batch;
 }

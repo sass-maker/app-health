@@ -18,6 +18,14 @@ export const OUTCOME_SOURCES = Object.freeze({
   'ai-awareness': 'ai',
 });
 
+function geoPanelCoverageAt(rows) {
+  const configured = rows.filter(row => row.coverage?.expected > 0);
+  if (!configured.length || configured.some(row => row.coverage.complete !== true
+    || !Number.isFinite(Date.parse(row.observedAt))
+    || Date.parse(row.coverage.observedAt) !== Date.parse(row.observedAt))) return null;
+  return new Date(Math.min(...configured.map(row => Date.parse(row.observedAt)))).toISOString();
+}
+
 export function outcomeProjection(projection, family, { receipt = null, now, latestPeriod = false, coverageObservedAt } = {}) {
   const outcomes = projection.outcomes ?? {};
   let rows = [];
@@ -99,6 +107,7 @@ export function outcomeProjection(projection, family, { receipt = null, now, lat
   } else {
     return null;
   }
+  if (family === 'geo-awareness' && projection.hostedGeo) coverageObservedAt = geoPanelCoverageAt(rows);
   return {
     schemaVersion: 'dashboard.owner-outcome.v1',
     generatedAt: projection.generatedAt,
