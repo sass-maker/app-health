@@ -1,12 +1,38 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@saas-maker/ui/components/button';
 import { PERFORMANCE_TARGET } from '../../../../backend/lib/dashboard-backend/performance-policy.mjs';
+import { ownerWorkspaceHosted } from '../../lib/owner-workspace';
 
 type MetricRun = { runId: string; state: 'running' | 'succeeded' | 'failed' | 'unavailable'; summary: string; progress?: { completed: number } | null };
 const pendingKey = 'site-health.performance-run';
 const apiBase = () => document.querySelector<HTMLMetaElement>('meta[name="dashboard-api-base"]')?.content ?? '/api/dashboard';
 
-export function PerformanceRefresh({ count, onMeasured }: { count: number; onMeasured: () => Promise<void> }) {
+type PerformanceRefreshProps={count:number;onMeasured:()=>Promise<void>};
+
+export function PerformanceRefresh(props:PerformanceRefreshProps){
+  return ownerWorkspaceHosted()?<HostedPerformanceRefresh {...props}/>:<LocalPerformanceRefresh {...props}/>;
+}
+
+function HostedPerformanceRefresh({count,onMeasured}:PerformanceRefreshProps){
+  const [refreshing,setRefreshing]=useState(false);
+  const [message,setMessage]=useState('');
+  async function reload(){
+    setRefreshing(true);setMessage('Loading latest cloud evidence…');
+    try{await onMeasured();setMessage('Latest accepted cloud evidence loaded.');}
+    catch(error){setMessage(error instanceof Error?error.message:'Evidence unavailable');}
+    finally{setRefreshing(false);}
+  }
+  return <div className="space-y-2">
+    <div className="flex flex-wrap items-center gap-2">
+      <Button variant="outline" asChild><a href="https://github.com/sass-maker/app-health/actions/workflows/fleet-production-performance.yml" target="_blank" rel="noopener noreferrer">Lighthouse workflow ↗</a></Button>
+      <Button variant="ghost" disabled={refreshing} onClick={()=>void reload()}>{refreshing?'Reloading…':'Reload readings'}</Button>
+    </div>
+    <p className="text-xs leading-5 text-muted-foreground">Weekly GitHub-hosted Lighthouse · {count} targets · {PERFORMANCE_TARGET.samplesPerPreset} runs per device</p>
+    {message&&<p role="status" aria-live="polite" className="max-w-xl text-sm leading-6">{message}</p>}
+  </div>;
+}
+
+function LocalPerformanceRefresh({ count, onMeasured }: PerformanceRefreshProps) {
   const [runId, setRunId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState('');
