@@ -309,10 +309,16 @@ function ratingSeries(points, observedAt, value) {
     .sort((left, right) => readingTime(left.observedAt) - readingTime(right.observedAt)).slice(-60);
 }
 
-export function newerCollectorRecords(current, incoming, family) {
-  const changed = Object.entries(incoming).filter(([key, row]) =>
-    !Object.hasOwn(current, key) || (readingTime(row.observedAt) > readingTime(current[key].observedAt)
-      && (family!=='search'||readingTime(row.period?.end)>=readingTime(current[key].period?.end))));
+export function newerCollectorRecords(current, incoming, family, now=new Date().toISOString()) {
+  const changed = Object.entries(incoming).filter(([key,row])=>{
+    if(!Object.hasOwn(current,key))return true;
+    if(family==='sitemap-inventory'){
+      try{qualifyStoredInventorySummary({projectId:row.projectId,surfaceUrl:row.surfaceUrl},current[key],now);}
+      catch{return true;}
+    }
+    return readingTime(row.observedAt)>readingTime(current[key].observedAt)
+      &&(family!=='search'||readingTime(row.period?.end)>=readingTime(current[key].period?.end));
+  });
   if (family === 'domains') {
     for (const [key, row] of changed) row.series = ratingSeries(current[key]?.series ?? [], row.observedAt, row.rating);
   }

@@ -124,7 +124,7 @@ export class DashboardState extends StoreState {
       const attempt = `cloud:staging-attempt:${family}`;
       const previous = this.store.getMetadata(attempt)?.value;
       if (previous && Date.parse(previous) >= Date.parse(finishedAt)) return false;
-      const merged = newerCollectorRecords(this.store.getMetadata(key)?.value ?? {}, records, family);
+      const merged = newerCollectorRecords(this.store.getMetadata(key)?.value ?? {}, records, family, this.now());
       if (merged) this.store.setMetadata(key, merged, { now: finishedAt });
       if(family==='sitemap-inventory'){const accepted=merged??this.store.getMetadata(key)?.value??{};
         acceptInventory(this.store,Object.entries(accepted).filter(([key])=>Object.hasOwn(records,key)).map(([,row])=>row));}

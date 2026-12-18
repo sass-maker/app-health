@@ -1,5 +1,7 @@
 const namespace='http://www.sitemaps.org/schemas/sitemap/0.9';
 const xmlNamespace='http://www.w3.org/XML/1998/namespace';
+const xmlnsNamespace='http://www.w3.org/2000/xmlns/';
+const protocolElements=new Set(['urlset','sitemapindex','url','sitemap','loc']);
 const predefined={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"};
 const syntax=()=>{throw new Error('Invalid sitemap XML');};
 function decode(value){
@@ -71,15 +73,15 @@ export function parseSitemapXml(xml,{signal,deadline=Infinity}={}){
     }
     const parent=stack.at(-1),ns=Object.create(parent?.ns??null);if(!parent)ns.xml=xmlNamespace;
     for(const [attr,value] of attributes){
-      if(attr==='xmlns')ns['']=value;
-      else if(attr.startsWith('xmlns:')){const prefix=attr.slice(6);if(!value||prefix==='xmlns'||prefix==='xml'&&value!==xmlNamespace)syntax();Object.defineProperty(ns,prefix,{value,enumerable:true});}
+      if(attr==='xmlns'){if(value===xmlNamespace||value===xmlnsNamespace)syntax();ns['']=value;}
+      else if(attr.startsWith('xmlns:')){const prefix=attr.slice(6);if(!value||prefix==='xmlns'||value===xmlnsNamespace||(prefix==='xml')!==(value===xmlNamespace))syntax();Object.defineProperty(ns,prefix,{value,enumerable:true});}
     }
     const attrNames=new Set();for(const attr of attributes.keys())if(attr!=='xmlns'&&!attr.startsWith('xmlns:')){const {uri,local}=expanded(attr,ns,true),key=`${uri}\0${local}`;if(attrNames.has(key))syntax();attrNames.add(key);}
     const element=expanded(qualified,ns),frame={name:qualified,ns};
     if(!root){if(!['urlset','sitemapindex'].includes(element.local)||!['',namespace].includes(element.uri))syntax();root=element;frame.root=true;}
     else if(parent?.root&&element.uri===root.uri){if(element.local!==(root.local==='urlset'?'url':'sitemap'))syntax();frame.entry=true;frame.loc=null;}
     else if(parent?.entry&&element.uri===root.uri&&element.local==='loc'){frame.location=true;frame.text='';}
-    else if(parent?.location||(['',namespace].includes(element.uri)||!qualified.includes(':')&&(parent?.root||parent?.entry))&&['urlset','sitemapindex','url','sitemap','loc'].includes(element.local))syntax();
+    else if(parent?.location||protocolElements.has(element.local)&&(['',namespace].includes(element.uri)||parent?.root||parent?.entry))syntax();
     stack.push(frame);if(selfClosing)close(qualified);
   }
   check();if(!root||!rootClosed||stack.length)syntax();

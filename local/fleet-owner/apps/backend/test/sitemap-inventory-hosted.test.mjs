@@ -8,9 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { collectInventoryTarget } from '../../../scripts/run-sitemap-inventory.mjs';
 import { reserveInventory,completeInventory,pinInventory,acceptInventory,inventoryPruneCandidates,beginInventoryPrune,finishInventoryPrune } from '../cloudflare/inventory-registry.mjs';
 import { validateInventoryArtifact,inventoryArtifactDigest } from '../cloudflare/sitemap-inventory.mjs';
-import { overlayStagingObservations } from '../cloudflare/staging-collector-feed.mjs';
+import { overlayStagingObservations,newerCollectorRecords,qualifiedCollectorFeed } from '../cloudflare/staging-collector-feed.mjs';
 import { readinessObservations } from '../lib/dashboard-backend/readiness.mjs';
-import { qualifyObservation } from '../lib/dashboard-backend/measurement-contract.mjs';
+import { qualifyObservation,measurementContextText } from '../lib/dashboard-backend/measurement-contract.mjs';
 import { parseSitemapXml } from '../lib/sitemap-xml.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 
@@ -89,10 +89,22 @@ test('malformed persisted inventory summaries cannot suppress a newer qualified 
   const malformed={...target,observedAt:'not a timestamp',total:-1,sitemapCount:1,complete:true,provenance:'migration-public-probe',archiveDigest:'1'.repeat(64),fingerprint:'2'.repeat(64)};
   const latest={...target,observedAt:timestamp,total:7,sitemapCount:1,complete:true,artifactDigest:'3'.repeat(64),fingerprint:'4'.repeat(64)};
   const payload={generatedAt:timestamp,outcomes:{indexCoverage:[{projectId:target.projectId,domain:target.surfaceUrl,indexCoverage:{hostedInventory:malformed,total:null,indexedPercentage:null,observedAt:null}}]}};
-  const withLive=overlayStagingObservations({getMetadata:key=>key.endsWith(':sitemap-inventory')?{value:{[`${target.projectId}:${target.surfaceUrl}`]:latest}}:null},payload,timestamp);
+  const identity='production-fixture',seedDigest='5'.repeat(64),family='sitemap-inventory',recordKey=`${target.projectId}:${target.surfaceUrl}`;
+  const accepted=qualifiedCollectorFeed({format:'app-health.production-observations.v1',stageId:identity,seedDigest,family,finishedAt:timestamp,rows:[latest]},{stageId:identity,seedDigest,targets:{[family]:[target]}},timestamp);
+  for(const prior of [{...latest,observedAt:'invalid'},{...latest,observedAt:'2030-01-01T00:00:00Z'},{...latest,total:-1}]){
+    const merged=newerCollectorRecords({[recordKey]:prior},accepted.records,family,timestamp);
+    assert.equal(merged[recordKey].total,7);
+    const qualified=overlayStagingObservations({getMetadata:key=>key.endsWith(':sitemap-inventory')?{value:merged}:null},payload,timestamp);
+    assert.equal(qualified.outcomes.indexCoverage[0].indexCoverage.hostedInventory.total,7);
+  }
+  const withLive=overlayStagingObservations({getMetadata:key=>key.endsWith(':sitemap-inventory')?{value:accepted.records}:null},payload,timestamp);
   assert.equal(withLive.outcomes.indexCoverage[0].indexCoverage.hostedInventory.total,7);
   const missing=overlayStagingObservations({getMetadata:()=>null},payload,timestamp);
   assert.equal(missing.outcomes.indexCoverage[0].indexCoverage.hostedInventory,undefined);
   const reading=readinessObservations([{id:target.projectId,name:'Fixture',audience:'public',status:'active',lifecycle:{status:'active'}}],withLive).find(row=>row.id.startsWith('indexCoverage:inventory:'));
   assert.equal(qualifyObservation(reading,timestamp).measurement.state,'missing');assert.match(reading.gap,/No fingerprint-matched/);
+  const partial=structuredClone(withLive);Object.assign(partial.outcomes.indexCoverage[0].indexCoverage,{total:5,indexed:1,checked:1,inventoryObservedAt:'2026-12-17T00:00:00Z'});
+  const partialReading=readinessObservations([{id:target.projectId,name:'Fixture',audience:'public',status:'active',lifecycle:{status:'active'}}],partial).find(row=>row.id.startsWith('indexCoverage:inventory:'));
+  const qualifiedPartial=qualifyObservation(partialReading,timestamp);assert.equal(qualifiedPartial.measurement.state,'missing');assert.equal(qualifiedPartial.context.denominator,5);
+  assert.match(measurementContextText(qualifiedPartial),/historical sitemap inventory/);assert.doesNotMatch(measurementContextText(qualifiedPartial),/current sitemap inventory/);
 });

@@ -195,7 +195,8 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
   const seen = new Set();
   const queue = [];
   let truncated = false;
-  async function document(url) {
+  const diagnosticUrl=value=>{try{const parsed=new URL(value);return `${parsed.origin}${parsed.pathname}`;}catch{return `https://${host}/`;}};
+  async function document(url,{fatalUtf8=true}={}) {
     const safe = safeUrl(url, host);
     if (!safe) throw new Error('Sitemap URL is outside canonical HTTPS host');
     const response = await fetchImpl(safe.href, { method: 'GET', redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) });
@@ -205,18 +206,21 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
     let bytes = 0;
     if (response.body?.getReader) {
       const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8',{fatal:true});
+      const decoder = new TextDecoder('utf-8',{fatal:fatalUtf8});
       try { while (true) { const chunk = await reader.read(); if (chunk.done) break; bytes += chunk.value.byteLength; if (bytes > maxBytes) throw new Error('Response exceeds byte limit'); value += decoder.decode(chunk.value, { stream: true }); } value += decoder.decode(); } finally { await reader.cancel(); }
-    } else if(typeof response.arrayBuffer==='function'){const data=await response.arrayBuffer();if(data.byteLength>maxBytes)throw new Error('Response exceeds byte limit');value=new TextDecoder('utf-8',{fatal:true}).decode(data);}
+    } else if(typeof response.arrayBuffer==='function'){const data=await response.arrayBuffer();if(data.byteLength>maxBytes)throw new Error('Response exceeds byte limit');value=new TextDecoder('utf-8',{fatal:fatalUtf8}).decode(data);}
     else { value = await response.text(); if (Buffer.byteLength(value) > maxBytes) throw new Error('Response exceeds byte limit'); }
     return value;
   }
   if (sitemapUrl) queue.push({ url: sitemapUrl, depth: 0 });
   else {
     try {
-      const robots = await document(`https://${host}/robots.txt`);
+      const robotsUrl=`https://${host}/robots.txt`;
+      const robots = await document(robotsUrl,{fatalUtf8:false});
       for (const line of robots.split(/\r?\n/)) {
-        const match = line.match(/^\s*Sitemap:\s*(\S+)/i);
+        const directive=line.split('#',1)[0];
+        if(directive.includes('\ufffd')){failures.push({url:robotsUrl,reason:'Invalid robots.txt discovery encoding'});continue;}
+        const match = directive.match(/^\s*Sitemap:\s*(\S+)/i);
         if (match && safeUrl(match[1], host)) queue.push({ url: match[1], depth: 0 });
       }
     } catch { /* robots is optional; the bounded conventional sitemap is next. */ }
@@ -225,7 +229,7 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
   while (queue.length && !signal?.aborted && Date.now()<=deadline) {
     const entry = queue.shift();
     const url = safeUrl(entry.url, host)?.href;
-    if (!url) { failures.push({ url: entry.url, reason: 'Outside canonical sitemap host' }); continue; }
+    if (!url) { failures.push({ url: `https://${host}/`, reason: 'Outside canonical sitemap host' }); continue; }
     if (seen.has(url)) continue;
     if (seen.size >= maxRequests || entry.depth > maxDepth) { truncated = true; continue; }
     seen.add(url);
@@ -235,18 +239,18 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
       for (const location of locations) {
         let page;try{page=new URL(location);}catch{/* Invalid locations are incomplete inventory evidence. */}
         if(!page||!/^https?:\/\/[^/]/i.test(location)||page.username||page.password||!page.hostname||/[\\]|%(?![a-f0-9]{2})/i.test(location)){
-          failures.push({url:location.slice(0,500),reason:'Malformed sitemap URL'});continue;
+          failures.push({url:diagnosticUrl(url),reason:'Malformed sitemap URL'});continue;
         }
         const safe = safeUrl(location, host);
         if (isIndex) {
           if (safe) queue.push({ url: safe.href, depth: entry.depth + 1 });
-          else failures.push({ url: location.slice(0, 500), reason: 'Outside canonical sitemap host' });
+          else failures.push({ url: diagnosticUrl(url), reason: 'Outside canonical sitemap host' });
         } else if(safe&&urlInCoverageScope(safe.href,target.surfaceUrl)){
           if(urls.size>=maxUrls&&!urls.has(safe.href))truncated=true;
           else urls.add(safe.href);
         }
       }
-    } catch (error) { failures.push({ url, reason: error.message }); }
+    } catch (error) { failures.push({ url:diagnosticUrl(url), reason: error.message }); }
   }
   const sorted = [...urls].sort();
   return { urls: sorted, observedAt: now, complete: failures.length === 0 && !truncated && !signal?.aborted && Date.now()<=deadline && seen.size > 0,
