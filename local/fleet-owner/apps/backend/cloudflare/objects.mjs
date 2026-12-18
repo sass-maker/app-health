@@ -63,7 +63,7 @@ export class DashboardState extends StoreState {
     }
     return null;
   }
-  applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt }) {
+  applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt, resultCount=Object.keys(records).length }) {
     return this.transaction(() => {
       const runtime = this.runtime();
       const expectedSeed = hostedCollectorSeed(this.env, runtime);
@@ -76,13 +76,14 @@ export class DashboardState extends StoreState {
       const merged = newerCollectorRecords(this.store.getMetadata(key)?.value ?? {}, records, family);
       if (merged) this.store.setMetadata(key, merged, { now: finishedAt });
       this.store.setMetadata(attempt, finishedAt, { now: finishedAt });
-      const resultCount = Object.keys(records).length;
+      const tier=ownerEnvironment(this.env.OWNER_STORE_ID);
+      const label=tier==='production'?'Production':'Staging';
       recordRefreshReceipt(this.store, {
-        family: OUTCOME_SOURCES[family], scope: 'portfolio', runId: `staging-${family}-${Date.parse(finishedAt)}`,
+        family: OUTCOME_SOURCES[family], scope: 'portfolio', runId: `${tier}-${family}-${Date.parse(finishedAt)}`,
         state: !targetCount ? 'unavailable' : resultCount < targetCount ? 'failed' : 'succeeded',
         startedAt: finishedAt, finishedAt, resultCount,
-        ...(resultCount < targetCount ? { code: 'STAGING_COLLECTION_INCOMPLETE' } : {}),
-        summary: `Staging runner returned ${resultCount} of ${targetCount} targets`,
+        ...(resultCount < targetCount ? { code: `${tier.toUpperCase()}_COLLECTION_INCOMPLETE` } : {}),
+        summary: `${label} runner returned ${resultCount} of ${targetCount} targets`,
       });
       return true;
     });
@@ -215,10 +216,10 @@ export class DashboardState extends StoreState {
     const payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.store, baseline, this.now()) : baseline;
     let clarityByProject=payload.clarityByProject??{};
     if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.store,this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}
-    const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.store,this.env.EVIDENCE,projections.projects):{observations:[],authoritativeSources:[]};
+    const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.store,this.env.EVIDENCE,projections.projects,payload.readinessObservations??[]):[];
     if (url.pathname === '/v1/readiness') return jsonResponse(200, buildReadinessProjection({ ...projections,
       uiCoverage: runtime?.uiLibrary ? (await readEvidence(this.env.EVIDENCE, runtime.uiLibrary, 'ui-library')).payload.coverage : null,
-      generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...(payload.readinessObservations ?? []).filter(row=>!httpEvidence.authoritativeSources.includes(row.source)),...httpEvidence.observations] }));
+      generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...httpEvidence] }));
     const outcome = url.pathname.match(/^\/v1\/outcomes\/(domains|search|seo-audit|geo-awareness|ai-awareness|performance)$/);
     if (outcome) return jsonResponse(200, outcomeProjection(payload, outcome[1], {
       receipt: readRefreshReceipt(this.store, OUTCOME_SOURCES[outcome[1]]), now: this.now(),

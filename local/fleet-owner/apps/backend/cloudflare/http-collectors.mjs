@@ -102,22 +102,37 @@ export function commitBatchPublication({store,database,job,publication,now}) {
     const current=store.getMetadata(`cloud:source:${job.family}`)?.value?.digest??null;
     if(current!==publication.previousDigest)throw Object.assign(new Error('Collector evidence changed during publication'),{code:'PUBLICATION_REVISION_CONFLICT'});
     store.setMetadata(`cloud:source:${job.family}`,publication.reference,{now});
+    store.setMetadata(`cloud:source-projects:${job.family}`,Object.keys(publication.snapshot.records),{now});
   }
   const digest=publication.reference?.digest??snapshotDigest(publication.rows.map(r=>({projectId:r.projectId,digest:r.reference?.digest??null,error:r.error?.code??null})));
   database.prepare('INSERT INTO _cloud_publications(job_id,batch_id,digest,published_at) VALUES (?,?,?,?)').run(job.runId,batchId,digest,now);
   return {duplicate:false};
 }
-export async function httpReadinessObservations(store,bucket,projects){
-  const observations=[],authoritativeSources=new Set();
+export async function httpReadinessObservations(store,bucket,projects,seeded=[]){
+  const observations=[],authoritativeKeys=new Set(),failedKeys=new Set();
+  const key=row=>`${row.projectId}\0${row.source}`;
   for(const family of ['usage','provider-revenue']){
     if(!store.getMetadata(`cloud:source:${family}`)?.value)continue;
     let snapshot;
     try{snapshot=await sourceSnapshot(store,bucket,family);}
-    catch{snapshot=(family==='usage'?usageFailureSnapshot:providerRevenueFailureSnapshot)(projects);}
-    const rows=(family==='usage'?usageObservations:providerRevenueObservations)(projects,snapshot);
-    rows.forEach(row=>authoritativeSources.add(row.source));observations.push(...rows);
+    catch{
+      const covered=new Set(store.getMetadata(`cloud:source-projects:${family}`)?.value??[]);
+      snapshot=(family==='usage'?usageFailureSnapshot:providerRevenueFailureSnapshot)(projects.filter(project=>covered.has(project.id)));
+    }
+    const attempted=projects.filter(project=>Object.hasOwn(snapshot?.records??{},project.id));
+    const rows=(family==='usage'?usageObservations:providerRevenueObservations)(attempted,snapshot);
+    for(const row of rows){
+      authoritativeKeys.add(key(row));
+      if(snapshot.records[row.projectId]?.status==='failed')failedKeys.add(key(row));
+      observations.push(row);
+    }
   }
-  return {observations,authoritativeSources:[...authoritativeSources]};
+  const retained=seeded.filter(row=>failedKeys.has(key(row))&&row.value!=null);
+  const retainedKeys=new Set(retained.map(key));
+  return [...seeded.filter(row=>!authoritativeKeys.has(key(row))),
+    ...retained.map(row=>({...row,value:null,qualification:'unknown',status:'retained',
+      gap:`Refresh unavailable; last-known seeded ${row.value} ${row.unit??''} observed ${row.observedAt??'at an unknown date'}. ${row.gap??''}`.slice(0,1600)})),
+    ...observations.filter(row=>!retainedKeys.has(key(row)))];
 }
 export async function liveClarityProjection(store,bucket,projectId,runtime,now,registry=null){
   registry??=await clarityRegistry(bucket,runtime);

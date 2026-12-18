@@ -11,7 +11,7 @@ import {clarityPolicy} from './fixtures/cloudflare/policy.mjs';
 const origin='https://dashboard.fixture.example',issuer='https://fixture.cloudflareaccess.com';
 const project=id=>({id,name:id,status:'active',lifecycle:{status:'active'},audience:'internal',purposeCategories:['personal-use'],domains:[],family:id});
 const deferred=()=>{let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};};
-async function harness({projects=[project('fixture')],role='active',token=true,collectors={usage:{enabled:true},clarity:{enabled:true},'provider-revenue':{enabled:true}}}={}){
+async function harness({projects=[project('fixture')],role='active',token=true,seeded=[],collectors={usage:{enabled:true},clarity:{enabled:true},'provider-revenue':{enabled:true}}}={}){
  const root=await mkdtemp(join(tmpdir(),'site-health-publication-')),bundle=join(root,'worker.mjs');
  await build({entryPoints:['apps/backend/test/fixtures/cloudflare/worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
  const keys=await generateKeyPair('RS256'),jwk=await exportJWK(keys.publicKey);jwk.kid='fixture';
@@ -47,7 +47,7 @@ async function harness({projects=[project('fixture')],role='active',token=true,c
  const api=async(path,body)=>{const response=await mf.dispatchFetch(origin+'/api/dashboard'+path,{method:body===undefined?'GET':'POST',headers:{'cf-access-jwt-assertion':auth,...(body===undefined?{}:{origin,'content-type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});return {status:response.status,body:await response.json()};};
  let bucket=await mf.getR2Bucket('EVIDENCE');
  const evidence=(family,payload)=>writeEvidence(bucket,{schema:'site-health.cloud-evidence.v1',family,source:'synthetic-fixture',provenance:'source-observation',observedAt:state.clock,payload});
- const manifest={catalog:await evidence('catalog',{projects,collections:[]}),dashboard:await evidence('dashboard',{generatedAt:state.clock,outcomes:{domains:[],search:[],performance:[],seoAudit:[],geoAwareness:[],aiAwareness:[]},readinessObservations:[]}),clarityPolicy:await evidence('policy',clarityPolicy(projects)),uiLibrary:await evidence('ui-library',{siteHealth:{total:3,current:2,stale:1},projects:[],coverage:null}),capabilities:await evidence('capabilities',{skills:[],sources:{}}),spend:await evidence('spend',{state:'not-measured'}),collectors};
+ const manifest={catalog:await evidence('catalog',{projects,collections:[]}),dashboard:await evidence('dashboard',{generatedAt:state.clock,outcomes:{domains:[],search:[],performance:[],seoAudit:[],geoAwareness:[],aiAwareness:[]},readinessObservations:seeded}),clarityPolicy:await evidence('policy',clarityPolicy(projects)),uiLibrary:await evidence('ui-library',{siteHealth:{total:3,current:2,stale:1},projects:[],coverage:null}),capabilities:await evidence('capabilities',{skills:[],sources:{}}),spend:await evidence('spend',{state:'not-measured'}),collectors};
  await rpc('test','metadata',{key:'test:clock',value:state.clock});await rpc('configureRuntime',manifest);
  const clock=async value=>{state.clock=value;await rpc('test','metadata',{key:'test:clock',value});};
  const wait=async id=>{for(let i=0;i<500;i++){const run=(await api('/v1/metric-runs/'+id)).body;if(run.state!=='running')return run;if(run.phase==='queued')await rpc('runAlarm');await new Promise(done=>setTimeout(done,10));}throw new Error('Synthetic collector did not finish');};
@@ -70,6 +70,27 @@ test('actual dashboard polling completes queued durable HTTP batches and publish
    await f.bucket.put(`evidence/dashboard/${f.manifest.dashboard.digest}.json`,'{}');
    for(const path of ['/v1/ui-library','/v1/capabilities','/v1/spend','/v1/projects/project-0/clarity'])assert.equal((await f.api(path)).status,200,path);
    assert.equal((await f.api('/v1/outcomes/search')).status,503);
+ }finally{await f.close();}
+});
+test('first project HTTP refresh preserves untouched seeded projects and distinguishes failed attempts',async()=>{
+ const observedAt=new Date().toISOString(),window=`${new Date(Date.parse(observedAt)-30*86400000).toISOString()} to ${observedAt}`;
+ const seeded=['alpha','beta'].flatMap(projectId=>[
+   {projectId,id:'monthly-browser-proxy',label:'Browser proxy',value:9,unit:'browsers',observedAt,window,qualification:'proxy',source:'app-health.browser-report',status:'available'},
+   {projectId,id:'provider-revenue:0',label:'Seeded provider',value:9,unit:'USD minor units',observedAt,window,qualification:'proxy',source:'app-health.provider-revenue',status:'available'},
+ ]);
+ const f=await harness({projects:[project('alpha'),project('beta')],seeded});try{
+   f.state.visitors=20;
+   for(const family of ['usage','provider-revenue']){const run=await f.api('/v1/metric-runs',{family,scope:'project',projectId:'alpha'});await f.wait(run.body.runId);}
+   const evidence=async id=>(await f.api('/v1/readiness')).body.projects.find(row=>row.id===id).evidence;
+   assert.equal((await evidence('alpha')).find(row=>row.id==='monthly-browser-proxy').value,20);
+   assert.equal((await evidence('beta')).find(row=>row.id==='monthly-browser-proxy').value,9);
+   assert.equal((await evidence('beta')).find(row=>row.id==='provider-revenue:0').value,9);
+   f.state.fail.add('beta');
+   for(const family of ['usage','provider-revenue']){const run=await f.api('/v1/metric-runs',{family,scope:'project',projectId:'beta'});await f.wait(run.body.runId);}
+   const beta=await evidence('beta');
+   assert.equal(beta.find(row=>row.id==='monthly-browser-proxy').value,null);
+   assert.match(beta.find(row=>row.id==='monthly-browser-proxy').gap,/last-known seeded 9/);
+   assert.match(beta.find(row=>row.id==='provider-revenue:0').gap,/last-known seeded 9/);
  }finally{await f.close();}
 });
 test('partial failed HTTP refresh retains prior values and dates while reporting failure; typed corruption stays isolated',async()=>{

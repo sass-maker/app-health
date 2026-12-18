@@ -68,6 +68,22 @@ function median(values) {
 
 export function boundedStagingBatch(feed, records) {
   const overhead = Buffer.byteLength(JSON.stringify({ ...feed, rows: [] }));
+  if(feed.family==='search'){
+    // Every target's comparable core window comes before variable-size details.
+    const accepted=records.map(row=>({...row,dailySeries:[],searchTerms:[],indexInspection:null,
+      searchTermSample:row.searchTermSample?{...row.searchTermSample,retainedRows:0}:null}));
+    let bytes=Buffer.byteLength(JSON.stringify({...feed,rows:accepted}));
+    if(bytes>collectorFeedLimit)throw new Error('Core Search Console observations exceed the feed bound');
+    for(const fields of [['indexInspection'],['dailySeries'],['searchTerms','searchTermSample']]){
+      for(let index=0;index<accepted.length;index++){
+        const previous=accepted[index];
+        const next={...previous,...Object.fromEntries(fields.map(field=>[field,records[index][field]]))};
+        const delta=Buffer.byteLength(JSON.stringify(next))-Buffer.byteLength(JSON.stringify(previous));
+        if(bytes+delta<=collectorFeedLimit){accepted[index]=next;bytes+=delta;}
+      }
+    }
+    return {count:accepted.length,encoded:JSON.stringify({...feed,rows:accepted})};
+  }
   const accepted = [];
   let bytes = overhead;
   for (const row of records) {

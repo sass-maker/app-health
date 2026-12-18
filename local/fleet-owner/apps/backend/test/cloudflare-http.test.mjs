@@ -21,13 +21,14 @@ import { collectorFeedLimit, overlayStagingObservations, qualifiedCollectorFeed 
 import { collectorAudience, performanceObservationsPath, performanceTargetsPath } from '../cloudflare/github-performance-exchange.mjs';
 import { createWorkspace, SCORE_CATEGORIES } from '../../web/src/features/readiness/scoreboard.ts';
 import { emptyWorkspace } from '../../web/src/features/app-store/domain.ts';
-import { prepareProductionSeed } from '../cloudflare/staging-seed.mjs';
+import { prepareProductionSeed, prepareStagingSeed } from '../cloudflare/staging-seed.mjs';
 import { prepareProductionActivation } from '../cloudflare/production-activation.mjs';
 import { migrationBundle } from '../lib/store-snapshot.mjs';
 import { boundedStagingBatch } from '../../../scripts/run-staging-collector.mjs';
 const origin='https://dashboard.fixture.example',issuer='https://fixture.cloudflareaccess.com',owner='owner@fixture.example';
-const project={id:'fixture',name:'Fixture',lifecycle:{status:'active'},status:'active',audience:'internal',purposeCategories:['personal-use'],domains:[],family:'fixture'};
+const project={id:'fixture',name:'Fixture',lifecycle:{status:'active'},status:'active',audience:'public',purposeCategories:['personal-use'],publicListing:'maintained',domains:['fixture.example'],family:'fixture'};
 const packageRoot=fileURLToPath(new URL('../../../',import.meta.url));
+const reportingPeriod=(observedAt,previous=false)=>{const day=Date.parse(`${observedAt.slice(0,10)}T00:00:00.000Z`);const end=day-(3+(previous?28:0))*86400000+86400000-1;return {start:new Date(end-28*86400000+1).toISOString(),end:new Date(end).toISOString()};};
 
 test('staging overlay preserves newer seeded history and compares performance presets independently',()=>{
  const now='2026-12-17T12:00:00.000Z', measured='2026-12-16T12:00:00.000Z', seeded='2026-12-15T18:00:00.000Z';
@@ -56,9 +57,9 @@ test('staging overlay preserves newer seeded history and compares performance pr
 test('staging publication keeps complete Search Console rows under its byte limit',()=>{
  const rows=Array.from({length:100},(_,idx)=>({projectId:`fixture-${idx}`,indexInspection:{state:'indexed'},searchTerms:[{query:'a'.repeat(6500)}]}));
  const batch=boundedStagingBatch({family:'search'},rows);
- assert.ok(batch.count>0 && batch.count<rows.length);
+ assert.equal(batch.count,rows.length);
  assert.ok(Buffer.byteLength(batch.encoded)<=collectorFeedLimit);
- assert.deepEqual(JSON.parse(batch.encoded).rows,rows.slice(0,batch.count));
+ assert.deepEqual(JSON.parse(batch.encoded).rows.map(row=>row.projectId),rows.map(row=>row.projectId));
 });
 
 test('staging Search Console terms retain only landing links in the qualified target scope',()=>{
@@ -68,7 +69,7 @@ test('staging Search Console terms retain only landing links in the qualified ta
  const term=landingPage=>({query:'documentation',landingPage,impressions:10,clicks:0,ctr:0,position:5});
  const result=qualifiedCollectorFeed({format:'app-health.staging-observations.v1',stageId,seedDigest,finishedAt:observedAt,family:'search',
    rows:[{...target,property:'sc-domain:fixture.example',observedAt,impressions:10,clicks:0,ctr:0,position:5,
-     period:{start:'2026-11-01T00:00:00.000Z',end:'2026-11-28T23:59:59.000Z'},
+     period:reportingPeriod(observedAt),
      searchTerms:[term('https://fixture.example/docs/guide'),term('https://fixture.example/sibling/'),term('https://other.example/docs/guide')]}]},
  {stageId,seedDigest,targets:{search:[target]}},observedAt);
  assert.deepEqual(Object.values(result.records)[0].searchTerms.map(row=>row.landingPage),['https://fixture.example/docs/guide',null,null]);
@@ -104,7 +105,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
      repository:'sass-maker/app-health',repository_id:'1306418865',repository_owner:'sass-maker',repository_owner_id:'305889503',
      ref:'refs/heads/main',ref_type:'branch',environment:`fleet-${tier}`,event_name:'schedule',runner_environment:'github-hosted',
      workflow_ref:`sass-maker/app-health/.github/workflows/${tier==='staging'?'fleet-staging-collectors.yml':'fleet-production-performance.yml'}@refs/heads/main`,
-     iat:now,nbf:now,exp:now+300,jti:'synthetic-fixture-jti',...claims}).setProtectedHeader({alg:'RS256',kid:'fixture'}).sign(keys.privateKey);
+     iat:now,nbf:now-600,exp:now+300,jti:'synthetic-fixture-jti',...claims}).setProtectedHeader({alg:'RS256',kid:'fixture'}).sign(keys.privateKey);
  };
  const machineRequest=(mf,path,assertion,init={})=>mf.dispatchFetch(origin+path,{...init,
    headers:{authorization:`Bearer ${assertion}`,...init.headers}});
@@ -192,8 +193,8 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const document=(family,payload)=>({schema:'site-health.cloud-evidence.v1',family,source:'synthetic',provenance:'source-observation',observedAt,payload});
  const evidencePath=join(root,'evidence.json'), seedPath=join(root,'seed.json');
  const evidence={
-   catalog:document('catalog',{projects:[project],collections:[]}),
-   dashboard:document('dashboard',{generatedAt:observedAt,outcomes:{
+   catalog:document('catalog',{projects:[project],collections:[],catalogRevision:'a'.repeat(64),collectorTargets:{domains:['fixture.example'],search:[{projectId:'fixture',surfaceUrl:'https://fixture.example/',explicit:false}],performance:[{projectId:'fixture',url:'https://fixture.example/'}]}}),
+   dashboard:document('dashboard',{generatedAt:observedAt,catalogRevision:'a'.repeat(64),outcomes:{
      domains:[{domain:'fixture.example',observedAt,projects:[{projectId:'fixture'}],signal:{value:30,observedAt}}],
      search:[{projectId:'fixture',surfaceUrl:'https://fixture.example/',observedAt}],
      performance:[{projectId:'fixture',name:'Fixture',audience:'public',url:'https://fixture.example/',observedAt},
@@ -222,6 +223,12 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const stageRequest=(path,headers={})=>stage.dispatchFetch(origin+path,{headers:{'cf-access-jwt-assertion':auth,...headers}});
  const schedule=()=>stage.dispatchFetch('http://localhost/__test-scheduled');
  const seed=JSON.parse(await readFile(seedPath,'utf8'));
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,{...seed.evidence,dashboard:{...seed.evidence.dashboard,payload:null}}),/runtime evidence/);
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,{...seed.evidence,dashboard:{...seed.evidence.dashboard,payload:{...seed.evidence.dashboard.payload,catalogRevision:'b'.repeat(64)}}}),/catalog revision/);
+ const unauthorizedEvidence=structuredClone(seed.evidence);
+ unauthorizedEvidence.dashboard.payload.outcomes.performance[0].audience='public';
+ unauthorizedEvidence.catalog.payload.projects[0].audience='internal';
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,unauthorizedEvidence),/contradict catalog/);
  const [stagedEvent]=seed.migration.stores.dashboard.tables.find(table=>table.name==='events').rows;
  assert.equal(stagedEvent.idempotency_key,'staging-fixture');
  assert.equal(Object.hasOwn(stagedEvent,'mission_id'),false);
@@ -261,8 +268,8 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    await putFeed('domains',[{domain:'fixture.example',rating:50,observedAt:current}],'0'.repeat(64));
    await putFeed('performance',[{...performanceRow,mobile:{...performanceRow.mobile,samples:4}}]);
    const searchReading={...targets.targets.search[0],observedAt:current,impressions:15,clicks:0,ctr:0,position:3,
-     period:{start:'2026-10-01T00:00:00.000Z',end:'2026-10-28T23:59:59.999Z'},
-     previousPeriod:{start:'2026-09-03T00:00:00.000Z',end:'2026-09-30T23:59:59.999Z',metrics:[{label:'Search clicks',value:4}]},
+     period:reportingPeriod(current),
+     previousPeriod:{...reportingPeriod(current,true),metrics:[{label:'Search clicks',value:4}]},
      searchTermSample:{requestedRowLimit:5000,returnedRows:3,retainedRows:0,rowLimitReached:false}};
    await putFeed('search',[{...searchReading,property:'sc-domain:other.example'}]);
    assert.equal((await schedule()).status,204);
@@ -326,8 +333,15 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await machinePost({...machineFeed,rows:[{...machineFeed.rows[0],url:'https://other.example/'}]})).status,400);
    assert.equal((await machinePost({...machineFeed,rows:[{...machineFeed.rows[0],mobile:{...machineFeed.rows[0].mobile,samples:4}}]})).status,400);
    assert.equal((await machinePost({...machineFeed,untrusted:'x'.repeat(512*1024)})).status,413);
+   const invalidProvenance={...machineFeed,rows:[{...machineFeed.rows[0],chromeVersion:['148.0.0.0']}]};
+   assert.equal((await machinePost(invalidProvenance)).status,400);
    assert.equal((await machinePost(machineFeed)).status,200);
    assert.equal((await machinePost(machineFeed)).status,200);
+   const emptyFeed={...machineFeed,finishedAt:new Date(Date.parse(machineFeed.finishedAt)+1).toISOString(),rows:[]};
+   assert.equal((await machinePost(emptyFeed)).status,200);
+   const pending=(await (await exchange.get(`collectors/staging-fixture/${digest}/performance.json`)).json());
+   assert.equal(pending.rows.length,1);assert.equal(pending.attemptCount,0);
+   assert.equal((await machinePost({...machineFeed,finishedAt:new Date(Date.parse(emptyFeed.finishedAt)+1).toISOString()})).status,409);
    assert.equal((await machinePost({...machineFeed,finishedAt:new Date(Date.now()-500).toISOString()})).status,409);
    assert.equal((await schedule()).status,204);
    assert.equal((await stagedRows('performance'))[0].psi.value,97);
@@ -339,6 +353,9 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.deepEqual(competing.map(result=>result.status).sort(),[200,409]);
    assert.equal((await schedule()).status,204);
    assert.ok([98,99].includes((await stagedRows('performance'))[0].psi.value));
+   await exchange.put(`collectors/staging-fixture/${digest}/performance.json`,'malformed');
+   const repaired=concurrentFeed(96);repaired.finishedAt=new Date(Date.parse(concurrentFinishedAt)+1000).toISOString();
+   assert.equal((await machinePost(repaired)).status,200);
    const clarity=await (await stageRequest('/v1/projects/fixture/clarity')).json();
    assert.equal(clarity.snapshot.metrics.sessions,9);
    const write=await stage.dispatchFetch(origin+'/v1/readiness/fixture',{method:'PUT',
@@ -358,6 +375,9 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const productionId='production-fixture';
  const productionSeedPath=join(root,'production-seed.json'),policyPath=join(root,'activation-policy.json'),activationPath=join(root,'activation.json');
  const finalWatermark='final-'+new Date(Date.now()-60_000).toISOString();
+ const afterExports=Math.max(...Object.values(seed.migration.stores).map(store=>Date.parse(store.createdAt)))+1;
+ const staleBundle=migrationBundle(seed.migration.stores,{sourceRevision:'2'.repeat(40),watermark:'final-'+new Date(afterExports).toISOString(),now:new Date(afterExports+1000).toISOString()});
+ assert.throws(()=>prepareProductionSeed(productionId,staleBundle,seed.evidence),/after the final watermark/);
  const productionSeed=prepareProductionSeed(productionId,migrationBundle(seed.migration.stores,
    {sourceRevision:'2'.repeat(40),watermark:finalWatermark}),seed.evidence);
  const activation=prepareProductionActivation({ownerStoreId:productionId,seedDigest:productionSeed.digest,
@@ -412,7 +432,11 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await productionSchedule()).status,503);
    assert.equal((await productionWrite()).status,503);
    await activateBucket.put(productionActivationKey,JSON.stringify(activation));
+   assert.equal((await production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({name:productionId,method:'test',args:['metadata',{key:'test:fail-schedule',value:true}]})})).status,200);
+   assert.equal((await productionSchedule()).status,503);
    assert.equal((await productionSchedule()).status,204);
+   const activationRuntime=await (await production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({name:productionId,method:'runtime'})})).json();
+   assert.equal(activationRuntime.result.revision,2);
    assert.equal((await productionWrite()).status,200);
    const workspacePath=kind=>`/api/dashboard/v1/owner-workspaces/${kind}`;
    const readWorkspace=async kind=>(await (await productionRequest(workspacePath(kind))).json());
@@ -479,6 +503,12 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await machineRequest(production,performanceObservationsPath,productionPost,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(perfFeed)})).status,200);
    assert.equal((await productionSchedule()).status,204);
    assert.equal((await (await productionRequest('/v1/outcomes/performance')).json()).rows[0].psi.value,97);
+   const failedPerf={...perfFeed,finishedAt:new Date(Date.parse(perfFeed.finishedAt)+10).toISOString(),rows:[]};
+   assert.equal((await machineRequest(production,performanceObservationsPath,productionPost,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(failedPerf)})).status,200);
+   assert.equal((await productionSchedule()).status,204);
+   const failedPerfRead=await (await productionRequest('/v1/outcomes/performance')).json();
+   assert.equal(failedPerfRead.source.failure.code,'PRODUCTION_COLLECTION_INCOMPLETE');
+   assert.equal(failedPerfRead.rows[0].psi.value,97);
    const exchange=await production.getR2Bucket('COLLECTOR_EXCHANGE');
    const feedKey=`collectors/${productionId}/${productionSeed.digest}/domains.json`;
    const observation={format:'app-health.production-observations.v1',stageId:productionId,seedDigest:productionSeed.digest,

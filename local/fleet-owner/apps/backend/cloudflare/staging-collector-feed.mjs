@@ -1,4 +1,7 @@
 import { readEvidence } from './evidence.mjs';
+import { domainStrengthRoots, externalPerformanceTargets, isCurrentPortfolioProject, isPublicMetricProject, normalizedDomain } from '../lib/dashboard-backend/domain-scope.mjs';
+import { searchConsoleTarget } from '../lib/visibility-projects.mjs';
+import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { hostedCollectorSeed, ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
 import { EVIDENCE_POLICIES } from '../lib/dashboard-backend/evidence-freshness.mjs';
 import { canonicalTimestamp, observationFreshness } from '../lib/dashboard-backend/measurement-contract.mjs';
@@ -11,6 +14,14 @@ export const collectorManifestLimit = 256 * 1024;
 const digestPattern = /^[a-f0-9]{64}$/;
 const numeric = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const readingTime = value => Date.parse(canonicalTimestamp(value) ?? '');
+const dayMs=86_400_000;
+function reportingPeriod(observedAt,previous=false){
+  const day=Date.parse(`${new Date(observedAt).toISOString().slice(0,10)}T00:00:00.000Z`);
+  const end=day-(3+(previous?28:0))*dayMs+dayMs-1;
+  return {start:new Date(end-28*dayMs+1).toISOString(),end:new Date(end).toISOString()};
+}
+function samePeriod(left,right){return readingTime(left?.start)===readingTime(right.start)&&readingTime(left?.end)===readingTime(right.end);}
+
 const validHost = value => typeof value === 'string' && /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(value)
   && !/\.(?:localhost|local|internal|test|invalid)$/.test(value);
 
@@ -82,7 +93,7 @@ function searchDetails(record, period) {
   if (previous != null) {
     const fields = new Map([['Search impressions', [0, Number.MAX_SAFE_INTEGER]], ['Search clicks', [0, Number.MAX_SAFE_INTEGER]],
       ['Search CTR', [0, 100]], ['Search average position', [1, 1_000_000]]]);
-    if (!(readingTime(previous.start) <= readingTime(previous.end) && readingTime(previous.end) < readingTime(period.start))
+    if (!samePeriod(previous,reportingPeriod(record.observedAt,true))
       || !Array.isArray(previous.metrics) || previous.metrics.length > fields.size
       || new Set(previous.metrics.map(metric => metric?.label)).size !== previous.metrics.length
       || previous.metrics.some(metric => !fields.has(metric?.label) || !numeric(metric.value, ...fields.get(metric.label)))) {
@@ -95,7 +106,7 @@ function searchDetails(record, period) {
 
 export const collectorObservationFormat = identity => `app-health.${ownerEnvironment(identity)}-observations.v1`;
 
-export function buildCollectorManifest(stageId, runtime, projection) {
+export function buildCollectorManifest(stageId, runtime, projection, catalog) {
   const environment = ownerEnvironment(stageId);
   if (!environment) throw new Error('Invalid collector identity');
   const manifest = { format: `app-health.${environment}-targets.v1`, stageId,
@@ -110,6 +121,36 @@ export function buildCollectorManifest(stageId, runtime, projection) {
       projectId: row.projectId, url: publicUrl(row.url),
     })),
   };
+  const domainRoots = new Set(domainStrengthRoots(catalog.projects));
+  const performance = new Map(externalPerformanceTargets(catalog.projects, catalog.publicDirectory?.projects).map(row=>[row.projectId,publicUrl(row.url)]));
+  const projects = new Map(catalog.projects.map(project=>[project.id,project]));
+  const eligible = (family,row) => {
+    if(family==='domains')return domainRoots.has(row.domain);
+    if(family==='performance')return performance.get(row.projectId)===row.url;
+    const project=projects.get(row.projectId);
+    if(!project)return false;
+    const host=normalizedDomain(row.surfaceUrl);
+    const ownsHost=(project.domains??[]).map(normalizedDomain).includes(host)||normalizedDomain(project.websiteUrl)===host;
+    if(!ownsHost)return false;
+    if(catalog.collectorTargets)return true; // Explicit, independently captured search/root policy.
+    if(!isCurrentPortfolioProject(project)||(!isPublicMetricProject(project)&&!project.systems?.searchConsole))return false;
+    return searchConsoleTarget(project)?.surfaceUrl===row.surfaceUrl;
+  };
+  if(catalog.collectorTargets){
+    if(!digestPattern.test(catalog.catalogRevision??'')||catalog.catalogRevision!==projection.catalogRevision)throw new Error('Collector catalog revision mismatch');
+    const declared={domains:catalog.collectorTargets.domains.map(domain=>({domain})),search:catalog.collectorTargets.search,performance:catalog.collectorTargets.performance};
+    validateCollectorManifest({...manifest,targets:declared});
+    for(const family of collectorFamilies){
+      const actual=new Map(manifest.targets[family].map(row=>[targetKey(family,row),row]));
+      const expected=new Map(declared[family].map(row=>[targetKey(family,row),row]));
+      if(actual.size!==expected.size||declared[family].some(row=>!eligible(family,row)
+        ||snapshotDigest(actual.get(targetKey(family,row))??null)!==snapshotDigest(row)))throw new Error('Collector targets contradict catalog policy');
+      manifest.targets[family]=declared[family];
+    }
+  }else{
+    if(environment==='production')throw new Error('Production collector target policy is required');
+    for(const family of collectorFamilies)manifest.targets[family]=manifest.targets[family].filter(row=>eligible(family,row));
+  }
   return validateCollectorManifest(manifest);
 }
 
@@ -159,7 +200,7 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
       const { clicks, impressions, ctr, position, period } = record;
       if (!Number.isSafeInteger(clicks) || !Number.isSafeInteger(impressions) || !numeric(clicks, 0, impressions)
         || !numeric(ctr, 0, 100) || !(position === null || numeric(position, 1, 1_000_000))
-        || !(readingTime(period?.start) <= readingTime(period?.end) && readingTime(period.end) <= observed)) {
+        || !samePeriod(period,reportingPeriod(observed))) {
         throw new Error('Invalid Search Console observation');
       }
       const surface = target.explicit ? target.surfaceUrl : new URL(target.surfaceUrl).hostname;
@@ -178,7 +219,8 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
         searchDetails(record, period));
     } else {
       if (record.url !== target.url) throw new Error('Invalid Lighthouse URL attribution');
-      if (!/^\d+\.\d+\.\d+\.\d+$/.test(record.chromeVersion ?? '') || !/^[a-z0-9._-]{1,100}$/i.test(record.runnerImage ?? '')) {
+      if (typeof record.chromeVersion!=='string'||record.chromeVersion.length>64||typeof record.runnerImage!=='string'
+        || !/^\d+\.\d+\.\d+\.\d+$/.test(record.chromeVersion) || !/^[a-z0-9._-]{1,100}$/i.test(record.runnerImage)) {
         throw new Error('Invalid Lighthouse runner provenance');
       }
       Object.assign(copy, { chromeVersion: record.chromeVersion, runnerImage: record.runnerImage });
@@ -186,7 +228,8 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
         const row = record[preset];
         if (!numeric(row?.score, 0, 100) || !numeric(row?.lcp, 1, 600_000)
           || row?.samples !== PERFORMANCE_TARGET.samplesPerPreset
-          || !/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(row?.lighthouseVersion ?? '')) {
+          || typeof row?.lighthouseVersion!=='string'||row.lighthouseVersion.length>64
+          || !/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(row.lighthouseVersion)) {
           throw new Error('Incomplete Lighthouse observation');
         }
         copy[preset] = { score: row.score, lcp: row.lcp, samples: row.samples, lighthouseVersion: row.lighthouseVersion };
@@ -194,7 +237,9 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
     }
     results[id] = copy;
   }
-  return { family, records: results, targetCount: targets.size, finishedAt };
+  const resultCount=feed.attemptCount??Object.keys(results).length;
+  if(feed.attemptCount!==undefined&&(family!=='performance'||!Number.isSafeInteger(resultCount)||resultCount<0||resultCount>Object.keys(results).length||!digestPattern.test(feed.attemptDigest??'')))throw new Error('Invalid collector attempt count');
+  return { family, records: results, targetCount: targets.size, finishedAt, resultCount };
 }
 
 function ratingSeries(points, observedAt, value) {
@@ -207,7 +252,8 @@ function ratingSeries(points, observedAt, value) {
 
 export function newerCollectorRecords(current, incoming, family) {
   const changed = Object.entries(incoming).filter(([key, row]) =>
-    !Object.hasOwn(current, key) || readingTime(row.observedAt) > readingTime(current[key].observedAt));
+    !Object.hasOwn(current, key) || (readingTime(row.observedAt) > readingTime(current[key].observedAt)
+      && (family!=='search'||readingTime(row.period?.end)>=readingTime(current[key].period?.end))));
   if (family === 'domains') {
     for (const [key, row] of changed) row.series = ratingSeries(current[key]?.series ?? [], row.observedAt, row.rating);
   }
@@ -229,7 +275,8 @@ export function overlayStagingObservations(store, payload, now) {
       if (!latest) return base;
       const { observedAt } = latest;
       const time = readingTime(observedAt);
-      const newer = time > (readingTime(row.observedAt) || 0);
+      const newer = time > (readingTime(row.observedAt) || 0)
+        && (family!=='search'||!row.period?.end||readingTime(latest.period?.end)>=readingTime(row.period.end));
       const newerMobile = family === 'performance' && time > (readingTime(row.mobile?.observedAt) || 0);
       if (!newer && !newerMobile) return base;
       if (time > (readingTime(generatedAt) || 0)) generatedAt = observedAt;
@@ -286,12 +333,15 @@ export async function syncStagingCollectorFeed(env) {
   await dashboard.scheduleJobs();
   if (!env.COLLECTOR_TARGETS || !env.COLLECTOR_EXCHANGE) throw new Error('Staging collector buckets unavailable');
   const projection = (await readEvidence(env.EVIDENCE, runtime.dashboard, 'dashboard')).payload;
-  const manifest = buildCollectorManifest(stageId, runtime, projection);
+  const catalog=(await readEvidence(env.EVIDENCE,runtime.catalog,'catalog')).payload;
+  const manifest = buildCollectorManifest(stageId, runtime, projection, catalog);
   const prefix = `collectors/${stageId}/${seedDigest}`;
   const exchange = env.COLLECTOR_EXCHANGE;
   const manifestKey = `collectors/${stageId}/targets.json`;
-  if ((await env.COLLECTOR_TARGETS.head(manifestKey))?.customMetadata?.seed !== seedDigest) {
-    await env.COLLECTOR_TARGETS.put(manifestKey, JSON.stringify(manifest), { customMetadata: { seed: seedDigest } });
+  const policyDigest=snapshotDigest(manifest);
+  const existing=await env.COLLECTOR_TARGETS.head(manifestKey);
+  if (existing?.customMetadata?.seed !== seedDigest || existing.customMetadata?.policy !== policyDigest) {
+    await env.COLLECTOR_TARGETS.put(manifestKey, JSON.stringify(manifest), { customMetadata: { seed: seedDigest, policy:policyDigest } });
   }
   for (const family of collectorFamilies) {
     const object = await exchange.get(`${prefix}/${family}.json`);

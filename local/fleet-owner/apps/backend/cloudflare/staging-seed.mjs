@@ -1,3 +1,7 @@
+import { createClarityRegistry } from '../lib/dashboard-backend/clarity-core.mjs';
+import { readinessObservations } from '../lib/dashboard-backend/readiness.mjs';
+import { outcomeProjection, OUTCOME_SOURCES } from '../lib/dashboard-backend/outcome-projection.mjs';
+import { buildCollectorManifest, overlayStagingObservations } from './staging-collector-feed.mjs';
 import { evidenceReference, writeEvidence } from './evidence.mjs';
 import { ownerEnvironment, validDigest } from '../lib/hosted-owner-identity.mjs';
 import { canonicalJson, snapshotDigest, importHostedMigrationBundle, verifyMigrationBundle } from '../lib/store-snapshot.mjs';
@@ -30,6 +34,10 @@ function prepareHostedSeed(stageId, migration, evidence) {
     const time = Date.parse(migration.watermark.startsWith('final-') ? migration.watermark.slice(6) : '');
     if (!Number.isFinite(time) || new Date(time).toISOString() !== migration.watermark.slice(6)
       || time > Date.parse(migration.createdAt)) throw new Error('A final production source watermark is required');
+    if (Object.values(migration.stores).some(store => !Number.isFinite(Date.parse(store.createdAt))
+      || Date.parse(store.createdAt) < time || Date.parse(store.createdAt) > Date.parse(migration.createdAt))) {
+      throw new Error('Every production store must be exported after the final watermark and within the bundle');
+    }
   }
   const metadata = migration.stores.dashboard.tables.find(table => table.name === 'local_metadata');
   if (!metadata || metadata.rows.some(row => String(row.key).startsWith('cloud:'))) {
@@ -45,6 +53,21 @@ function prepareHostedSeed(stageId, migration, evidence) {
   if (!Array.isArray(catalog?.projects) || catalog.projects.length === 0 || !Array.isArray(catalog.collections)) {
     throw new Error('The staging seed requires a populated catalog and project collections');
   }
+  const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+  if(!catalog.projects.every(project=>object(project)&&typeof project.id==='string')
+    ||new Set(catalog.projects.map(project=>project.id)).size!==catalog.projects.length)throw new Error('Invalid catalog project identity');
+  const dashboard=evidence.dashboard.payload,ui=evidence.uiLibrary.payload,capabilities=evidence.capabilities.payload,spend=evidence.spend.payload,clarity=evidence.clarityPolicy.payload;
+  if(!object(dashboard)||!Number.isFinite(Date.parse(dashboard.generatedAt))||!object(dashboard.outcomes)
+    ||!['domains','search','performance'].every(family=>Array.isArray(dashboard.outcomes[family]))
+    ||(dashboard.readinessObservations!==undefined&&(!Array.isArray(dashboard.readinessObservations)||dashboard.readinessObservations.some(row=>!object(row)||typeof row.projectId!=='string'||typeof row.source!=='string')))
+    ||!object(ui)||!Array.isArray(ui.projects)||(ui.siteHealth!==null&&!object(ui.siteHealth))
+    ||!object(capabilities)||!object(capabilities.sources)||!object(spend)||typeof spend.state!=='string'
+    ||!object(clarity)||!Array.isArray(clarity.journeys?.projects))throw new Error('Invalid hosted runtime evidence payload');
+  createClarityRegistry(clarity.registry,clarity.capabilities,new Map(clarity.journeys.projects.map(row=>[row.id,row])));
+  const preview=overlayStagingObservations({getMetadata:()=>null},dashboard,dashboard.generatedAt);
+  readinessObservations(catalog.projects,preview,preview.clarityByProject??{});
+  for(const family of Object.keys(OUTCOME_SOURCES))outcomeProjection(preview,family,{now:dashboard.generatedAt});
+  buildCollectorManifest(stageId,{stagingSeedDigest:'0'.repeat(64),productionSeedDigest:'0'.repeat(64)},dashboard,catalog);
   const body = { format: `app-health.fleet-${environment}-seed.v1`, stageId, migration, evidence };
   return { ...body, digest: snapshotDigest(body) };
 }

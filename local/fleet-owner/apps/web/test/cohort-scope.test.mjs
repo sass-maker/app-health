@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createOutcomeScope } from '../src/lib/cohort-scope.mjs';
+import { createOutcomeScope, searchPeriodSummary } from '../src/lib/cohort-scope.mjs';
 
 test('failed inventory keeps outcome evidence visible and retries before applying current scope', async () => {
   let attempts = 0;
@@ -16,4 +16,16 @@ test('failed inventory keeps outcome evidence visible and retries before applyin
   assert.match(messages.at(-1), /^1 current products/);
   assert.equal((await scope(payload, true)).rows, payload.rows);
   assert.equal(attempts, 2);
+});
+
+
+test('search period and mixed state reflect measured rows in active, all and empty cohorts', async()=>{
+  const active={projectId:'active',observedAt:'2026-12-16',period:{start:'2026-11-16',end:'2026-12-13'},impressions:{value:0}};
+  const inactive={projectId:'inactive',observedAt:'2026-12-17',period:{start:'2026-11-17',end:'2026-12-14'},impressions:{value:12}};
+  const missing={projectId:'missing',observedAt:'2026-12-18',period:{start:'2026-11-18',end:'2026-12-15'},impressions:null};
+  const scope=createOutcomeScope(async()=>[{id:'active',lifecycle:{status:'active'}},{id:'inactive',lifecycle:{status:'inactive'}},{id:'missing',lifecycle:{status:'active'}}],()=>{});
+  const input={family:'search',rows:[active,inactive,missing],source:{period:inactive.period,mixedPeriods:true}};
+  assert.deepEqual((await scope(input)).source,{period:active.period,mixedPeriods:false});
+  assert.deepEqual((await scope(input,true)).source,{period:inactive.period,mixedPeriods:true});
+  assert.deepEqual(searchPeriodSummary([missing]),{period:null,mixedPeriods:false});
 });

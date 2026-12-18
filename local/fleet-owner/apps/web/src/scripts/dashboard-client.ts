@@ -8,7 +8,7 @@ import { productAiLabel, productAiEvidenceLabel } from "../lib/product-ai.mjs";
 import { evidenceStateLabel, refreshAttemptLabel } from "../lib/evidence-labels.mjs";
 import { downloadLocalUsageBundle, startLocalUsageTracking } from "../lib/local-usage.mjs";
 import { dashboardApi } from "../lib/dashboard-api.mjs";
-import { createOutcomeScope } from "../lib/cohort-scope.mjs";
+import { createOutcomeScope, searchPeriodSummary } from "../lib/cohort-scope.mjs";
 import { bindProjectDisclosureCount, updateProjectResultCount } from "../lib/project-disclosure.mjs";
 import {
   inactiveProjectState,
@@ -597,13 +597,15 @@ async function renderProjects() {
   host.removeAttribute('aria-busy');
   host.removeAttribute('role');
   host.removeAttribute('aria-live');
+  const currentIds=new Set(current.map((project:JsonRecord)=>project.id));
+  const searchPeriod=searchPeriodSummary((search.rows??[]).filter((row:JsonRecord)=>currentIds.has(row.projectId)));
   projectsDirectoryRoot ??= createRoot(host);
   projectsDirectoryRoot.render(createElement(ProjectsDirectory, {
     current, collections, collectionsUnavailable, evidence, projectHref,
     uiCoverage: Object.fromEntries((library.projects ?? []).map((project: JsonRecord) => [project.id, project.coverage])),
     observedAt: latestTime(domains.generatedAt, performance.generatedAt, search.generatedAt, awareness.generatedAt),
-    period: search.source?.period,
-    mixedSearchPeriods: search.source?.mixedPeriods === true,
+    period: searchPeriod.period,
+    mixedSearchPeriods: searchPeriod.mixedPeriods,
     onRefresh: async (status) => {
       await runRefreshPlans([{ family: 'drank', scope: 'portfolio' }, { family: 'psi', scope: 'portfolio' }, { family: 'search', scope: 'portfolio' }], status);
       await renderProjects();
@@ -777,9 +779,9 @@ async function renderSearch() {
     api("/v1/outcomes/search"),
     optionalOutcome("/v1/outcomes/seo-audit"),
   ]);
-  const period = payload.source?.period ?? payload.rows.find((row: JsonRecord) => row.period)?.period;
+  const {period,mixedPeriods}=searchPeriodSummary(payload.rows);
   const periodTarget = document.querySelector<HTMLElement>("[data-search-period]");
-  if (periodTarget) periodTarget.textContent = payload.source?.mixedPeriods
+  if (periodTarget) periodTarget.textContent = mixedPeriods
     ? "Google reporting windows vary by project"
     : `Google data: ${reportingPeriod(period)}`;
   const scopeNote = document.querySelector<HTMLElement>("[data-search-scope-note]");
@@ -1602,6 +1604,8 @@ async function renderProject() {
           { label: "Clicks", value: sourceValue(search, signalValue(searchRow?.clicks)) },
           { label: "CTR", value: sourceValue(search, signalValue(searchRow?.ctr, "%")) },
           { label: "Position", value: sourceValue(search, signalValue(searchRow?.averagePosition)) },
+          { label: "Reporting window", value: reportingPeriod(searchRow?.period) },
+          { label: "Measured surface / property", value: searchRow?.scope ?? searchRow?.surfaceUrl ?? "Unavailable" },
           { label: "Sitemap URLs", value: projectIndexCoverage?.state === "no-public-surface" ? "Not applicable" : projectIndexCoverage?.total == null ? indexCoverageCount({ ...projectIndexCoverage, googleReport: null }) : String(projectIndexCoverage.total) },
           { label: "Sitemap indexed", value: indexCoverageCount(projectIndexCoverage), detail: projectIndexCoverage?.googleReport ? `${indexCoverageRate(projectIndexCoverage)} · ${projectIndexCoverage.googleReport.totalKnownCount} Google-known sitemap URLs · report ${projectIndexCoverage.googleReport.reportDate}` : indexCoverageRate(projectIndexCoverage) },
         ], `Search Console traffic and sitemap URL Inspection are separate cohorts. ${projectIndexCoverage?.failure ?? ""} Inspection: ${formatted(projectIndexCoverage?.observedAt)}.`),

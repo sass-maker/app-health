@@ -44,7 +44,7 @@ export async function activateProduction(env) {
   const digest = env.SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST;
   if (ownerEnvironment(env.OWNER_STORE_ID) !== 'production' || !validDigest(digest)) throw new Error('Invalid production activation configuration');
   const dashboard = env.DASHBOARD.getByName(env.OWNER_STORE_ID);
-  if (await dashboard.writerAvailable()) return;
+  if (await dashboard.writerAvailable()) { await dashboard.scheduleJobs(); return; }
   const object = await env.EVIDENCE.get(`production-activations/${digest}.json`);
   if (!object || object.size > ACTIVATION_LIMIT) throw new Error('Production activation missing or too large');
   await dashboard.publishProductionActivation(await object.json());

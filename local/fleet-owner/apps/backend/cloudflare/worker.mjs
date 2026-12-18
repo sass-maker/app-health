@@ -3,7 +3,7 @@ import { readEvidence } from './evidence.mjs';
 import { jsonResponse } from './http.mjs';
 import { seedStaging, seedProduction } from './staging-seed.mjs';
 import { activateProduction } from './production-activation.mjs';
-import { ownerEnvironment, productionSeedMatches } from '../lib/hosted-owner-identity.mjs';
+import { ownerEnvironment, productionSeedMatches, validDigest } from '../lib/hosted-owner-identity.mjs';
 import { syncStagingCollectorFeed } from './staging-collector-feed.mjs';
 import { performanceExchange } from './github-performance-exchange.mjs';
 import { ownerWorkspaceRoute } from './owner-workspaces.mjs';
@@ -48,11 +48,12 @@ export default {
       // R2 has no public route. Even an authenticated owner must use an
       // attributed evidence manifest; paths never become arbitrary object keys.
       if (/^\/(?:r2|evidence|internal|migration)(?:\/|$)/.test(url.pathname)) return jsonResponse(404,{error:'route not found'});
-      const stagingSeed = env.SITE_HEALTH_WRITER_ROLE === 'staging' && env.SITE_HEALTH_STAGING_SEED_DIGEST;
+      const staging = ownerEnvironment(env.OWNER_STORE_ID) === 'staging';
+      const stagingSeed = env.SITE_HEALTH_STAGING_SEED_DIGEST;
       const production = ownerEnvironment(env.OWNER_STORE_ID) === 'production';
-      const stagedRuntime = stagingSeed || production ? await env.DASHBOARD.getByName(env.OWNER_STORE_ID).runtime() : null;
+      const stagedRuntime = staging || production ? await env.DASHBOARD.getByName(env.OWNER_STORE_ID).runtime() : null;
       if (production && !productionSeedMatches(env, stagedRuntime)) return jsonResponse(503,{error:'Production import is pending'});
-      if (stagingSeed && stagedRuntime?.stagingSeedDigest !== stagingSeed) return jsonResponse(503,{error:'Staging import is pending'});
+      if (staging && (!validDigest(stagingSeed) || env.SITE_HEALTH_WRITER_ROLE !== 'staging' || stagedRuntime?.stagingSeedDigest !== stagingSeed)) return jsonResponse(503,{error:'Staging import is pending'});
       const workspace = url.pathname.match(/^\/v1\/owner-workspaces\/(scoreboard|app-store)$/);
       if (workspace) return await ownerWorkspaceRoute(request, env, workspace[1]);
       if (mountedApi || url.pathname === '/health' || url.pathname.startsWith('/v1/')) {

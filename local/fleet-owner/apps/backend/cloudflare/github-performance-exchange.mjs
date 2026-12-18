@@ -2,7 +2,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { hostedCollectorSeed, ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
 import { collectorFeedLimit, collectorManifestLimit, qualifiedCollectorFeed, validateCollectorManifest } from './staging-collector-feed.mjs';
 import { jsonResponse, readJson } from './http.mjs';
-import { canonicalJson } from '../lib/store-snapshot.mjs';
+import { snapshotDigest } from '../lib/store-snapshot.mjs';
 
 const issuer = 'https://token.actions.githubusercontent.com';
 const jwks = createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks`), {
@@ -46,7 +46,7 @@ export async function verifyPerformanceToken(token, { origin, method, pathname, 
       && typeof payload.jti === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(payload.jti)
       && Number.isSafeInteger(payload.iat) && Number.isSafeInteger(payload.nbf) && Number.isSafeInteger(payload.exp)
       && payload.iat >= now - tokenLifetime - clockTolerance && payload.iat <= now + clockTolerance
-      && payload.nbf >= payload.iat - clockTolerance && payload.nbf <= payload.exp && payload.exp > payload.iat && payload.exp - payload.iat <= tokenLifetime;
+      && payload.nbf <= payload.exp && payload.exp > payload.iat && payload.exp - payload.iat <= tokenLifetime;
   } catch (error) {
     if (error instanceof TypeError || ['ERR_JWKS_TIMEOUT', 'ERR_JWKS_INVALID', 'ERR_JOSE_GENERIC'].includes(error?.code)) {
       throw Object.assign(new Error('Collector authentication unavailable'), { statusCode: 503 });
@@ -89,7 +89,7 @@ export async function performanceExchange(request, env, origin) {
   const now = new Date().toISOString();
   let qualified;
   try {
-    if (document?.family !== 'performance') throw new Error('Wrong family');
+    if (document?.family !== 'performance' || document.attemptCount !== undefined || document.attemptDigest !== undefined) throw new Error('Wrong family');
     qualified = qualifiedCollectorFeed(document, manifest, now);
   } catch { return jsonResponse(400, { error: 'Invalid performance observations' }); }
   const feed = { format: document.format, stageId: identity, seedDigest: digest,
@@ -97,23 +97,27 @@ export async function performanceExchange(request, env, origin) {
   const key = `collectors/${identity}/${digest}/performance.json`;
   const bucket = env.COLLECTOR_EXCHANGE;
   const current = await bucket.get(key);
-  if (current) {
-    if (current.size > collectorFeedLimit) return jsonResponse(503, { error: 'Collector exchange unavailable' });
-    const previousDocument = await current.json();
-    const previous = qualifiedCollectorFeed(previousDocument, manifest, now);
-    if (canonicalJson(previousDocument) === canonicalJson(feed)) return jsonResponse(200, { accepted: true });
-    if (previous.family !== 'performance' || Date.parse(previous.finishedAt) >= Date.parse(qualified.finishedAt)) {
-      return jsonResponse(409, { error: 'Observation batch is older or conflicts' });
-    }
-    // An older per-target observation must not displace a fresh one in the exchange
-    // before the next cron has an opportunity to import it.
-    for (const [id, row] of Object.entries(qualified.records)) {
-      if (previous.records[id] && Date.parse(previous.records[id].observedAt) >= Date.parse(row.observedAt)) {
-        return jsonResponse(409, { error: 'Observation batch is older or conflicts' });
-      }
+  let previousDocument=null,previous=null;
+  if(current && current.size<=collectorFeedLimit){
+    try { previousDocument=await current.json(); }
+    catch(error){if(!(error instanceof SyntaxError))throw error;}
+    if(previousDocument){
+      try { previous=qualifiedCollectorFeed(previousDocument,manifest,now);if(previous.family!=='performance')previous=null; }
+      catch { /* Invalid prior content can be replaced only under its current ETag. */ }
     }
   }
-  const written = await bucket.put(key, JSON.stringify(feed), {
+  const attemptDigest=snapshotDigest(feed);
+  if(previous){
+    if(previousDocument.attemptDigest===attemptDigest||snapshotDigest(previousDocument)===attemptDigest)return jsonResponse(200,{accepted:true});
+    if(Date.parse(previous.finishedAt)>=Date.parse(qualified.finishedAt))return jsonResponse(409,{error:'Observation batch is older or conflicts'});
+    for(const [id,row] of Object.entries(qualified.records)){
+      if(previous.records[id]&&Date.parse(previous.records[id].observedAt)>=Date.parse(row.observedAt))return jsonResponse(409,{error:'Observation batch is older or conflicts'});
+    }
+  }
+  const merged={...feed,attemptDigest,attemptCount:feed.rows.length,rows:Object.values({...previous?.records,...qualified.records})};
+  const encoded=JSON.stringify(merged);
+  if(new TextEncoder().encode(encoded).length>collectorFeedLimit)return jsonResponse(413,{error:'Collector observations exceed the upload limit'});
+  const written = await bucket.put(key, encoded, {
     onlyIf: current ? { etagMatches: current.etag } : { etagDoesNotMatch: '*' },
   });
   if (!written) return jsonResponse(409, { error: 'Observation batch changed; retry' });
