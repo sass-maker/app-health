@@ -7,6 +7,9 @@ import { readEvidence,writeEvidence } from './evidence.mjs';
 import { recordRefreshReceipt,readRefreshReceipt } from '../lib/dashboard-backend/evidence-freshness.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { readJson } from './http.mjs';
+import { collectFleetSocialUsage } from './fleet-social-usage.mjs';
+import { ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
+import { FLEET_SOCIAL_USAGE_PROVIDER } from '../lib/dashboard-backend/measurement-contract.mjs';
 export const HTTP_FAMILIES=Object.freeze(['clarity','usage','provider-revenue']);
 const unavailable=message=>Object.assign(new Error(message),{statusCode:503});
 export async function cloudProviderFetch(input,init={}) {
@@ -56,11 +59,21 @@ export async function collectHttpBatch({family,projects,env,registry,now,fetcher
     }
     return {family,rows};
   }
-  if(!env.APP_HEALTH_READ_TOKEN)throw unavailable('App Health read token binding unavailable');
+  const collectSocial=family==='usage'&&ownerEnvironment(env.OWNER_STORE_ID)==='production'&&env.SITE_HEALTH_WRITER_ROLE==='active'&&projects.some(project=>project.id==='fleet-social'&&isCurrentPortfolioProject(project));
+  if(!env.APP_HEALTH_READ_TOKEN&&!collectSocial)throw unavailable('App Health read token binding unavailable');
+  const providerProjects=collectSocial?projects.filter(project=>project.id!=='fleet-social'):projects;
   const collect=family==='usage'?collectUsageEvidence:collectProviderRevenueEvidence;
+  const failureSnapshot=family==='usage'?usageFailureSnapshot:providerRevenueFailureSnapshot;
   let snapshot;
-  try{snapshot=await collect({projects,credential:env.APP_HEALTH_READ_TOKEN,fetcher,now:family==='usage'?now:()=>Date.parse(now())});}
-  catch{snapshot=(family==='usage'?usageFailureSnapshot:providerRevenueFailureSnapshot)(projects,now);}
+  try{
+    if(collectSocial&&!providerProjects.some(isCurrentPortfolioProject))snapshot={schemaVersion:1,observedAt:now(),records:{}};
+    else if(!env.APP_HEALTH_READ_TOKEN)snapshot=failureSnapshot(providerProjects,now);
+    else snapshot=await collect({projects:providerProjects,credential:env.APP_HEALTH_READ_TOKEN,fetcher,now:family==='usage'?now:()=>Date.parse(now())});
+  }catch{snapshot=failureSnapshot(providerProjects,now);}
+  if(collectSocial){
+    const record=await collectFleetSocialUsage(env.FLEET_SOCIAL_USAGE,now);
+    snapshot={...snapshot,observedAt:now(),records:{...snapshot.records,'fleet-social':record}};
+  }
   return {family,snapshot};
 }
 export function currentCollectorProjects(projects){return projects.filter(isCurrentPortfolioProject);}
@@ -84,7 +97,7 @@ export async function prepareBatchPublication({store,bucket,job,batch,now}) {
   const incoming={...batch.snapshot,records:{...(previous?.records??{}),...batch.snapshot.records}};
   const snapshot=(job.family==='usage'?mergeUsageSnapshots:mergeProviderRevenueSnapshots)(incoming,previous);
   validateHttpSnapshot(job.family,snapshot);
-  const reference=await writeEvidence(bucket,{schema:'site-health.cloud-evidence.v1',family:job.family,source:'app-health-aggregate-api',provenance:'provider',observedAt:batch.snapshot.observedAt,payload:snapshot});
+  const reference=await writeEvidence(bucket,{schema:'site-health.cloud-evidence.v1',family:job.family,source:job.family==='usage'&&snapshot.records['fleet-social']?.providerSource===FLEET_SOCIAL_USAGE_PROVIDER?'fleet-usage-aggregates':'app-health-aggregate-api',provenance:'provider',observedAt:batch.snapshot.observedAt,payload:snapshot});
   return {family:job.family,reference,snapshot,previousDigest:previousReference?.digest??null,
     failures:Object.values(batch.snapshot.records).filter(row=>row.status==='failed').length,
     count:Object.keys(batch.snapshot.records).length};
