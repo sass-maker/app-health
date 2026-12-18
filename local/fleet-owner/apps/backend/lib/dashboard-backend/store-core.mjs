@@ -67,12 +67,12 @@ function sameRequest(existing, input) {
 }
 
 export class SqlDashboardStore {
-  constructor({ database, transaction, migrationSql, projects = [] }) {
+  constructor({ database, transaction, migrationSql, projects = [], initialize = true }) {
     this.supportsNonPersistingProjections = true;
     this.database = database;
     this.transaction = transaction;
     this.projects = projects;
-    this.transaction(() => {
+    if(initialize)this.transaction(() => {
       this.database.exec(migrationSql);
       this.database.prepare('INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)').run(new Date().toISOString());
     });

@@ -395,3 +395,25 @@ migration snapshots; scheduled collector evidence is refreshed independently.
 API semantics: [DO SQLite](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/),
 [Worker-first assets](https://developers.cloudflare.com/workers/static-assets/routing/worker-script/),
 [Access JWTs](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/).
+
+
+## Private Fleet owner MCP reader
+
+The named `FleetOwnerMcp` Worker entrypoint is available only over a named
+service binding from SaaS Maker's explicitly enabled Fleet owner gateway. Its
+`handle(Request)` method accepts the exact `https://mcp.sassmaker.com/fleet-owner/mcp`
+POST JSON-RPC resource and independently validates the original Auth0 owner
+bearer. Configure `AUTH0_ISSUER` and `AUTH0_OWNER_USER_ID` to match the gateway.
+The issuer, RS256 signature, exact owner subject, audience, lifetime and
+delegated `fleet-owner.read` scope are required; additional scopes are limited
+to the standard identity scopes. Permission claims do not substitute for scope.
+
+Only the four existing read tools are exposed: bounded readiness list/lookup,
+project collections and Domain Rating outcomes. The same allowlisted projections,
+argument validation and result sanitization are used by the local MCP operator.
+The reader requires the active independently seeded production owner identity;
+it uses retained evidence and non-persisting projection reads, with no provider
+collection or mutation. Each request is bounded to 256 KB, a 10-second deadline,
+at most 50 rows, and a 1 MB response. The default public Worker fetch route is unchanged.
+The binding and gateway must be configured and independently qualified before
+the hosted MCP becomes available to the owner.

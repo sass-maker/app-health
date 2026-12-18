@@ -239,7 +239,7 @@ test('local MCP pages stop at the advertised accessible offset ceiling', async (
   const store = new DashboardStore({ databasePath: ':memory:', projects: [] });
   try {
     const handler = createDashboardHandler({
-      store, localMcpEnabled: true, prewarmProjection: false,
+      store, localMcpEnabled: true, prewarmProjection: false, visibilityPortfolio:{eligible:[],scheduleIntent:{}},
       projectsProvider: () => [], projectCollectionsProvider: () => Array.from({ length: 10_002 }, (_, i) => ({ id: `collection-${i}`, name: 'Collection', projectIds: [] })),
       projectionProvider: () => ({ generatedAt: '2026-11-30T00:00:00.000Z', outcomes: { domains: [] } }),
     });
@@ -257,7 +257,7 @@ test('versioned local read failures return generic text without leaking paths', 
   const store = new DashboardStore({ databasePath: ':memory:', projects: [] });
   try {
     const handler = createDashboardHandler({
-      store, localMcpEnabled: true, prewarmProjection: false,
+      store, localMcpEnabled: true, prewarmProjection: false, visibilityPortfolio:{eligible:[],scheduleIntent:{}},
       projectsProvider: () => [], projectionProvider: () => { throw new Error('failed at /private/owner/path'); },
     });
     const response = await invokeDashboard(handler, `${MCP_ROUTE}?tool=list_domain_outcomes&limit=1&offset=0`);
@@ -880,4 +880,13 @@ test('readiness lists cap page size and HTTP response bytes', async () => {
   }));
   assert.equal(oversized.result.isError, true);
   assert.match(oversized.result.content[0].text, /2 MiB limit/u);
+});
+
+test('oversized padded MCP filters fail the wire schema before the reader',async()=>{
+  let calls=0;
+  for(const [name,args] of [['list_project_readiness',{query:' '.repeat(101)}],['list_domain_outcomes',{domain:' '.repeat(254)}]]){
+    const result=await handleRpcMessage({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}},async()=>{calls++;throw new Error('Unexpected reader');});
+    assert.equal(result.result.isError,true);
+  }
+  assert.equal(calls,0);
 });

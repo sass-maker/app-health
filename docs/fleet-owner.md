@@ -96,5 +96,5 @@ Console and Lighthouse use bounded target and observation exchange contracts wit
 isolated credentials and identities. The hosted workflows use exact per-family GitHub OIDC. Actual measurements require the corresponding active environment and
 provider qualification. Technical SEO has a bounded public-probe workflow. Public sitemap inventory has a separate bounded credentialless workflow; historical Google inspection denominators are retained. Native-only signals, authenticated indexing follow-up,
 manual GEO/AI inputs and durable brand/community/brief collection have remaining
-acquisition gaps. The former native application MCP adapter is local. The runtime
+acquisition gaps. The four existing owner-only read tools use the private named FleetOwnerMcp binding when the SaaS Maker gateway and owner authorization are configured and qualified. The local adapter remains available during migration. The runtime
 retains prior qualified evidence while a collector is unavailable. When the migration archive digests are configured, Review & backup also offers authenticated downloads of the historical Site Health evidence and the migrated sitemap inventory snapshot.

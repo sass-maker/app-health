@@ -9,9 +9,10 @@ import { createBrandEvidenceRoutes } from '../lib/brand-evidence/routes-core.mjs
 import { createAppStoreRoutes } from '../lib/app-store/routes.mjs';
 import { HostedAppStoreCadence } from './app-store-cadence.mjs';
 import { buildReadinessProjection, readinessObservations, saveReadiness } from '../lib/dashboard-backend/readiness.mjs';
+import { localMcpArgs,mcpReadinessResult,mcpCollectionsResult,mcpDomainResult } from '../lib/dashboard-backend/mcp-read-projection.mjs';
 import { outcomeProjection, OUTCOME_SOURCES } from '../lib/dashboard-backend/outcome-projection.mjs';
 import { readRefreshReceipt, recordRefreshReceipt, buildEvidenceEnvelope } from '../lib/dashboard-backend/evidence-freshness.mjs';
-import { exportStoreSnapshot, importStoreSnapshot,snapshotDigest } from '../lib/store-snapshot.mjs';
+import { exportStoreSnapshot, importStoreSnapshot,snapshotDigest,STORE_TABLES } from '../lib/store-snapshot.mjs';
 import { durableSqlDatabase, durableTransaction } from './sql-adapter.mjs';
 import { DurableJobs } from './jobs.mjs';
 import { HTTP_FAMILIES,clarityRegistry,collectHttpBatch,currentCollectorProjects,prepareBatchPublication,commitBatchPublication,httpReadinessObservations,liveClarityProjection,httpClarityProjections } from './http-collectors.mjs';
@@ -44,18 +45,42 @@ class StoreState extends DurableObject {
   importSnapshot(snapshot) { return importStoreSnapshot(this.database, this.transaction, snapshot, this.kind); }
 }
 export class DashboardState extends StoreState {
+  #dashboardStore;
+  #dashboardJobs;
+  #startup;
+  #rawTransaction;
   constructor(ctx, env) {
-    super(ctx, env); this.kind = 'dashboard';
-    this.store = new SqlDashboardStore({ database: this.database, transaction: this.transaction, migrationSql: dashboardSchema });
-    this.jobs = new DurableJobs(this.database,this.transaction,{now:()=>Date.parse(this.now())});
+    super(ctx, env); this.kind='dashboard';
+    this.#rawTransaction=this.transaction;
+    this.transaction=work=>{this.initializeDashboard();return this.#rawTransaction(work);};
+  }
+  // Ordinary dashboard, seed, and scheduler paths initialize on first use.
+  // A named MCP read deliberately never reaches these initialization getters.
+  initializeDashboard(){
+    if(this.#dashboardStore)return;
+    const store=new SqlDashboardStore({database:this.database,transaction:this.#rawTransaction,migrationSql:dashboardSchema});
+    const jobs=new DurableJobs(this.database,this.#rawTransaction,{now:()=>Date.parse(this.now())});
     this.database.exec(`CREATE TABLE IF NOT EXISTS _cloud_publications (job_id TEXT NOT NULL,batch_id TEXT NOT NULL,digest TEXT NOT NULL,published_at TEXT NOT NULL,PRIMARY KEY(job_id,batch_id));
       CREATE TABLE IF NOT EXISTS _cloud_schedules (family TEXT PRIMARY KEY,next_due INTEGER NOT NULL,cadence INTEGER NOT NULL);`);
-    ctx.blockConcurrencyWhile(() => this.scheduleJobs());
+    this.#dashboardStore=store;
+    this.#dashboardJobs=jobs;
+    this.#startup=this.ctx.blockConcurrencyWhile(()=>this.scheduleJobs());
   }
+  dashboardStore(){this.initializeDashboard();return this.#dashboardStore;}
+  dashboardJobs(){this.initializeDashboard();return this.#dashboardJobs;}
+  async route(request,...args){this.initializeDashboard();await this.#startup;return super.route(request,...args);}
+  exportSnapshot(){this.initializeDashboard();return super.exportSnapshot();}
+  importSnapshot(snapshot){this.initializeDashboard();return super.importSnapshot(snapshot);}
+  readOnlyDashboardStore(){
+    const names=new Set(this.database.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row=>row.name));
+    if(!STORE_TABLES.dashboard.every(name=>names.has(name))||!this.database.prepare('SELECT version FROM schema_migrations WHERE version=1').get())return null;
+    return new SqlDashboardStore({database:this.database,transaction:this.#rawTransaction,migrationSql:dashboardSchema,initialize:false});
+  }
+  ownerMcpRuntime(){const store=this.readOnlyDashboardStore();return store?.getMetadata('cloud:runtime')?.value??null;}
   now() { return new Date().toISOString(); }
   activeWriter() { return productionWriterActive(this.env, this.runtime()); }
   writerAvailable() { return this.activeWriter(); }
-  runtime() { return this.store.getMetadata('cloud:runtime')?.value ?? null; }
+  runtime() { return this.dashboardStore().getMetadata('cloud:runtime')?.value ?? null; }
   stagingCollectorsEnabled(runtime) {
     return this.env.SITE_HEALTH_WRITER_ROLE === 'staging' && !!hostedCollectorSeed(this.env, runtime);
   }
@@ -83,37 +108,37 @@ export class DashboardState extends StoreState {
     return new Set(doc.rows.map(row=>row.artifactDigest));
   }
   async #retireInventory(seedDigest,target,references){
-    if(references.has(target.digest)||!this.transaction(()=>beginInventoryPrune(this.store,target,target.digest,this.now())))return;
+    if(references.has(target.digest)||!this.transaction(()=>beginInventoryPrune(this.dashboardStore(),target,target.digest,this.now())))return;
     await this.env.EVIDENCE.delete(inventoryArtifactKey(this.env.OWNER_STORE_ID,seedDigest,target.digest));
-    this.transaction(()=>finishInventoryPrune(this.store,target,target.digest));
+    this.transaction(()=>finishInventoryPrune(this.dashboardStore(),target,target.digest));
   }
   publishInventoryArtifact(seedDigest,artifact){return this.#inventoryOperation(async()=>{
     this.inventoryRegistryAllowed(seedDigest);
     const digest=inventoryArtifactDigest(artifact);
-    const candidates=inventoryPruneCandidates(this.store,this.now(),artifact);
+    const candidates=inventoryPruneCandidates(this.dashboardStore(),this.now(),artifact);
     if(candidates.length){const references=await this.#inventoryExchangeReferences(seedDigest);for(const candidate of candidates)await this.#retireInventory(seedDigest,candidate,references);}
-    this.transaction(()=>reserveInventory(this.store,artifact,digest,this.now()));
+    this.transaction(()=>reserveInventory(this.dashboardStore(),artifact,digest,this.now()));
     await writeInventoryArtifact(this.env.EVIDENCE,artifact,this.env.OWNER_STORE_ID,seedDigest);
-    this.transaction(()=>completeInventory(this.store,artifact,digest,this.now()));
+    this.transaction(()=>completeInventory(this.dashboardStore(),artifact,digest,this.now()));
     return digest;
   });}
   commitInventoryExchange(seedDigest,rows,encoded,etag){return this.#inventoryOperation(async()=>{
     this.inventoryRegistryAllowed(seedDigest);
     for(const row of rows)await verifyInventoryReference(this.env.EVIDENCE,this.env.OWNER_STORE_ID,seedDigest,row);
-    this.transaction(()=>pinInventory(this.store,rows,this.now()));
+    this.transaction(()=>pinInventory(this.dashboardStore(),rows,this.now()));
     return !!await this.env.COLLECTOR_EXCHANGE.put(this.#inventoryExchangeKey(seedDigest),encoded,{
       onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'},customMetadata:{qualifiedDigest:snapshotDigest(JSON.parse(encoded))},
     });
   });}
   pruneInventoryArtifacts(seedDigest){return this.#inventoryOperation(async()=>{
     this.inventoryRegistryAllowed(seedDigest);
-    const candidates=inventoryPruneCandidates(this.store,this.now());if(!candidates.length)return;
+    const candidates=inventoryPruneCandidates(this.dashboardStore(),this.now());if(!candidates.length)return;
     const references=await this.#inventoryExchangeReferences(seedDigest);
     for(const candidate of candidates)await this.#retireInventory(seedDigest,candidate,references);
   });}
   collectorAttempt(seedDigest,family){
     if(hostedCollectorSeed(this.env,this.runtime())!==seedDigest||!collectorFamilies.includes(family))return null;
-    return this.store.getMetadata(`cloud:staging-attempt:${family}`)?.value??null;
+    return this.dashboardStore().getMetadata(`cloud:staging-attempt:${family}`)?.value??null;
   }
   applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt, resultCount=Object.keys(records).length,attemptProjectId,fullAttempt,selectiveAttempts={},completedCoverage }) {
     return this.transaction(() => {
@@ -123,15 +148,15 @@ export class DashboardState extends StoreState {
         || !collectorFamilies.includes(family)) fail('Staging collection is unavailable', 403);
       const key = `cloud:staging-observations:${family}`;
       const attempt = `cloud:staging-attempt:${family}`;
-      const previous = this.store.getMetadata(attempt)?.value;
+      const previous = this.dashboardStore().getMetadata(attempt)?.value;
       const coverageKey='cloud:production-performance-coverage';
-      const backfill=family==='performance'&&ownerEnvironment(this.env.OWNER_STORE_ID)==='production'&&previous===finishedAt&&!this.store.getMetadata(coverageKey);
+      const backfill=family==='performance'&&ownerEnvironment(this.env.OWNER_STORE_ID)==='production'&&previous===finishedAt&&!this.dashboardStore().getMetadata(coverageKey);
       if (previous && Date.parse(previous) >= Date.parse(finishedAt)&&!backfill) return false;
-      const merged = newerCollectorRecords(this.store.getMetadata(key)?.value ?? {}, records, family, this.now());
-      if (merged) this.store.setMetadata(key, merged, { now: finishedAt });
-      if(family==='sitemap-inventory'){const accepted=merged??this.store.getMetadata(key)?.value??{};
-        acceptInventory(this.store,Object.entries(accepted).filter(([key])=>Object.hasOwn(records,key)).map(([,row])=>row));}
-      this.store.setMetadata(attempt, finishedAt, { now: finishedAt });
+      const merged = newerCollectorRecords(this.dashboardStore().getMetadata(key)?.value ?? {}, records, family, this.now());
+      if (merged) this.dashboardStore().setMetadata(key, merged, { now: finishedAt });
+      if(family==='sitemap-inventory'){const accepted=merged??this.dashboardStore().getMetadata(key)?.value??{};
+        acceptInventory(this.dashboardStore(),Object.entries(accepted).filter(([key])=>Object.hasOwn(records,key)).map(([,row])=>row));}
+      this.dashboardStore().setMetadata(attempt, finishedAt, { now: finishedAt });
       const tier=ownerEnvironment(this.env.OWNER_STORE_ID);
       const label=tier==='production'?'Production':'Staging';
       const source=family==='sitemap-inventory'?'sitemap-inventory':OUTCOME_SOURCES[family];
@@ -146,11 +171,11 @@ export class DashboardState extends StoreState {
         ...(lastSuccessAt?{lastSuccessAt}:{}),
       });
       if(productionPerformance){
-        let original=this.store.getMetadata(fullKey)?.value;
-        const portfolio=readRefreshReceipt(this.store,source);
-        const storedCoverage=this.store.getMetadata(coverageKey)?.value;
+        let original=this.dashboardStore().getMetadata(fullKey)?.value;
+        const portfolio=readRefreshReceipt(this.dashboardStore(),source);
+        const storedCoverage=this.dashboardStore().getMetadata(coverageKey)?.value;
         if(!original&&portfolio&&portfolio.runId===`production-performance-${Date.parse(portfolio.finishedAt)}`){
-          original=portfolio;this.store.setMetadata(fullKey,original,{now:finishedAt});
+          original=portfolio;this.dashboardStore().setMetadata(fullKey,original,{now:finishedAt});
         }
         if(!attemptProjectId&&!fullAttempt){
           // Older full exchange objects prove membership only when the
@@ -162,16 +187,16 @@ export class DashboardState extends StoreState {
         const requalifyLegacy=fullAttempt&&original?.finishedAt===fullAttempt.finishedAt&&!storedCoverage;
         if(!attemptProjectId||fullAttempt&&(!original||Date.parse(fullAttempt.finishedAt)>Date.parse(original.finishedAt)||requalifyLegacy)){
           const at=fullAttempt?.finishedAt??finishedAt,count=fullAttempt?.resultCount??resultCount;
-          recordRefreshReceipt(this.store,fullRun(at,count,!!qualifiedFull,priorSuccess),{inheritSuccess:false});
-          original=readRefreshReceipt(this.store,source);
-          this.store.setMetadata(fullKey,original,{now:finishedAt});
+          recordRefreshReceipt(this.dashboardStore(),fullRun(at,count,!!qualifiedFull,priorSuccess),{inheritSuccess:false});
+          original=readRefreshReceipt(this.dashboardStore(),source);
+          this.dashboardStore().setMetadata(fullKey,original,{now:finishedAt});
         }
         if(attemptProjectId&&!Object.hasOwn(selectiveAttempts,attemptProjectId))selectiveAttempts={...selectiveAttempts,[attemptProjectId]:{finishedAt,resultCount}};
         for(const [projectId,projectAttempt] of Object.entries(selectiveAttempts)){
-          const old=readRefreshReceipt(this.store,source,{scope:'project',projectId});
+          const old=readRefreshReceipt(this.dashboardStore(),source,{scope:'project',projectId});
           if(old&&Date.parse(old.finishedAt)>=Date.parse(projectAttempt.finishedAt))continue;
           const count=projectAttempt.resultCount,at=projectAttempt.finishedAt;
-          recordRefreshReceipt(this.store,{
+          recordRefreshReceipt(this.dashboardStore(),{
             family:source,scope:'project',projectId,runId:`production-performance-retry-${Date.parse(at)}`,
             label:'Selective Lighthouse retry',state:count===1?'succeeded':'failed',startedAt:at,finishedAt:at,resultCount:count,
             code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`Production selective retry returned ${count} of 1 target`,lastSuccessAt:projectAttempt.lastSuccessAt,
@@ -180,19 +205,19 @@ export class DashboardState extends StoreState {
         const coverage=completePerformanceCoverage({targetCount,fullAttempt,selectiveAttempts});
         const historical=completedCoverage&&(!storedCoverage?.completedAt||Date.parse(completedCoverage.completedAt)>=Date.parse(storedCoverage.completedAt))?completedCoverage:storedCoverage;
         const latestCoverage=coverage&&(!historical?.completedAt||Date.parse(coverage.completedAt)>=Date.parse(historical.completedAt))?coverage:historical;
-        this.store.setMetadata(coverageKey,latestCoverage??{oldestObservedAt:null},{now:finishedAt});
+        this.dashboardStore().setMetadata(coverageKey,latestCoverage??{oldestObservedAt:null},{now:finishedAt});
         if(coverage?.recovered){
           const at=coverage.completedAt;
-          recordRefreshReceipt(this.store,{family:source,scope:'portfolio',runId:`production-performance-recovered-${Date.parse(at)}`,
+          recordRefreshReceipt(this.dashboardStore(),{family:source,scope:'portfolio',runId:`production-performance-recovered-${Date.parse(at)}`,
             label:`Recovered ${targetCount}/${targetCount} canonical targets via selective retry (1/1)`,
             state:'succeeded',startedAt:at,finishedAt:at,resultCount:1});
-        }else if(attemptProjectId&&!(latestCoverage?.completedAt&&readRefreshReceipt(this.store,source)?.state==='succeeded'&&original?.runId?.startsWith('production-performance-'))){
+        }else if(attemptProjectId&&!(latestCoverage?.completedAt&&readRefreshReceipt(this.dashboardStore(),source)?.state==='succeeded'&&original?.runId?.startsWith('production-performance-'))){
           const fullSummary=original?`Latest full runner returned ${original.resultCount} of ${targetCount} targets.`:'No qualified full production attempt.';
-          recordRefreshReceipt(this.store,{family:source,scope:'portfolio',runId:`production-performance-partial-retry-${Date.parse(finishedAt)}`,
+          recordRefreshReceipt(this.dashboardStore(),{family:source,scope:'portfolio',runId:`production-performance-partial-retry-${Date.parse(finishedAt)}`,
             label:'Portfolio coverage remains incomplete',state:'failed',startedAt:finishedAt,finishedAt,resultCount,lastSuccessAt:latestCoverage?.completedAt,
             code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`${fullSummary} Selective retry returned ${resultCount} of 1 target; complete same-window coverage is unverified.`},{inheritSuccess:false});
         }
-      }else recordRefreshReceipt(this.store,fullRun(finishedAt,resultCount));
+      }else recordRefreshReceipt(this.dashboardStore(),fullRun(finishedAt,resultCount));
       return true;
     });
   }
@@ -206,7 +231,7 @@ export class DashboardState extends StoreState {
       const current = this.runtime();
       if (current?.stagingSeedDigest === manifest.stagingSeedDigest) return current.revision;
       if (current) fail('Runtime revision conflict', 409);
-      this.store.setMetadata('cloud:runtime', { ...manifest, revision: 1 });
+      this.dashboardStore().setMetadata('cloud:runtime', { ...manifest, revision: 1 });
       return 1;
     });
   }
@@ -218,7 +243,7 @@ export class DashboardState extends StoreState {
       const current = this.runtime();
       if (current?.ownerStoreId === manifest.ownerStoreId && current.productionSeedDigest === manifest.productionSeedDigest) return current.revision;
       if (current) fail('Runtime revision conflict', 409);
-      this.store.setMetadata('cloud:runtime', { ...manifest, revision: 1 });
+      this.dashboardStore().setMetadata('cloud:runtime', { ...manifest, revision: 1 });
       return 1;
     });
   }
@@ -229,7 +254,7 @@ export class DashboardState extends StoreState {
       if (productionWriterActive(this.env, runtime)) return runtime.revision;
       if (runtime.revision !== activation.expectedRevision || runtime.productionActivationDigest) fail('Production runtime revision conflict', 409);
       const revision = runtime.revision + 1;
-      this.store.setMetadata('cloud:runtime', { ...runtime, revision,
+      this.dashboardStore().setMetadata('cloud:runtime', { ...runtime, revision,
         productionActivationRevision: revision, productionActivationDigest: activation.digest,
         collectors: activation.collectors, externalCollectors: activation.externalCollectors });
       return revision;
@@ -238,13 +263,13 @@ export class DashboardState extends StoreState {
     return active;
   }
   recordJobReceipts(run) {
-    const current=readRefreshReceipt(this.store,run.family,run);
-    if(!current||(current.runId===run.runId&&current.state==='running'))recordRefreshReceipt(this.store,run);
+    const current=readRefreshReceipt(this.dashboardStore(),run.family,run);
+    if(!current||(current.runId===run.runId&&current.state==='running'))recordRefreshReceipt(this.dashboardStore(),run);
     if(run.family==='clarity'&&['failed','unavailable'].includes(run.state)){
       for(const projectId of run.targets??[]){
         const target={scope:'project',projectId};
-        const receipt=readRefreshReceipt(this.store,'clarity',target);
-        if(receipt?.runId===run.runId&&receipt.state==='running')recordRefreshReceipt(this.store,{...run,...target,resultCount:0});
+        const receipt=readRefreshReceipt(this.dashboardStore(),'clarity',target);
+        if(receipt?.runId===run.runId&&receipt.state==='running')recordRefreshReceipt(this.dashboardStore(),{...run,...target,resultCount:0});
       }
     }
   }
@@ -257,9 +282,39 @@ export class DashboardState extends StoreState {
       if ((previous?.revision ?? 0) !== expectedRevision) fail('Runtime revision conflict', 409);
       if (!manifest?.catalog || !manifest?.dashboard) fail('Catalog and dashboard evidence are required');
       const value = { ...manifest, revision: expectedRevision + 1 };
-      this.store.setMetadata('cloud:runtime', value); return value;
+      this.dashboardStore().setMetadata('cloud:runtime', value); return value;
     });
     await this.scheduleJobs();return configured;
+  }
+  // Named owner MCP binding only. Inputs cannot select a store, a route, or
+  // persistence mode. This method never runs collectors or writes checkpoints.
+  async ownerMcpRead(tool,input){
+    const store=this.readOnlyDashboardStore(),runtime=store?.getMetadata('cloud:runtime')?.value;
+    if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!productionWriterActive(this.env,runtime))unavailable('Fleet owner MCP production runtime unavailable');
+    if(!input||typeof input!=='object'||Array.isArray(input)||Object.values(input).some(value=>!['string','number'].includes(typeof value)))fail('Invalid MCP read arguments');
+    const url=new URL('https://mcp.sassmaker.com/fleet-owner/mcp');
+    url.searchParams.set('tool',tool);
+    for(const [key,value] of Object.entries(input))url.searchParams.append(key,String(value));
+    const args=localMcpArgs(url),at=this.now();
+    const catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload;
+    if(!Array.isArray(catalog.projects)||!Array.isArray(catalog.collections))unavailable('Fleet owner catalog unavailable');
+    if(args.tool==='list_project_collections')return mcpCollectionsResult(catalog.collections,args);
+    const baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
+    const payload=overlayStagingObservations(store,baseline,at);
+    if(args.tool==='list_domain_outcomes'){
+      const receipt=readRefreshReceipt(store,'drank');
+      return mcpDomainResult(outcomeProjection(payload,'domains',{receipt,now:at}),receipt,args,at);
+    }
+    const projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    const current=projections.projects.filter(project=>['active','primary'].includes(project.lifecycle?.status));
+    const selected=args.tool==='get_project_readiness'?current.filter(project=>project.id===args.projectId):current;
+    let clarityByProject=payload.clarityByProject??{};
+    if(runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(store,this.env.EVIDENCE,selected,runtime,at)};}catch{/* Retained seed remains available. */}}
+    const httpEvidence=await httpReadinessObservations(store,this.env.EVIDENCE,selected,payload.readinessObservations??[],false);
+    const full=buildReadinessProjection({...projections,projects:selected,
+      uiCoverage:runtime.uiLibrary?(await readEvidence(this.env.EVIDENCE,runtime.uiLibrary,'ui-library')).payload.coverage:null,
+      generatedAt:at,observations:[...readinessObservations(selected,payload,clarityByProject),...httpEvidence]});
+    return mcpReadinessResult(full,args);
   }
   async handleRoute(request, runtime, projects, collections = []) {
     const url = new URL(request.url), method = request.method;
@@ -271,12 +326,12 @@ export class DashboardState extends StoreState {
     const runMatch = url.pathname.match(/^\/v1\/metric-runs\/([^/]+)(?:\/(cancel))?$/);
     if (runMatch) {
       const id = decodeURIComponent(runMatch[1]);
-      if (method === 'GET' && !runMatch[2]) { const run = this.jobs.get(id); return jsonResponse(run ? 200 : 404, run ?? { error: 'metric run not found' }); }
+      if (method === 'GET' && !runMatch[2]) { const run = this.dashboardJobs().get(id); return jsonResponse(run ? 200 : 404, run ?? { error: 'metric run not found' }); }
       if (method === 'POST' && runMatch[2]) {
         const run=this.transaction(()=>{
-          const current=this.jobs.get(id);
+          const current=this.dashboardJobs().get(id);
           if(current?.state!=='running')return current;
-          const cancelled=this.jobs.cancel(id);
+          const cancelled=this.dashboardJobs().cancel(id);
           this.recordJobReceipts({...cancelled,state:'failed',code:'REFRESH_CANCELLED',summary:'Collection cancelled; previous evidence retained'});
           return cancelled;
         });
@@ -293,7 +348,7 @@ export class DashboardState extends StoreState {
       if ((input.scope ?? 'project') === 'project' && !projects.some(p => p.id === input.projectId)) fail('project not found', 404);
       const capability = runtime?.collectors?.[input.family];
       if (!capability?.enabled || !this.env.COLLECTOR) unavailable(capability?.reason ?? 'Cloud collector is not configured; existing evidence retained');
-      const job = this.jobs.start({ family: input.family, scope: input.scope ?? 'project', projectId: input.projectId ?? '' }, request.headers.get('idempotency-key'));
+      const job = this.dashboardJobs().start({ family: input.family, scope: input.scope ?? 'project', projectId: input.projectId ?? '' }, request.headers.get('idempotency-key'));
       await this.scheduleJobs(); return jsonResponse(202, job);
     }
     if (method==='POST' && url.pathname==='/v1/prefill') {
@@ -305,15 +360,15 @@ export class DashboardState extends StoreState {
       }
       await this.scheduleJobs();return jsonResponse(202,{schemaVersion:'site-health.prefill.v1',startedAt:this.now(),sources,campaigns:'unavailable',capabilities:'cloud-http'});
     }
-    const projections = this.store.rebuildProjections({projects,persistCheckpoint:this.activeWriter()});
+    const projections = this.dashboardStore().rebuildProjections({projects,persistCheckpoint:this.activeWriter()});
     const readiness = url.pathname.match(/^\/v1\/readiness\/([^/]+)$/);
-    if (method === 'PUT' && readiness) return jsonResponse(200, saveReadiness(this.store, decodeURIComponent(readiness[1]), await readJson(request, 28*1024), this.now(), projects));
+    if (method === 'PUT' && readiness) return jsonResponse(200, saveReadiness(this.dashboardStore(), decodeURIComponent(readiness[1]), await readJson(request, 28*1024), this.now(), projects));
     if (method === 'POST' && url.pathname === '/v1/projections/rebuild') return jsonResponse(200, projections);
     if (method !== 'GET') return jsonResponse(404, { error: 'route not found' });
     if (url.pathname === '/v1/projects') return jsonResponse(200, projections.projects);
     if (url.pathname === '/v1/project-collections') return jsonResponse(200, collections);
     const clarity = url.pathname.match(/^\/v1\/projects\/([^/]+)\/clarity$/);
-    if (clarity) { const id = decodeURIComponent(clarity[1]); if (!projects.some(p => p.id === id)) fail('project not found',404); return jsonResponse(200, await liveClarityProjection(this.store,this.env.EVIDENCE,id,runtime,this.now())); }
+    if (clarity) { const id = decodeURIComponent(clarity[1]); if (!projects.some(p => p.id === id)) fail('project not found',404); return jsonResponse(200, await liveClarityProjection(this.dashboardStore(),this.env.EVIDENCE,id,runtime,this.now())); }
     if (url.pathname === '/v1/ui-library') {
       const ui = (await readEvidence(this.env.EVIDENCE, runtime.uiLibrary, 'ui-library')).payload;
       return jsonResponse(200, url.searchParams.get('summary') === '1' ? { siteHealth: ui.siteHealth ? { total: ui.siteHealth.total, current: ui.siteHealth.current, stale: ui.siteHealth.stale } : null } : ui);
@@ -321,26 +376,26 @@ export class DashboardState extends StoreState {
     if (url.pathname === '/v1/capabilities') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.capabilities, 'capabilities')).payload);
     if (url.pathname === '/v1/spend') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.spend, 'spend')).payload);
     const baseline = (await readEvidence(this.env.EVIDENCE, runtime?.dashboard, 'dashboard')).payload;
-    const payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.store, baseline, this.now()) : baseline;
+    const payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.dashboardStore(), baseline, this.now()) : baseline;
     let clarityByProject=payload.clarityByProject??{};
-    if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.store,this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}
-    const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.store,this.env.EVIDENCE,projections.projects,payload.readinessObservations??[],this.activeWriter()):[];
+    if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.dashboardStore(),this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}
+    const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.dashboardStore(),this.env.EVIDENCE,projections.projects,payload.readinessObservations??[],this.activeWriter()):[];
     if (url.pathname === '/v1/readiness') return jsonResponse(200, buildReadinessProjection({ ...projections,
       uiCoverage: runtime?.uiLibrary ? (await readEvidence(this.env.EVIDENCE, runtime.uiLibrary, 'ui-library')).payload.coverage : null,
       generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...httpEvidence] }));
-    const inventoryReceipt=readRefreshReceipt(this.store,'sitemap-inventory');
+    const inventoryReceipt=readRefreshReceipt(this.dashboardStore(),'sitemap-inventory');
     const inventorySource=()=>buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:this.now()});
-    const productionCoverage=runtime.productionSeedDigest?this.store.getMetadata('cloud:production-performance-coverage'):null;
-    const performanceCoverageAt=productionCoverage?(productionCoverage.value?.oldestObservedAt??null):runtime.productionSeedDigest&&this.store.getMetadata('cloud:staging-attempt:performance')?null:undefined;
+    const productionCoverage=runtime.productionSeedDigest?this.dashboardStore().getMetadata('cloud:production-performance-coverage'):null;
+    const performanceCoverageAt=productionCoverage?(productionCoverage.value?.oldestObservedAt??null):runtime.productionSeedDigest&&this.dashboardStore().getMetadata('cloud:staging-attempt:performance')?null:undefined;
     const outcome = url.pathname.match(/^\/v1\/outcomes\/(domains|search|seo-audit|geo-awareness|ai-awareness|performance)$/);
     if (outcome) {const result=outcomeProjection(payload, outcome[1], {
-      receipt: readRefreshReceipt(this.store, OUTCOME_SOURCES[outcome[1]]), now: this.now(),
+      receipt: readRefreshReceipt(this.dashboardStore(), OUTCOME_SOURCES[outcome[1]]), now: this.now(),
       latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && outcome[1] === 'search',
       coverageObservedAt:outcome[1]==='performance'?performanceCoverageAt:undefined,
     });if(outcome[1]==='search')result.inventorySource=inventorySource();return jsonResponse(200,result);}
     if (url.pathname === '/v1/evidence-status') return jsonResponse(200, { schemaVersion: 'site-health.evidence-status.v1', generatedAt: this.now(),
       sources:{...Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source]) => [source, outcomeProjection(payload, family, {
-        receipt: readRefreshReceipt(this.store,source), now: this.now(), latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && family === 'search',
+        receipt: readRefreshReceipt(this.dashboardStore(),source), now: this.now(), latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && family === 'search',
         coverageObservedAt:family==='performance'?performanceCoverageAt:undefined,
       }).source])),'sitemap-inventory':inventorySource()},
       campaigns: payload.campaigns ?? null, capabilities: runtime.collectors ?? {} });
@@ -357,7 +412,7 @@ export class DashboardState extends StoreState {
     }else if(!this.env.APP_HEALTH_READ_TOKEN)unavailable('App Health read token binding unavailable');
     if(!targets.length)fail('No eligible current collector targets',404);
     if(targets.length>256)fail('Collector target bound exceeded');
-    return this.jobs.start({family:input.family,scope,projectId:scope==='project'?input.projectId:'',targets:targets.map(project=>project.id),catalog:runtime.catalog,clarityPolicy:runtime.clarityPolicy??null,generation:runtime.revision},requestKey,run=>{recordRefreshReceipt(this.store,run);if(input.family==='clarity')for(const project of targets)recordRefreshReceipt(this.store,{...run,scope:'project',projectId:project.id});});
+    return this.dashboardJobs().start({family:input.family,scope,projectId:scope==='project'?input.projectId:'',targets:targets.map(project=>project.id),catalog:runtime.catalog,clarityPolicy:runtime.clarityPolicy??null,generation:runtime.revision},requestKey,run=>{recordRefreshReceipt(this.dashboardStore(),run);if(input.family==='clarity')for(const project of targets)recordRefreshReceipt(this.dashboardStore(),{...run,scope:'project',projectId:project.id});});
   }
   async scheduleJobs() {
     const runtime=this.runtime(),now=Date.parse(this.now());
@@ -366,12 +421,12 @@ export class DashboardState extends StoreState {
       const policy=this.collectorPolicy(family,runtime);
       if(!policy?.enabled||policy.schedule!==true){this.database.prepare('DELETE FROM _cloud_schedules WHERE family=?').run(family);continue;}
       const cadence=family==='clarity'?3*86400000:86400000;
-      const receipt=readRefreshReceipt(this.store,family),last=Date.parse(receipt?.lastAttemptAt??'');
+      const receipt=readRefreshReceipt(this.dashboardStore(),family),last=Date.parse(receipt?.lastAttemptAt??'');
       const initial=receipt?.state==='succeeded'&&Number.isFinite(last)?Math.max(now,last+cadence):now;
       this.database.prepare('INSERT INTO _cloud_schedules(family,next_due,cadence) VALUES (?,?,?) ON CONFLICT(family) DO UPDATE SET cadence=excluded.cadence').run(family,initial,cadence);
     }
     const due=this.database.prepare('SELECT MIN(next_due) AS at FROM _cloud_schedules').get().at;
-    const candidates=[this.jobs.nextAlarm(),due].filter(value=>value!==null);
+    const candidates=[this.dashboardJobs().nextAlarm(),due].filter(value=>value!==null);
     if(!candidates.length)await this.ctx.storage.deleteAlarm();else await this.ctx.storage.setAlarm(Math.min(...candidates));
   }
   async queueScheduled(runtime) {
@@ -379,7 +434,7 @@ export class DashboardState extends StoreState {
     if(!due.length)return;
     let catalog;
     try{catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload;}catch{
-      for(const entry of due){recordRefreshReceipt(this.store,{family:entry.family,scope:'portfolio',runId:`scheduled:${entry.family}:${entry.next_due}`,state:'unavailable',startedAt:this.now(),finishedAt:this.now(),code:'SCHEDULE_REFERENCE_UNAVAILABLE',summary:'Scheduled catalog reference unavailable; previous observations retained'});this.database.prepare('UPDATE _cloud_schedules SET next_due=? WHERE family=? AND next_due=?').run(Date.parse(this.now())+entry.cadence,entry.family,entry.next_due);}
+      for(const entry of due){recordRefreshReceipt(this.dashboardStore(),{family:entry.family,scope:'portfolio',runId:`scheduled:${entry.family}:${entry.next_due}`,state:'unavailable',startedAt:this.now(),finishedAt:this.now(),code:'SCHEDULE_REFERENCE_UNAVAILABLE',summary:'Scheduled catalog reference unavailable; previous observations retained'});this.database.prepare('UPDATE _cloud_schedules SET next_due=? WHERE family=? AND next_due=?').run(Date.parse(this.now())+entry.cadence,entry.family,entry.next_due);}
       return;
     }
     for(const entry of due){
@@ -389,12 +444,12 @@ export class DashboardState extends StoreState {
         const receipt = { family: entry.family, scope: 'portfolio', runId: `scheduled:${entry.family}:${entry.next_due}`,
           state: 'unavailable', startedAt: this.now(), finishedAt: this.now(), code: 'SCHEDULE_PREREQUISITES_UNAVAILABLE',
           summary: 'Scheduled collector prerequisites unavailable; previous observations retained' };
-        recordRefreshReceipt(this.store, receipt);
+        recordRefreshReceipt(this.dashboardStore(), receipt);
         if (entry.family === 'clarity' && this.stagingCollectorsEnabled(runtime)) {
           let registry;
           try { registry = await clarityRegistry(this.env.EVIDENCE, runtime); } catch { /* Policy unavailable. */ }
           for (const project of currentCollectorProjects(catalog.projects).filter(project => registry?.get(project.id)?.wired).slice(0, 256)) {
-            recordRefreshReceipt(this.store, { ...receipt, scope: 'project', projectId: project.id });
+            recordRefreshReceipt(this.dashboardStore(), { ...receipt, scope: 'project', projectId: project.id });
           }
         }
       }
@@ -402,10 +457,11 @@ export class DashboardState extends StoreState {
     }
   }
   async alarm() {
+    this.initializeDashboard();await this.#startup;
     const runtime=this.runtime();
     if(!this.activeWriter()&&!this.stagingCollectorsEnabled(runtime)){await this.ctx.storage.deleteAlarm();return;}
     try{await this.queueScheduled(runtime);}catch{await this.ctx.storage.setAlarm(Date.parse(this.now())+60000);return;}
-    const claimed=this.jobs.claim(exhausted=>this.recordJobReceipts({...exhausted,code:'REFRESH_RETRY_EXHAUSTED'}));if(claimed?.exhausted){await this.scheduleJobs();return;}if(!claimed){await this.scheduleJobs();return;}
+    const claimed=this.dashboardJobs().claim(exhausted=>this.recordJobReceipts({...exhausted,code:'REFRESH_RETRY_EXHAUSTED'}));if(claimed?.exhausted){await this.scheduleJobs();return;}if(!claimed){await this.scheduleJobs();return;}
     await this.scheduleJobs();
     const {job,token}=claimed;
     try{
@@ -422,10 +478,10 @@ export class DashboardState extends StoreState {
       const summary=`${job.family}: ${progress.completed}/${progress.total} targets checked; ${progress.failed} failed. Previous valid observations retained on failure.`;
       let finished;
       for(let attempt=0;attempt<3;attempt++){
-        const publication=await prepareBatchPublication({store:this.store,bucket:this.env.EVIDENCE,job,batch,now:this.now()});
+        const publication=await prepareBatchPublication({store:this.dashboardStore(),bucket:this.env.EVIDENCE,job,batch,now:this.now()});
         try{
-          finished=this.jobs.publish(job.runId,token,progress,{state,summary},current=>{
-            commitBatchPublication({store:this.store,database:this.database,job:current,publication,now:this.now()});
+          finished=this.dashboardJobs().publish(job.runId,token,progress,{state,summary},current=>{
+            commitBatchPublication({store:this.dashboardStore(),database:this.database,job:current,publication,now:this.now()});
             this.recordJobReceipts({...job,state:terminal?state:'running',finishedAt:terminal?this.now():null,summary,resultCount:progress.completed-progress.failed});
           });break;
         }catch(error){if(error.code!=='PUBLICATION_REVISION_CONFLICT'||attempt===2)throw error;}
@@ -433,7 +489,7 @@ export class DashboardState extends StoreState {
     }catch(error){
       try{
         const state=error.statusCode===503?'unavailable':'failed',summary='HTTP collection/publication unavailable; previous qualified evidence retained';
-        this.jobs.publish(job.runId,token,job.progress??{},{state,summary},current=>{
+        this.dashboardJobs().publish(job.runId,token,job.progress??{},{state,summary},current=>{
           this.recordJobReceipts({...current,state,summary,finishedAt:this.now()});
         });
       }catch{ /* Cancelled/expired leases cannot advance evidence or receipts. */ }
