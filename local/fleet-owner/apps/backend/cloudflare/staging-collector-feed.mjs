@@ -8,7 +8,7 @@ import { canonicalTimestamp, observationFreshness } from '../lib/dashboard-backe
 import { PERFORMANCE_TARGET } from '../lib/dashboard-backend/performance-policy.mjs';
 import { searchConsoleProviderUrl, selectSearchConsoleProperty } from '../lib/search-console.mjs';
 
-export const collectorFamilies = ['domains', 'search', 'performance'];
+export const collectorFamilies = ['domains', 'search', 'performance', 'seo-audit'];
 export const collectorFeedLimit = 512 * 1024;
 export const collectorManifestLimit = 256 * 1024;
 const feedBytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
@@ -141,7 +141,11 @@ export function buildCollectorManifest(stageId, runtime, projection, catalog) {
   const outcomes = projection.outcomes ?? {};
   const performanceRows=outcomes.performance??[];
   if(performanceRows.some(row=>typeof row?.projectId!=='string')||new Set(performanceRows.map(row=>row.projectId)).size!==performanceRows.length)throw new Error('Duplicate or invalid performance projection identity');
+  const seoBaseline=new Map((outcomes.seoAudit??[]).map(row=>[row.projectId,row]));
+  const seoTargets=catalog.collectorTargets?.['seo-audit']??[];
+  if(seoBaseline.size!==(outcomes.seoAudit??[]).length)throw new Error('Duplicate SEO audit projection identity');
   manifest.targets = {
+    'seo-audit':seoTargets.map(row=>({projectId:row.projectId,url:row.url})),
     domains: (outcomes.domains ?? []).filter(row => validHost(row.domain)).map(row => ({ domain: row.domain })),
     search: (outcomes.search ?? []).filter(row => publicUrl(row.surfaceUrl)).map(row => ({
       projectId: row.projectId, surfaceUrl: publicUrl(row.surfaceUrl), explicit: row.explicitSurface ?? row.pathScoped === true,
@@ -157,6 +161,8 @@ export function buildCollectorManifest(stageId, runtime, projection, catalog) {
   const eligible = (family,row) => {
     if(family==='domains')return domainRoots.has(row.domain);
     if(family==='performance')return performance.get(row.projectId)===row.url;
+    if(family==='seo-audit'){const project=projects.get(row.projectId),basis=seoBaseline.get(row.projectId);return !!project&&isPublicMetricProject(project)&&!!basis
+      &&publicUrl(`https://${project.domains?.[0]}/`)===row.url&&(basis.url==null||publicUrl(basis.url)===row.url);}
     const project=projects.get(row.projectId);
     if(!project)return false;
     const host=normalizedDomain(row.surfaceUrl);
@@ -168,7 +174,7 @@ export function buildCollectorManifest(stageId, runtime, projection, catalog) {
   };
   if(catalog.collectorTargets){
     if(!digestPattern.test(catalog.catalogRevision??'')||catalog.catalogRevision!==projection.catalogRevision)throw new Error('Collector catalog revision mismatch');
-    const declared={domains:catalog.collectorTargets.domains.map(domain=>({domain})),search:catalog.collectorTargets.search,performance:catalog.collectorTargets.performance};
+    const declared={domains:catalog.collectorTargets.domains.map(domain=>({domain})),search:catalog.collectorTargets.search,performance:catalog.collectorTargets.performance,'seo-audit':seoTargets};
     validateCollectorManifest({...manifest,targets:declared});
     for(const family of collectorFamilies){
       const actual=new Map(manifest.targets[family].map(row=>[targetKey(family,row),row]));
@@ -189,7 +195,7 @@ export function validateCollectorManifest(manifest) {
   if (!environment || manifest?.format !== `app-health.${environment}-targets.v1`
     || !digestPattern.test(manifest.seedDigest ?? '')) throw new Error('Invalid staging collector manifest');
   for (const family of collectorFamilies) {
-    const rows = manifest.targets?.[family];
+    const rows = manifest.targets?.[family]??(family==='seo-audit'?[]:null);
     if (!Array.isArray(rows) || rows.length > 100 || rows.some(row => {
       if (family === 'domains') return !validHost(row?.domain);
       const url = family === 'search' ? row?.surfaceUrl : row?.url;
@@ -213,7 +219,7 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
     || !Array.isArray(feed.rows) || feed.rows.length > 100 || !finishedAt
     || readingTime(finishedAt) > Date.parse(now) + 5 * 60_000) throw new Error('Invalid staging collector feed');
   const { family } = feed;
-  const targets = new Map(manifest.targets[family].map(row => [targetKey(family, row), row]));
+  const targets = new Map((manifest.targets[family]??[]).map(row => [targetKey(family, row), row]));
   const seen = new Set();
   const results = {};
   for (const record of feed.rows) {
@@ -250,6 +256,12 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
       const providerUrl = searchConsoleProviderUrl(property);
       Object.assign(copy, { clicks, impressions, ctr, position, property, scope, providerUrl, period: { start: period.start, end: period.end } },
         searchDetails(record, period));
+    } else if(family==='seo-audit'){
+      if(record.url!==target.url||typeof record.reachable!=='boolean'||!['pass','fail','warn'].every(key=>Number.isSafeInteger(record[key])&&numeric(record[key],0,1000))
+        ||record.pass+record.fail+record.warn<1||record.pass+record.fail+record.warn>1000)throw new Error('Invalid SEO audit observations');
+      const checks=(rows,count)=>Array.isArray(rows)&&rows.length<=Math.min(count,100)&&new Set(rows).size===rows.length&&rows.every(id=>typeof id==='string'&&/^[a-z][a-z0-9.:-]{0,99}$/i.test(id));
+      if(!checks(record.failedChecks,record.fail)||!checks(record.warningChecks,record.warn)||!record.reachable&&record.fail===0)throw new Error('Invalid SEO audit checks');
+      Object.assign(copy,{pass:record.pass,fail:record.fail,warn:record.warn,reachable:record.reachable,failedChecks:record.failedChecks,warningChecks:record.warningChecks});
     } else {
       if (record.url !== target.url) throw new Error('Invalid Lighthouse URL attribution');
       if (typeof record.chromeVersion!=='string'||record.chromeVersion.length>64||typeof record.runnerImage!=='string'
@@ -299,13 +311,14 @@ export function overlayStagingObservations(store, payload, now) {
   for (const family of collectorFamilies) {
     const records = store.getMetadata(`cloud:staging-observations:${family}`)?.value ?? {};
     if (family !== 'domains' && !Object.keys(records).length) continue;
-    outcomes[family] = (outcomes[family] ?? []).map(row => {
+    const outcomeKey=family==='seo-audit'?'seoAudit':family;
+    outcomes[outcomeKey] = (outcomes[outcomeKey] ?? []).map(row => {
       const key = targetKey(family, row);
       const latest = Object.hasOwn(records, key) ? records[key] : null;
       const freshDomain = observedAt => observationFreshness(observedAt, now, EVIDENCE_POLICIES.drank.maximumAgeMs) === 'current' ? 'fresh' : 'stale';
       const base = family === 'domains' && ['fresh', 'stale'].includes(row.status)
         ? { ...row, status: freshDomain(row.observedAt) } : row;
-      if (!latest || family==='performance'&&publicUrl(row.url)!==latest.url) return base;
+      if (!latest || family==='performance'&&publicUrl(row.url)!==latest.url || family==='seo-audit'&&row.url!=null&&publicUrl(row.url)!==latest.url) return base;
       const { observedAt } = latest;
       const time = readingTime(observedAt);
       const newer = time > (readingTime(row.observedAt) || 0)
@@ -337,6 +350,10 @@ export function overlayStagingObservations(store, payload, now) {
           searchTerms: latest.searchTerms, searchTermSample: latest.searchTermSample,
         };
       }
+      if(family==='seo-audit')return {...row,url:latest.url,observedAt,reachable:latest.reachable,checks:latest.pass+latest.fail+latest.warn,
+        status:!latest.reachable?'unreachable':latest.fail?'failing':latest.warn?'warnings':'clean',
+        provenance:'public-probe',pass:signal('SEO checks passed',latest.pass),fail:signal('SEO checks failed',latest.fail),warn:signal('SEO checks warned',latest.warn),
+        failedChecks:latest.failedChecks,warningChecks:latest.warningChecks};
       const lab = (preset, label, prior) => {
         const pendingBatch = readingTime(prior?.pendingBatch?.observedAt) > time ? prior.pendingBatch : null;
         const passes = preset.score >= PERFORMANCE_TARGET.psiScore && preset.lcp <= PERFORMANCE_TARGET.lcpMilliseconds;
@@ -377,6 +394,7 @@ export async function syncStagingCollectorFeed(env) {
     await env.COLLECTOR_TARGETS.put(manifestKey, JSON.stringify(manifest), { customMetadata: { seed: seedDigest, policy:policyDigest } });
   }
   for (const family of collectorFamilies) {
+    if(family==='seo-audit'&&manifest.targets[family].length===0)continue;
     const object = await exchange.get(`${prefix}/${family}.json`);
     if (!object) continue;
     try {

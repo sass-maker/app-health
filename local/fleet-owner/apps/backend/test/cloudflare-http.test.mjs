@@ -201,10 +201,11 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const document=(family,payload)=>({schema:'site-health.cloud-evidence.v1',family,source:'synthetic',provenance:'source-observation',observedAt,payload});
  const evidencePath=join(root,'evidence.json'), seedPath=join(root,'seed.json');
  const evidence={
-   catalog:document('catalog',{projects:[project],collections:[],catalogRevision:'a'.repeat(64),collectorTargets:{domains:['fixture.example'],search:[{projectId:'fixture',surfaceUrl:'https://fixture.example/',explicit:false}],performance:[{projectId:'fixture',url:'https://fixture.example/'}]}}),
+   catalog:document('catalog',{projects:[project],collections:[],catalogRevision:'a'.repeat(64),collectorTargets:{domains:['fixture.example'],search:[{projectId:'fixture',surfaceUrl:'https://fixture.example/',explicit:false}],performance:[{projectId:'fixture',url:'https://fixture.example/'}],'seo-audit':[{projectId:'fixture',url:'https://fixture.example/'}]}}),
    dashboard:document('dashboard',{generatedAt:observedAt,catalogRevision:'a'.repeat(64),outcomes:{
      domains:[{domain:'fixture.example',observedAt,projects:[{projectId:'fixture'}],signal:{value:30,observedAt}}],
      search:[{projectId:'fixture',surfaceUrl:'https://fixture.example/',observedAt}],
+     seoAudit:[{projectId:'fixture',url:'https://fixture.example/',observedAt,pass:{value:2},fail:{value:0},warn:{value:0},failedChecks:[],warningChecks:[]}],
      performance:[{projectId:'fixture',name:'Fixture',audience:'public',url:'https://fixture.example/',observedAt},
        {projectId:'internal-fixture',name:'Internal fixture',audience:'internal',url:'https://internal.fixture.example/',observedAt}],
    }}),
@@ -330,7 +331,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const lighthousePost=await githubToken('staging','POST',performanceObservationsPath);
    const machineTargets=await machineRequest(stage,performanceTargetsPath,lighthouseGet);
    assert.equal(machineTargets.status,200);
-   assert.deepEqual((await machineTargets.json()).targets,{domains:[],search:[],performance:targets.targets.performance});
+   assert.deepEqual((await machineTargets.json()).targets,{domains:[],search:[],performance:targets.targets.performance,'seo-audit':[]});
    assert.equal((await stageRequest(performanceTargetsPath)).status,401);
    assert.equal((await machineRequest(stage,performanceTargetsPath+'/extra',lighthouseGet)).status,404);
    assert.equal((await machineRequest(stage,performanceTargetsPath+'?other=1',lighthouseGet)).status,404);
@@ -582,6 +583,23 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await productionSchedule()).status,204);
    assert.equal(await rating(),52);
    assert.equal((await (await productionRequest('/v1/outcomes/search')).json()).rows[0].impressions.value,12);
+   const seoPath='/_internal/fleet-collectors/seo-audit/targets',seoPostPath='/_internal/fleet-collectors/seo-audit/observations';
+   const seoWorkflow={workflow_ref:'sass-maker/app-health/.github/workflows/fleet-production-seo-audit.yml@refs/heads/main'};
+   assert.equal((await machineRequest(production,seoPath,await githubToken('production','GET',seoPath))).status,401);
+   const seoTargets=await (await machineRequest(production,seoPath,await githubToken('production','GET',seoPath,seoWorkflow))).json();
+   assert.deepEqual(seoTargets.targets,{'domains':[],'search':[],'performance':[],'seo-audit':targets.targets['seo-audit']});
+   const observedSeoAt=new Date().toISOString();
+   const seoFeed={format:'app-health.production-observations.v1',stageId:productionId,seedDigest:productionSeed.digest,family:'seo-audit',finishedAt:observedSeoAt,
+     rows:[{...seoTargets.targets['seo-audit'][0],observedAt:observedSeoAt,pass:5,fail:1,warn:2,reachable:true,failedChecks:['robots.txt'],warningChecks:['canonical']}]};
+   const seoToken=await githubToken('production','POST',seoPostPath,seoWorkflow);
+   const seoPost=document=>machineRequest(production,seoPostPath,seoToken,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(document)});
+   assert.equal((await seoPost({...seoFeed,rows:[{...seoFeed.rows[0],url:'https://other.example/'}]})).status,400);
+   assert.equal((await seoPost({...seoFeed,rows:[{...seoFeed.rows[0],failedChecks:['x','y']}]})).status,400);
+   assert.equal((await seoPost(seoFeed)).status,200);
+   assert.equal((await productionSchedule()).status,204);
+   const seoRow=(await (await productionRequest('/v1/outcomes/seo-audit')).json()).rows[0];
+   assert.equal(seoRow.pass.value,5);assert.equal(seoRow.fail.value,1);assert.deepEqual(seoRow.failedChecks,['robots.txt']);
+
    await restart(activeBindings);
    assert.equal((await productionSchedule()).status,204);
    assert.equal((await readWorkspace('scoreboard')).revision,3);

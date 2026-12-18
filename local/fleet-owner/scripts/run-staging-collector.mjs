@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import {
   collectorFamilies, boundedCollectorBatch, collectorObservationFormat, qualifiedCollectorFeed, validateCollectorManifest,
 } from '../apps/backend/cloudflare/staging-collector-feed.mjs';
@@ -122,6 +123,36 @@ export function measurePerformance(targets, env, { stdio = 'ignore' } = {}) {
   return readings;
 }
 
+export function seoAuditObservation(output,target,observedAt,parseAudit){
+  const parsed=parseAudit(output,{projectId:target.projectId,url:target.url,auditedAt:observedAt});
+  const checkIds=state=>[...new Set([...output.matchAll(new RegExp(`^\\s{2}([a-z][a-z0-9.:-]*)\\s+${state}\\b`,'gimu'))].map(match=>match[1]))];
+  return {...target,observedAt,pass:parsed.pass,fail:parsed.fail,warn:parsed.warn,reachable:parsed.reachable,failedChecks:checkIds('FAIL'),warningChecks:checkIds('WARN')};
+}
+
+async function seoAudit(targets,env){
+  const root=env.FLEET_SEO_AUDIT_ROOT;
+  if(!root)throw new Error('Pinned SEO audit source unavailable');
+  const script=join(root,'tooling/skills/seo-audit/scripts/seo-audit.sh');
+  const parser=await import(pathToFileURL(join(root,'tooling/skills/seo-audit/scripts/seo-audit-fleet.mjs')).href);
+  const run=promisify(execFile),wrapper=fileURLToPath(new URL('./seo-audit-curl.mjs',import.meta.url));
+  const results=[];
+  for(let start=0;start<targets.length;start+=4){
+    const batch=await Promise.all(targets.slice(start,start+4).map(async target=>{
+      const temp=await mkdtemp(join(tmpdir(),'fleet-seo-audit-')),curl=join(temp,'curl'),counter=join(temp,'requests');
+      try{
+        await copyFile(wrapper,curl);await chmod(curl,0o700);await writeFile(counter,'0',{mode:0o600});
+        const observedAt=new Date().toISOString();let output;
+        try{const result=await run('bash',[script,target.url],{cwd:root,env:{PATH:`${temp}:${env.PATH}`,LANG:'C',FLEET_SEO_AUDIT_HOST:new URL(target.url).hostname,FLEET_SEO_AUDIT_COUNTER:counter},timeout:180_000,maxBuffer:2*1024*1024});output=result.stdout+result.stderr;}
+        catch(error){if(error.killed||error.signal||error.code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER')return null;output=(error.stdout??'')+(error.stderr??'');}
+        return seoAuditObservation(output,target,observedAt,parser.parseSeoAuditOutput);
+      }catch{return null;}
+      finally{await unlink(curl).catch(()=>{});await unlink(counter).catch(()=>{});await rmdir(temp).catch(()=>{});}
+    }));
+    results.push(...batch.filter(Boolean));
+  }
+  return results;
+}
+
 async function main([family, input, output], env) {
   if (!collectorFamilies.includes(family) || !input || !output) throw new Error('Invalid collector invocation');
   const manifest = validateCollectorManifest(JSON.parse(await readFile(input, 'utf8')));
@@ -130,7 +161,7 @@ async function main([family, input, output], env) {
   const feed = { format: collectorObservationFormat(manifest.stageId), stageId: manifest.stageId, seedDigest: manifest.seedDigest, family };
   let qualified;
   try {
-    const rows = targets.length ? await { domains, search, performance: measurePerformance }[family](targets, env) : [];
+    const rows = targets.length ? await { domains, search, performance: measurePerformance,'seo-audit':seoAudit }[family](targets, env) : [];
     feed.finishedAt = new Date().toISOString();
     qualified = qualifiedCollectorFeed({ ...feed, rows }, manifest, feed.finishedAt);
   } catch {

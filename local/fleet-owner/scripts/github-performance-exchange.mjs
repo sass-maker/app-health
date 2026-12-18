@@ -9,7 +9,7 @@ if (!['targets', 'observations'].includes(mode) || !file || originUrl.protocol !
   throw new Error('Collector exchange needs an exact HTTPS origin, mode and private file');
 }
 const family=process.env.FLEET_COLLECTOR_FAMILY??'performance';
-if(!['performance','domains','search'].includes(family))throw new Error('Unknown collector family');
+if(!['performance','domains','search','seo-audit'].includes(family))throw new Error('Unknown collector family');
 const method = mode === 'targets' ? 'GET' : 'POST';
 const path = `/_internal/fleet-collectors/${family}/${mode}`;
 const audience = `${origin}${path}#${method}`;

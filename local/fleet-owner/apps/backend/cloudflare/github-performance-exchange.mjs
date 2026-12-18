@@ -23,7 +23,7 @@ function lane(identity,family) {
   const tier = ownerEnvironment(identity);
   if (!tier||!collectorFamilies.includes(family)) return null;
   const file=family==='performance'?(tier==='staging'?'fleet-staging-collectors.yml':'fleet-production-performance.yml'):
-    `fleet-${tier}-${family==='domains'?'domain-rating':'search-console'}.yml`;
+    `fleet-${tier}-${family==='domains'?'domain-rating':family==='search'?'search-console':'seo-audit'}.yml`;
   return {environment:`fleet-${tier}`,workflow:`${repository}/.github/workflows/${file}@${ref}`};
 }
 
@@ -58,7 +58,7 @@ export async function verifyCollectorToken(token, { origin, method, pathname, id
 
 export async function collectorExchange(request, env, origin) {
   const { pathname, search } = new URL(request.url);
-  const route=pathname.match(/^\/_internal\/fleet-collectors\/(performance|domains|search)\/(targets|observations)$/);
+  const route=pathname.match(/^\/_internal\/fleet-collectors\/(performance|domains|search|seo-audit)\/(targets|observations)$/);
   if(!route||search||(route[2]==='targets'?request.method!=='GET':request.method!=='POST'))return jsonResponse(404,{error:'route not found'});
   const family=route[1];
   const identity = env.OWNER_STORE_ID;
@@ -79,8 +79,8 @@ export async function collectorExchange(request, env, origin) {
   const stored = validateCollectorManifest(await targetObject.json());
   if (stored.stageId !== identity || stored.seedDigest !== digest || targetObject.customMetadata?.policy!==snapshotDigest(stored)) return jsonResponse(503, { error: 'Collector targets unavailable' });
   const manifest = { format: stored.format, stageId: identity, seedDigest: digest,
-    targets:{domains:[],search:[],performance:[]} };
-  manifest.targets[family]=stored.targets[family].map(row=>family==='domains'?{domain:row.domain}:family==='search'?{projectId:row.projectId,surfaceUrl:row.surfaceUrl,explicit:row.explicit}:{projectId:row.projectId,url:row.url});
+    targets:{domains:[],search:[],performance:[],'seo-audit':[]} };
+  manifest.targets[family]=(stored.targets[family]??[]).map(row=>family==='domains'?{domain:row.domain}:family==='search'?{projectId:row.projectId,surfaceUrl:row.surfaceUrl,explicit:row.explicit}:{projectId:row.projectId,url:row.url});
   if (request.method === 'GET') return jsonResponse(200, manifest);
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     return jsonResponse(415, { error: 'Collector observations require application/json' });

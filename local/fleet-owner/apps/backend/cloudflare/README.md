@@ -278,6 +278,25 @@ origins continue using the existing IndexedDB stores. Import the old origin's JS
 backups using each workspace's existing backup UI once active; private data never
 belongs in the repository or static web assets.
 
+## Public technical SEO audit
+
+A verified seed may declare `collectorTargets["seo-audit"]`, the canonical
+public-metric homepage targets independent of previously observed audit results.
+Each target must match the current project policy and exact primary HTTPS domain.
+Existing seeds lacking this list remain readable with retained audit evidence.
+
+`fleet-staging-seo-audit.yml` and `fleet-production-seo-audit.yml` use distinct
+GitHub OIDC workflow identities and independent repository enable variables
+`FLEET_STAGING_SEO_AUDIT` and `FLEET_PRODUCTION_SEO_AUDIT`. The stage master
+flag remains required. Configure exact `/_internal/fleet-collectors/seo-audit/targets`
+and `/observations` counterparts using the verified owner hostname. No provider
+secret is required. The runner checks out the reviewed shared SEO shell and parser
+at a pinned SaaS Maker revision. Its transport allows only the declared HTTPS
+hostname and www alias, pins public IPv4 resolution, refuses foreign redirects
+and limits each request, response and total requests per target. The collector
+measures at most four targets concurrently and publishes bounded counts,
+check identifiers, reachability and the observed time. Raw HTML is never uploaded.
+
 ## Cutover and recovery sequence
 
 1. Finish every coverage gap above, required independent review and runtime tests.

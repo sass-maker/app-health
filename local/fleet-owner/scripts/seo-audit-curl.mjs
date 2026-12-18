@@ -1,0 +1,72 @@
+#!/usr/bin/env node
+// Narrow curl-compatible transport for the pinned public SEO audit shell script.
+// No provider credentials, arbitrary hosts, private DNS addresses or unbounded downloads.
+import { Resolver } from 'node:dns/promises';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+import https from 'node:https';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
+
+const maxBytes=2*1024*1024,maxRequests=40,maxRedirects=5;
+export function publicIpv4(ip){
+  if(isIP(ip)!==4)return false;
+  const [a,b,c]=ip.split('.').map(Number);
+  return !(a===0||a===10||a===127||a>=224||a===100&&b>=64&&b<=127||a===169&&b===254||a===172&&b>=16&&b<=31
+    ||a===192&&(b===168||b===0&&(c===0||c===2)||b===88&&c===99)||a===198&&(b===18||b===19||b===51&&c===100)||a===203&&b===0&&c===113);
+}
+export function allowedAuditUrl(url,configuredHost){
+  const aliases=new Set([configuredHost,configuredHost?.startsWith('www.')?configuredHost.slice(4):`www.${configuredHost}`]);
+  return typeof configuredHost==='string'&&url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&!isIP(url.hostname)&&aliases.has(url.hostname)&&url.href.length<=2048;
+}
+async function main(args,env){
+  const bodyMode=args[0]==='-fsSL'&&args[1]==='--max-time'&&args.length===4;
+  const statusMode=['-sL','-s'].includes(args[0])&&args[1]==='-o'&&args[2]==='/dev/null'&&args[3]==='-w'
+    &&['%{http_code}','%{url_effective}'].includes(args[4])&&args[5]==='--max-time'&&args.length===8;
+  if(!bodyMode&&!statusMode)process.exit(2);
+  const seconds=Number(args[bodyMode?2:6]);
+  if(!Number.isFinite(seconds)||seconds<=0||seconds>30)process.exit(2);
+  const deadline=Date.now()+Math.min(seconds,15)*1000;
+  const configuredHost=env.FLEET_SEO_AUDIT_HOST;
+  const counter=env.FLEET_SEO_AUDIT_COUNTER;
+    const allowed=url=>allowedAuditUrl(url,configuredHost);
+  function takeRequest(){const count=Number(readFileSync(counter,'utf8'));if(!Number.isSafeInteger(count)||count<0||count>=maxRequests)throw new Error('Request bound');writeFileSync(counter,String(count+1));}
+  async function request(url){
+    if(!allowed(url))throw new Error('Target host refused');
+    takeRequest();
+    const addresses=await new Resolver({timeout:2000,tries:2}).resolve4(url.hostname);
+    if(addresses.length===0||addresses.some(address=>!publicIpv4(address)))throw new Error('Public DNS required');
+    const remaining=deadline-Date.now();if(remaining<=0)throw new Error('Request timed out');
+    return new Promise((resolve,reject)=>{
+      const req=https.request(url,{family:4,agent:false,headers:{'user-agent':'Fleet public SEO audit'},lookup:(_host,opts,callback)=>{
+        if(opts.all)callback(null,[{address:addresses[0],family:4}]);else callback(null,addresses[0],4);
+      }},res=>{
+        const status=res.statusCode,location=res.headers.location;
+        if(!bodyMode||status>=300&&status<400){resolve({status,location,body:Buffer.alloc(0)});res.destroy();return;}
+        const chunks=[];let size=0;
+        res.on('data',chunk=>{size+=chunk.length;if(size>maxBytes)res.destroy(new Error('Response bound'));else chunks.push(chunk);});
+        res.on('end',()=>resolve({status,location,body:Buffer.concat(chunks)}));res.on('error',reject);
+      });
+      const timer=setTimeout(()=>req.destroy(new Error('Request timed out')),remaining);
+      req.on('close',()=>clearTimeout(timer));req.on('error',reject);req.end();
+    });
+  }
+  try{
+    let url=new URL(args.at(-1));if(!allowed(url))throw new Error('Unapproved URL');
+    for(let redirects=0;redirects<=maxRedirects;redirects++){
+      const result=await request(url);
+      if(args[0].includes('L')&&result.status>=300&&result.status<400&&result.location){
+        const next=new URL(result.location,url);
+        if(!allowed(next)){
+          if(statusMode&&args[4]==='%{url_effective}'){process.stdout.write(next.href);return;}
+          throw new Error('Cross-host redirect');
+        }
+        if(redirects===maxRedirects)throw new Error('Redirect bound');url=next;continue;
+      }
+      if(bodyMode){if(result.status>=400){process.exitCode=22;return;}process.stdout.write(result.body);}
+      else process.stdout.write(args[4]==='%{http_code}'?String(result.status):url.href);
+      return;
+    }
+  }catch{if(statusMode&&args[4]==='%{http_code}')process.stdout.write('000');process.exitCode=1;}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await main(process.argv.slice(2),process.env);

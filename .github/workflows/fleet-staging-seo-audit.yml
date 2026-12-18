@@ -1,0 +1,50 @@
+name: Fleet staging public technical SEO audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '11 4 * * 0'
+
+jobs:
+  collect:
+    if: github.repository == 'sass-maker/app-health' && github.ref == 'refs/heads/main' && vars.FLEET_STAGING_SEO_AUDIT == 'enabled' && vars.FLEET_STAGING_COLLECTIONS == 'enabled'
+    runs-on: ubuntu-24.04
+    environment: fleet-staging
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: fleet-staging-collector-seo-audit
+      cancel-in-progress: false
+    env:
+      FLEET_STAGE_ID: ${{ vars.FLEET_STAGE_ID }}
+      FLEET_COLLECTOR_ORIGIN: ${{ vars.FLEET_STAGING_COLLECTOR_ORIGIN }}
+      FLEET_COLLECTOR_FAMILY: seo-audit
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.20.0'
+      - name: Fetch qualified SEO targets with GitHub OIDC
+        run: node local/fleet-owner/scripts/github-performance-exchange.mjs targets "$RUNNER_TEMP/fleet-seo-targets.json"
+      - uses: actions/checkout@v4
+        with:
+          repository: sass-maker/saas-maker
+          ref: 8b72e59c188e06f79c9e58f7057f6c149af1d1fe
+          path: .seo-audit-ci
+          persist-credentials: false
+      - name: Measure bounded public SEO targets
+        id: measure
+        run: |
+          set -euo pipefail
+          export FLEET_SEO_AUDIT_ROOT="$GITHUB_WORKSPACE/.seo-audit-ci"
+          node local/fleet-owner/scripts/run-staging-collector.mjs seo-audit "$RUNNER_TEMP/fleet-seo-targets.json" "$RUNNER_TEMP/fleet-seo-observations.json"
+      - name: Publish qualified SEO audit observations with GitHub OIDC
+        if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        run: |
+          file="$RUNNER_TEMP/fleet-seo-observations.json"
+          [[ -f "$file" ]] || exit 0
+          node local/fleet-owner/scripts/github-performance-exchange.mjs observations "$file"
