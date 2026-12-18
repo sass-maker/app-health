@@ -58,10 +58,12 @@ export class DashboardState extends StoreState {
   // A named MCP read deliberately never reaches these initialization getters.
   initializeDashboard(){
     if(this.#dashboardStore)return;
-    this.#dashboardStore=new SqlDashboardStore({database:this.database,transaction:this.#rawTransaction,migrationSql:dashboardSchema});
-    this.#dashboardJobs=new DurableJobs(this.database,this.#rawTransaction,{now:()=>Date.parse(this.now())});
+    const store=new SqlDashboardStore({database:this.database,transaction:this.#rawTransaction,migrationSql:dashboardSchema});
+    const jobs=new DurableJobs(this.database,this.#rawTransaction,{now:()=>Date.parse(this.now())});
     this.database.exec(`CREATE TABLE IF NOT EXISTS _cloud_publications (job_id TEXT NOT NULL,batch_id TEXT NOT NULL,digest TEXT NOT NULL,published_at TEXT NOT NULL,PRIMARY KEY(job_id,batch_id));
       CREATE TABLE IF NOT EXISTS _cloud_schedules (family TEXT PRIMARY KEY,next_due INTEGER NOT NULL,cadence INTEGER NOT NULL);`);
+    this.#dashboardStore=store;
+    this.#dashboardJobs=jobs;
     this.#startup=this.ctx.blockConcurrencyWhile(()=>this.scheduleJobs());
   }
   get store(){this.initializeDashboard();return this.#dashboardStore;}

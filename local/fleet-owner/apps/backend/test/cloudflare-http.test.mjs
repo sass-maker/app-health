@@ -90,13 +90,13 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  await build({absWorkingDir:packageRoot,entryPoints:['apps/backend/test/fixtures/cloudflare/worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
  const keys=await generateKeyPair('RS256'),jwk=await exportJWK(keys.publicKey);jwk.kid='fixture';jwk.alg='RS256';
  const auth0Issuer='https://fleet-fixture.us.auth0.com/',mcpAudience='https://mcp.sassmaker.com/fleet-owner/mcp',auth0Owner='auth0|synthetic-owner';
- let keysUnavailable=false,auth0Unavailable=false,assetReads=0,appleCalls=0,aiCalls=0,auth0Reads=0,clarityCalls=0;
+ let keysUnavailable=false,auth0Unavailable=false,auth0MalformedKey=false,assetReads=0,appleCalls=0,aiCalls=0,auth0Reads=0,clarityCalls=0;
  const options={modules:true,modulesRoot:root,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],
  durableObjects:{DASHBOARD:{className:'DashboardState',useSQLite:true},BRAND:{className:'BrandState',useSQLite:true},APP_STORE:{className:'AppStoreState',useSQLite:true}},r2Buckets:['EVIDENCE'],
  bindings:{SITE_HEALTH_WRITER_ROLE:'active',SITE_HEALTH_PUBLIC_ORIGIN:origin,ACCESS_TEAM_DOMAIN:issuer,ACCESS_AUD:'fixture-audience',ACCESS_OWNER_EMAIL:owner,OWNER_STORE_ID:'fixture',AI_GATEWAY_API_KEY:'synthetic-test-key'},
  serviceBindings:{ASSETS:async request=>{assetReads++;if(!['/','/_astro/private.js'].includes(new URL(request.url).pathname))return new Response('Not found',{status:404});return new Response('<html><head></head><body>Private fixture</body></html>',{headers:{'content-type':'text/html'}});}},
  outboundService:async request=>{
-   if(request.url===auth0Issuer+'.well-known/jwks.json'){auth0Reads++;return auth0Unavailable?new Response('Unavailable',{status:503}):Response.json({keys:[jwk]});}
+   if(request.url===auth0Issuer+'.well-known/jwks.json'){auth0Reads++;if(auth0Unavailable==='network')throw new Error('Synthetic connection reset');return auth0Unavailable?new Response('Unavailable',{status:503}):Response.json({keys:[auth0MalformedKey?{...jwk,e:undefined}:jwk]});}
    if(request.url==='https://token.actions.githubusercontent.com/.well-known/jwks')return Response.json({keys:[jwk]});
    if(request.url===issuer+'/cdn-cgi/access/certs')return keysUnavailable ? new Response('Unavailable',{status:503}) : Response.json({keys:[jwk]});
    if(new URL(request.url).hostname==='www.clarity.ms'){clarityCalls++;return Response.json([{metricName:'Traffic',information:[{totalSessionCount:9,distinctUserCount:4}]}]);}
@@ -453,9 +453,9 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const productionRequest=(path,init={})=>production.dispatchFetch(origin+path,{...init,
    headers:{'cf-access-jwt-assertion':auth,...init.headers}});
  const productionSchedule=()=>production.dispatchFetch('http://localhost/__test-scheduled');
- const auth0Token=async(claims={},signingKey=keys.privateKey)=>{
+ const auth0Token=async(claims={},signingKey=keys.privateKey,kid='fixture')=>{
    const now=Math.floor(Date.now()/1000);
-   return new SignJWT({iss:auth0Issuer,aud:mcpAudience,sub:auth0Owner,scope:'openid profile fleet-owner.read',iat:now,exp:now+300,...claims}).setProtectedHeader({alg:'RS256',kid:'fixture'}).sign(signingKey);
+   return new SignJWT({iss:auth0Issuer,aud:mcpAudience,sub:auth0Owner,scope:'openid profile fleet-owner.read',iat:now,exp:now+300,...claims}).setProtectedHeader({alg:'RS256',kid}).sign(signingKey);
  };
  const originalBearer=await auth0Token();
  const namedMcp=(message,token=originalBearer,target=mcpAudience,init={})=>production.dispatchFetch('http://localhost/__test-owner-mcp',{method:'POST',headers:{'content-type':'application/json',...(token?{authorization:`Bearer ${token}`}:{}),'x-fixture-mcp-target':target,...init.headers},body:JSON.stringify(message),...init});
@@ -474,6 +474,9 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const coldBefore=await inspectCold();assert.ok(!coldBefore.names.includes('local_metadata'));assert.ok(!coldBefore.names.includes('_cloud_schedules'));
    assert.equal((await cold.dispatchFetch('http://localhost/__test-owner-mcp',{method:'POST',headers:{authorization:`Bearer ${originalBearer}`,'content-type':'application/json'},body:JSON.stringify(rpcMessage('tools/list'))})).status,503);
    assert.deepEqual(await inspectCold(),coldBefore);
+   const callCold=async method=>(await (await cold.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({name:coldOwnerId,method})})).json()).result;
+   assert.equal(await callCold('failDashboardInitialization'),true);
+   assert.equal(await callCold('recoverDashboardInitialization'),true);
  }finally{await cold.dispose();}
  const dashboardState=async(method,args=[])=>{const response=await production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({name:productionId,method,args})});assert.equal(response.status,200);return (await response.json()).result;};
  try {
@@ -561,13 +564,17 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const beforeMcp=await snapshotTables();
    // Restart active runtime and insert a stale schedule via test-only raw SQL.
    // A named read must neither initialize schema nor reconcile schedules/alarms.
+   assert.equal(await dashboardState('parkMcpProbeAlarm'),null);
    await restart(activeBindings);
    await dashboardState('insertMcpProbeSchedule');
    const coldActiveBefore=await dashboardState('mcpReadOnlyState');
    assert.equal(coldActiveBefore.schedules[0].next_due,123456);
-   auth0Unavailable=true;assert.equal((await namedMcp(toolList)).status,503);auth0Unavailable=false;
+   auth0Unavailable=true;assert.equal((await namedMcp(toolList)).status,503);auth0Unavailable='network';assert.equal((await namedMcp(toolList)).status,503);auth0Unavailable=false;
+   auth0MalformedKey=true;assert.equal((await namedMcp(toolList)).status,503);auth0MalformedKey=false;
+   await restart(activeBindings);
    const wrongSigningKey=await generateKeyPair('RS256');
    assert.equal((await namedMcp(toolList,await auth0Token({},wrongSigningKey.privateKey))).status,401);
+   assert.equal((await namedMcp(toolList,await auth0Token({},keys.privateKey,'unknown-fixture-key'))).status,401);
    const claimsNow=Math.floor(Date.now()/1000);
 
    for(const claims of [
@@ -859,6 +866,10 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await readWorkspace('app-store')).revision,1);
    assert.equal(await rating(),52);
    assert.equal((await (await productionRequest('/v1/projects/fixture/brand-evidence')).json()).profile.brandName,'Production name');
+   await restart({...activeBindings,SITE_HEALTH_PRODUCTION_SEED_DIGEST:'0'.repeat(64)});
+   assert.equal((await namedMcp(rpcMessage('tools/list'))).status,503);
+   assert.equal((await namedMcp(rpcMessage('tools/call',{name:'list_project_readiness'}))).status,503);
+   await restart(activeBindings);assert.equal((await namedMcp(rpcMessage('tools/list'))).status,200);
    await restart({...activeBindings,SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:'0'.repeat(64)});
    assert.equal((await namedMcp(rpcMessage('tools/list'))).status,503);
    assert.equal((await namedMcp(rpcMessage('tools/call',{name:'list_project_readiness'}))).status,503);
