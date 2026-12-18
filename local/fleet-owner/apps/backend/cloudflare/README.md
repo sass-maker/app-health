@@ -247,7 +247,7 @@ and `FLEET_PRODUCTION_GOOGLE_OAUTH_REFRESH_TOKEN` from owner-only consent to
 `https://www.googleapis.com/auth/webmasters.readonly`. The runner exchanges the
 refresh token directly at Google's fixed token endpoint and passes the access
 token only to the existing read-only collector process, with no credentials file
-or workflow output. A broader returned scope is rejected. Failed OAuth does not
+or workflow output. The refresh requests the read-only scope and requires that exact returned scope. Failed OAuth does not
 fall back to federation, and the existing GitHub OIDC publication remains required.
 
 Restrict Google federation to the immutable repository ID, main branch and

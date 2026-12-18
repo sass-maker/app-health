@@ -45,13 +45,13 @@ export async function refreshSearchConsoleToken(env,fetchImpl=fetch){
   const response=await fetchImpl(tokenEndpoint,{
     method:'POST',redirect:'error',signal:AbortSignal.timeout(15_000),
     headers:{'content-type':'application/x-www-form-urlencoded',accept:'application/json'},
-    body:new URLSearchParams({client_id,client_secret,refresh_token,grant_type:'refresh_token'}),
+    body:new URLSearchParams({client_id,client_secret,refresh_token,grant_type:'refresh_token',scope:readonlyScope}),
   });
   const value=await tokenDocument(response);
-  if(typeof value?.access_token!=='string'||!/^[-A-Za-z0-9._~+/=]{1,8192}$/.test(value.access_token)
+  if(typeof value?.access_token!=='string'||value.access_token.length>8192||!/^[-A-Za-z0-9._~+/]+=*$/.test(value.access_token)
     ||typeof value.token_type!=='string'||value.token_type.toLowerCase()!=='bearer'
     ||!Number.isSafeInteger(value.expires_in)||value.expires_in<60
-    ||value.scope!==undefined&&(typeof value.scope!=='string'||value.scope.trim()!==readonlyScope)){
+    ||typeof value.scope!=='string'||value.scope.trim()!==readonlyScope){
     throw new Error('Production OAuth token did not qualify for read-only collection');
   }
   return value.access_token;

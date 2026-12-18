@@ -13,7 +13,7 @@ test('production OAuth refresh uses the fixed endpoint, explicit form and read-o
     assert.equal(url,'https://oauth2.googleapis.com/token');
     assert.equal(options.method,'POST');assert.equal(options.redirect,'error');
     assert.equal(options.headers['content-type'],'application/x-www-form-urlencoded');
-    assert.deepEqual(Object.fromEntries(options.body),{client_id:env[names[0]],client_secret:env[names[1]],refresh_token:env[names[2]],grant_type:'refresh_token'});
+    assert.deepEqual(Object.fromEntries(options.body),{client_id:env[names[0]],client_secret:env[names[1]],refresh_token:env[names[2]],grant_type:'refresh_token',scope});
     return Response.json(issued);
   });
   assert.equal(token,issued.access_token);
@@ -29,12 +29,14 @@ test('missing credentials, invalid scope, status, body and token type all fail c
     Response.json({...issued,scope:scope+' openid'}),
     Response.json({...issued,token_type:'Basic'}),
     Response.json({...issued,access_token:'invalid\nheader'}),
+    Response.json({...issued,access_token:'==='}),
+    Response.json({...issued,access_token:'a=b'}),
     Response.json({...issued,expires_in:0}),
     Response.json({...issued,unexpected:'x'.repeat(40*1024)}),
     new Response('not JSON'),
   ])await assert.rejects(refreshSearchConsoleToken(env,async()=>response));
   const {scope:_,...noScope}=issued;
-  assert.equal(await refreshSearchConsoleToken(env,async()=>Response.json(noScope)),issued.access_token);
+  await assert.rejects(refreshSearchConsoleToken(env,async()=>Response.json(noScope)));
 });
 
 test('mode is explicit and access token remains only in the existing collector child environment',async()=>{
@@ -53,6 +55,9 @@ test('mode is explicit and access token remains only in the existing collector c
   await assert.rejects(runProductionSearchOAuth(['targets.json','observations.json'],{...env,FLEET_GOOGLE_AUTH_MODE:'wif'},dependencies));
   await assert.rejects(runProductionSearchOAuth(['targets.json','observations.json'],{...env,FLEET_STAGE_ID:'staging-fixture'},dependencies));
   assert.equal(fetched,0);assert.equal(spawned,0);
+  const {scope:_,...noScope}=issued;
+  for(const invalid of [noScope,{...issued,access_token:'==='},{...issued,access_token:'a=b'}])await assert.rejects(runProductionSearchOAuth(['targets.json','observations.json'],env,{...dependencies,fetchImpl:async()=>Response.json(invalid)}));
+  assert.equal(spawned,0);
   assert.equal(await runProductionSearchOAuth(['targets.json','observations.json'],env,dependencies),1);
   assert.equal(fetched,1);assert.equal(spawned,1);
 });
