@@ -563,20 +563,25 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await productionRequest('/api/dashboard/v1/fleet-owner/mcp',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(toolList)})).status,404);
    assert.equal((await namedMcp(toolList,auth)).status,401);
    assert.equal((await namedMcp(toolList,originalBearer,mcpAudience+'?different=1')).status,404);
-   // Separate key-service fixture restarts from the deterministic cold-read
-   // probe. The probe rejects any scheduler initialization directly and
-   // snapshots persisted state without invoking ordinary dashboard getters.
-   assert.equal(await dashboardState('parkMcpProbeAlarm'),null);
-   // Independent background alarms are parked only for the named MCP probe.
-   const mcpProbeBindings={...activeBindings,TEST_PARK_BACKGROUND_ALARMS:'1'};
-   await restart(mcpProbeBindings);
+   // Key-service rotation uses the ordinary production fixture. The cold
+   // named-reader test below has its own storage and no competing alarms.
+   await restart(activeBindings);
    auth0Unavailable=true;assert.equal((await namedMcp(toolList)).status,503);auth0Unavailable='network';assert.equal((await namedMcp(toolList)).status,503);auth0Unavailable=false;
    auth0MalformedKey=true;assert.equal((await namedMcp(toolList)).status,503);auth0MalformedKey=false;
    const wrongSigningKey=await generateKeyPair('RS256');
    auth0SecondKey={...await exportJWK(wrongSigningKey.publicKey),kid:'rotation-fixture',alg:'RS256'};
-   await restart(mcpProbeBindings);
+   await restart(activeBindings);
+   const activatedSnapshot=await dashboardState('exportSnapshot');
+   const liveProduction=production;
+   const probe=new Miniflare({...productionOptions,bindings:{...productionOptions.bindings,...activeBindings,TEST_PARK_BACKGROUND_ALARMS:'1'},durableObjectsPersist:join(root,'active-mcp-probe-objects'),r2Persist:join(root,'active-mcp-probe-evidence')});
+   try{
+   const sourceEvidence=await liveProduction.getR2Bucket('EVIDENCE'),probeEvidence=await probe.getR2Bucket('EVIDENCE');
+   const seedObjects=await sourceEvidence.list();assert.equal(seedObjects.truncated,false);
+   for(const {key} of seedObjects.objects){const object=await sourceEvidence.get(key);await probeEvidence.put(key,await object.arrayBuffer(),{customMetadata:object.customMetadata,httpMetadata:object.httpMetadata});}
+   production=probe;
+   assert.equal(await dashboardState('prepareMcpColdProbe',[activatedSnapshot]),true);
    const coldActiveBefore=await dashboardState('mcpReadOnlyState');
-   assert.equal(coldActiveBefore.scheduleCalls,0);
+   assert.equal(coldActiveBefore.scheduleCalls,0);assert.equal(coldActiveBefore.alarm,null);assert.equal(coldActiveBefore.schedules[0].next_due,123456);
    const beforeMcp=await dashboardState('mcpReadOnlyTables');
    assert.equal((await namedMcp(toolList,await auth0Token({},keys.privateKey,null))).status,401);
    assert.equal((await namedMcp(toolList,await auth0Token({},wrongSigningKey.privateKey))).status,401);
@@ -618,7 +623,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.deepEqual({appleCalls,aiCalls,clarityCalls},providerBefore);
    assert.deepEqual(await dashboardState('mcpReadOnlyState'),coldActiveBefore);
    assert.deepEqual(await dashboardState('mcpReadOnlyTables'),beforeMcp);
-   await restart(activeBindings);
+   }finally{production=liveProduction;await probe.dispose();}
 
    const workspacePath=kind=>`/api/dashboard/v1/owner-workspaces/${kind}`;
    const readWorkspace=async kind=>(await (await productionRequest(workspacePath(kind))).json());

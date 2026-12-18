@@ -105,21 +105,21 @@ export function qualifyUiSourceFeed(input,manifest,now){
   if(input?.format!==feedFormat||!Array.isArray(input.retained)||input.retained.length>manifest.targets.length)throw Error('Invalid UI source feed');
   const attempt=qualifyUiSourceBatch(input.attempt,manifest,now),targets=new Map(manifest.targets.map(row=>[row.projectId,row]));
   const seen=new Set();
-  const retained=input.retained.map(row=>{const target=targets.get(row?.projectId);if(!target||seen.has(row.projectId))throw Error('Invalid retained UI source target');seen.add(row.projectId);const value=qualifyUiSourceReading(row,target,{finishedAt:attempt.finishedAt,now});if(!isQualifiedUiReading(value))throw Error('Invalid retained UI source outcome');return value;});
+  const retained=input.retained.flatMap(row=>{const target=targets.get(row?.projectId);if(!target||seen.has(row.projectId))throw Error('Invalid retained UI source target');seen.add(row.projectId);const value=qualifyUiSourceReading(row,target,{finishedAt:attempt.finishedAt,now});if(value.status==='not-measured')return [];if(!isQualifiedUiReading(value))throw Error('Invalid retained UI source outcome');return [value];});
   const pageAudit=qualifyUiSourcePages(input.pageAudit,manifest,attempt.finishedAt,now);
   for(const row of attempt.rows){const good=retained.find(item=>item.projectId===row.projectId);if(isQualifiedUiReading(row)&&(!good||snapshotDigest(good)!==snapshotDigest(row)))throw Error('UI source feed lost qualified attempt');if(good&&Date.parse(good.observedAt)>Date.parse(row.observedAt))throw Error('UI source attempt regressed');}
   if(attempt.pageAudit&&snapshotDigest(attempt.pageAudit)!==snapshotDigest(pageAudit))throw Error('UI source feed lost page audit');
   return {format:feedFormat,attempt,retained,pageAudit};
 }
 export function mergeUiSourceFeed(previous,attempt){
-  const retained=new Map((previous?.retained??[]).map(row=>[row.projectId,row]));
+  const retained=new Map((previous?.retained??[]).filter(isQualifiedUiReading).map(row=>[row.projectId,row]));
   for(const row of attempt.rows){const before=retained.get(row.projectId);if(before&&Date.parse(before.observedAt)>=Date.parse(row.observedAt))throw Error('UI source observation is older or conflicting');if(isQualifiedUiReading(row))retained.set(row.projectId,row);}
   if(attempt.pageAudit&&previous?.pageAudit&&Date.parse(previous.pageAudit.observedAt)>=Date.parse(attempt.pageAudit.observedAt))throw Error('UI page audit is older or conflicting');
   return {format:feedFormat,attempt,retained:[...retained.values()],pageAudit:attempt.pageAudit??previous?.pageAudit??null};
 }
 export function reconcileUiSourceFeed(previous,incoming){
   if(!previous||previous.attempt.manifestDigest!==incoming.attempt.manifestDigest)return incoming;
-  const retained=new Map(previous.retained.map(row=>[row.projectId,row]));
+  const retained=new Map(previous.retained.filter(isQualifiedUiReading).map(row=>[row.projectId,row]));
   for(const row of incoming.attempt.rows){const before=retained.get(row.projectId);if(before&&Date.parse(before.observedAt)>Date.parse(row.observedAt))throw Error('UI source attempt regressed');}
   for(const row of incoming.retained){const before=retained.get(row.projectId);if(!before||Date.parse(row.observedAt)>Date.parse(before.observedAt))retained.set(row.projectId,row);else if(Date.parse(row.observedAt)===Date.parse(before.observedAt)&&snapshotDigest(row)!==snapshotDigest(before))throw Error('Conflicting UI source reading');}
   if(previous.pageAudit&&incoming.pageAudit&&Date.parse(previous.pageAudit.observedAt)===Date.parse(incoming.pageAudit.observedAt)&&snapshotDigest(previous.pageAudit)!==snapshotDigest(incoming.pageAudit))throw Error('Conflicting UI source page audit');
@@ -174,23 +174,32 @@ function qualifyCompactCoverage(value,now){
   if(surfaces.reduce((n,row)=>n+row.shared,0)!==value.shared||surfaces.reduce((n,row)=>n+row.eligible,0)!==value.eligible||value.status==='no-eligible-controls'&&!surfaces.some(row=>row.files>0))return null;
   return {status:value.status,shared:value.shared,eligible:value.eligible,percent:value.status==='source-estimate'?percent(value.shared,value.eligible):null,observedAt:value.observedAt,stale:value.stale===true||now-Date.parse(value.observedAt)>7*86400000,revision:value.revision??null,dirty:value.dirty===true,surfaces,gap:typeof value.gap==='string'?value.gap.slice(0,1200):'',evidencePath:typeof value.evidencePath==='string'?value.evidencePath.slice(0,1024):null};
 }
-function priorCoverage(baseline,projectId,now){return qualifyCompactCoverage(baseline?.projects?.find(row=>row.id===projectId)?.coverage,now)??uiLibraryCoverage(baseline?.coverage,projectId,now);}
+function preferredCoverage(...readings){
+  const ordered=readings.filter(Boolean).sort((a,b)=>Date.parse(b.observedAt)-Date.parse(a.observedAt));
+  const reading=ordered.find(isQualifiedUiReading)??ordered[0]??null;
+  if(reading&&reading!==ordered[0]&&!isQualifiedUiReading(ordered[0]))return {...reading,stale:true,gap:'Latest source scan did not establish qualified coverage; retained previous measurement.'};
+  return reading;
+}
+function priorCoverage(baseline,projectId,now){return preferredCoverage(qualifyCompactCoverage(baseline?.projects?.find(row=>row.id===projectId)?.coverage,now),uiLibraryCoverage(baseline?.coverage,projectId,now));}
 function fullPageAudit(value){
   if(!value||!Array.isArray(value.pages)||!Array.isArray(value.files)||!time(value.observedAt))return null;
   try{return validateUiPages(value);}catch{return null;}
 }
-export function overlayUiSource(baseline,state,manifestDigest,now){
+export function overlayUiSource(baseline,state,manifestDigest,now,projects=[]){
   const at=Date.parse(now);
   const baselineRows=(baseline.projects??[]).map(row=>({...row,coverage:priorCoverage(baseline,row.id,at)}));
+  const projectNames=new Map(projects.filter(active).map(project=>[project.id,project.name]));
+  const existing=new Set(baselineRows.map(row=>row.id));
+  for(const [id,name] of projectNames){if(!existing.has(id)){const coverage=priorCoverage(baseline,id,at);if(coverage)baselineRows.push({id,name,coverage});}}
   if(!state||state.attempt?.manifestDigest!==manifestDigest)return {...baseline,projects:baselineRows,siteHealth:baseline.siteHealth?{...baseline.siteHealth,stale:baseline.siteHealth.stale||time(baseline.siteHealth.observedAt)&&at-Date.parse(baseline.siteHealth.observedAt)>7*86400000}:null};
   const attempts=new Map(state.attempt.rows.map(row=>[row.projectId,row])),retained=new Map(state.retained.map(row=>[row.projectId,row]));
   const rows=new Map(baselineRows.map(row=>[row.id,row]));
   for(const [projectId,attempt] of attempts){
     const prior=rows.get(projectId),before=prior?.coverage??priorCoverage(baseline,projectId,at),good=retained.get(projectId);
-    const latest=good&&(!before||Date.parse(good.observedAt)>=Date.parse(before.observedAt))?compactCoverage(good,now):before;
+    const latest=preferredCoverage(good?compactCoverage(good,now):null,before);
     const failure=!isQualifiedUiReading(attempt),reason=attempt.status==='not-measured'?'no qualified source controls observed':attempt.reason;
     const coverage=failure?(latest?{...latest,stale:true,gap:`Latest hosted source scan unavailable (${reason}); retained previous evidence.`}:{status:attempt.status,percent:null,shared:0,eligible:0,observedAt:attempt.observedAt,stale:true,revision:attempt.revision??null,dirty:false,surfaces:[],gap:`Latest hosted source scan unavailable (${reason}).`,evidencePath:null}):latest;
-    rows.set(projectId,{...(prior??{id:projectId,name:projectId}),coverage});
+    rows.set(projectId,{...(prior??{id:projectId,name:projectNames.get(projectId)??projectId}),coverage});
   }
   const priorPage=fullPageAudit(baseline.siteHealth),pageAudit=state.pageAudit&&(!priorPage||Date.parse(state.pageAudit.observedAt)>=Date.parse(priorPage.observedAt))?state.pageAudit:priorPage;
   const siteHealth=pageAudit?{...qualifyUiPages(pageAudit,{revision:state.attempt.sourceRevision,dirty:false}),recordedPercent:pageAudit.recordedPercent??pageAudit.total.percent,stale:!state.attempt.pageAudit||at-Date.parse(pageAudit.observedAt)>7*86400000}:baseline.siteHealth?{...baseline.siteHealth,stale:true}:null;

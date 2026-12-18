@@ -78,15 +78,19 @@ export async function compactScan(root,target,collectorRoot){
   return {projectId:target.projectId,observedAt:new Date().toISOString(),revision:raw.revision,status:raw.eligible?'source-estimate':documents&&!raw.omittedFiles?'no-eligible-controls':'not-measured',scannedFiles:raw.scannedFiles,omittedFiles:raw.omittedFiles,documents,shared:raw.shared,eligible:raw.eligible,surfaces:raw.surfaces.map(s=>({kind:s.kind,shared:s.shared,eligible:s.eligible,files:s.files.length,tokenFiles:s.tokenFiles,sharedBlocks:s.sharedBlocks}))};
 }
 async function inspectRemote(target,collectorRoot,scratch,expectedRevision){
-  const root=await mkdtemp(join(scratch,'source-'));
-  // No checkout, hooks, submodules, credential helper, external repository
-  // install, filters or application code. Only committed Git object reads.
   if(!/^[a-f0-9]{40}$/.test(expectedRevision??''))throw failed('public-source-unavailable');
-  await git(root,['init','--template=','--initial-branch=main']);
-  await git(root,['remote','add','origin',`https://github.com/${target.repository}.git`]);
-  await git(root,['config','remote.origin.promisor','true']);
-  await git(root,['config','remote.origin.partialclonefilter','blob:limit=1048576']);
-  await git(root,['fetch','--no-tags','--depth=1','--filter=blob:limit=1048576','--no-recurse-submodules','origin',expectedRevision],{timeout:180_000});
+  // A timed-out Git transfer gets one fresh bounded attempt at the same SHA.
+  let root;
+  for(let attempt=0;attempt<2;attempt++){
+    root=await mkdtemp(join(scratch,'source-'));
+    // No checkout, hooks, submodules, credential helper, external repository
+    // install or application code execution. Only committed Git object reads.
+    await git(root,['init','--template=','--initial-branch=main']);
+    await git(root,['remote','add','origin',`https://github.com/${target.repository}.git`]);
+    await git(root,['config','remote.origin.promisor','true']);
+    await git(root,['config','remote.origin.partialclonefilter','blob:limit=1048576']);
+    try{await git(root,['fetch','--no-tags','--depth=1','--filter=blob:limit=1048576','--no-recurse-submodules','origin',expectedRevision],{timeout:180_000});break;}catch(error){if(attempt===1)throw error;}
+  }
   const fetched=(await git(root,['rev-parse','FETCH_HEAD'])).trim();if(fetched!==expectedRevision)throw failed('public-source-unavailable');
   await git(root,['update-ref','refs/heads/main',expectedRevision]);
   await git(root,['update-ref','refs/remotes/origin/main',expectedRevision]);

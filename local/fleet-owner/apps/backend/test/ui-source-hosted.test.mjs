@@ -58,6 +58,10 @@ test('strict metrics and exact committed page evidence reject spoofed scopes; pr
   assert.equal(overlayUiSource(legacyBaseline,lostExchange,snapshotDigest(manifest),now).projects[0].coverage.percent,66.7);
   assert.equal(overlayUiSource(legacyBaseline,lostExchange,snapshotDigest(manifest),now).siteHealth.total.percent,72);
   assert.equal(overlayUiSource(legacyBaseline,state,snapshotDigest(manifest),now).siteHealth.total.percent,50);
+  const unavailableCompact={status:'not-measured',shared:0,eligible:0,surfaces:[],revision:success.revision,observedAt:at,stale:false};
+  assert.equal(hostedUiCoverage({...legacyBaseline,projects:[{id:'fixture',coverage:unavailableCompact}]},'fixture',Date.parse(now)).percent,66.7);
+  assert.equal(overlayUiSource({...legacyBaseline,coverage:null,projects:[{id:'fixture',coverage:unavailableCompact}]},merged,snapshotDigest(manifest),now).projects[0].coverage.percent,66.7);
+  const directory=overlayUiSource({...legacyBaseline,projects:[]},null,null,now,[{id:'fixture',name:'Fixture',lifecycle:{status:'active'}}]);assert.equal(directory.projects[0].coverage.percent,66.7);
 });
 test('exact workflow SHA and audience restrict production source writes',async()=>{
   const {publicKey,privateKey}=await generateKeyPair('RS256'),origin='https://fixture.example',pathname='/_internal/fleet-collectors/ui-source/observations',epoch=Math.floor(Date.now()/1000);
@@ -87,4 +91,16 @@ test('stored exchange admits a bounded page audit larger than half the upload bu
   const big=qualifyUiSourceBatch(makeBatch([success],at,{...pageAudit,files,pages:pageAudit.pages.map(page=>({...page,files:files.slice(0,10).map(file=>file.path)}))}),manifest,now,sourceRevision);
   const upload=Buffer.byteLength(JSON.stringify(big)),state=mergeUiSourceFeed(null,big),stored=Buffer.byteLength(JSON.stringify(state));
   assert.ok(upload<uiSourceLimit&&stored>uiSourceLimit&&stored<uiSourceStoredLimit);assert.deepEqual(qualifyUiSourceFeed(state,manifest,now),state);assert.deepEqual(reconcileUiSourceFeed(null,state),state);
+});
+
+test('older v1 feeds with inconclusive retained rows preserve qualified siblings and page audit',()=>{
+  const another={...target,projectId:'another',repository:'synthetic-org/another',repositoryId:124};
+  const policy=validateUiSourceManifest({...rawManifest,targets:[target,another]});
+  const empty={projectId:'another',observedAt:earlier,status:'not-measured',revision:success.revision,shared:0,eligible:0,scannedFiles:1,omittedFiles:1,documents:0,surfaces:[]};
+  const attempt=qualifyUiSourceBatch({...makeBatch([success,empty],at,pageAudit),manifestDigest:snapshotDigest(policy)},policy,now,sourceRevision);
+  const good=mergeUiSourceFeed(null,attempt);
+  const previous=qualifyUiSourceFeed({...good,retained:[...good.retained,attempt.rows[1]]},policy,now);
+  assert.equal(previous.retained.length,1);assert.equal(previous.pageAudit.total.percent,50);
+  const failed=qualifyUiSourceBatch({...makeBatch([target,another].map(row=>({projectId:row.projectId,status:'unavailable',reason:'public-source-unavailable',observedAt:now})),now),manifestDigest:snapshotDigest(policy)},policy,now,sourceRevision);
+  const retained=mergeUiSourceFeed(previous,failed);assert.equal(retained.retained.length,1);assert.equal(retained.pageAudit.total.percent,50);
 });
