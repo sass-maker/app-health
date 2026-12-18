@@ -1,4 +1,4 @@
-import { collectionDue,compactObservation,latestSuccessfulCapture,MAX_CELLS,retain,sameKey,validateWorkspace } from '../../web/src/features/app-store/domain.ts';
+import { backupBytes,BACKUP_LIMIT,collectionDue,compactObservation,latestSuccessfulCapture,MAX_CELLS,retain,sameKey,validateWorkspace } from '../../web/src/features/app-store/domain.ts';
 import { createAppleCaptureService } from '../lib/app-store/routes.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { commitOwnerWorkspaceRecord,readOwnerWorkspaceRecord } from './owner-workspaces.mjs';
@@ -9,6 +9,7 @@ import { commitOwnerWorkspaceRecord,readOwnerWorkspaceRecord } from './owner-wor
 export const AUTOMATIC_CELL_LIMIT=20*MAX_CELLS;
 const MUTATION_LIMIT=2*AUTOMATIC_CELL_LIMIT+20;
 const retryLimit=3, dayMs=86400000, retryDelay=5000;
+const blockedNotice='Automatic collection is paused because this workspace cannot fit its next save. Export or shorten older research, then save the workspace to resume.';
 const day=now=>new Date(now).toISOString().slice(0,10);
 const untilTomorrow=now=>Math.floor(now/dayMs)*dayMs+dayMs+1000;
 const iso=now=>new Date(now).toISOString();
@@ -48,13 +49,18 @@ export class HostedAppStoreCadence {
     const project=workspace?.projects.find(item=>item.id===job.projectId);
     return eligible(project)&&configuration(project)===job.configuration?project:null;
   }
-  async write(state,record,workspace,{prune=true}={}){
+  status(){try{return this.state().blockedRevision!==undefined?{state:'blocked',reason:blockedNotice}:null;}catch{return {state:'blocked',reason:'Automatic research checkpoint is unavailable. Manual research remains available.'};}}
+  block(state,record){state.blockedRevision=record.revision;state.job=null;this.save(state);return false;}
+  async write(state,record,workspace){
     if(!await this.allowed())return false;
     if(state.mutations>=MUTATION_LIMIT)return false;
     state.mutations++;this.save(state);
-    const raw=JSON.stringify(validateWorkspace(prune?retain(workspace):workspace));
+    const valid=validateWorkspace(workspace);
+    if(backupBytes(valid)>BACKUP_LIMIT)return this.block(state,record);
+    const raw=JSON.stringify(valid);
     if(raw===record.raw)return true;
-    return await commitOwnerWorkspaceRecord(this.env,'app-store',record,raw)!==null;
+    try{return await commitOwnerWorkspaceRecord(this.env,'app-store',record,raw)!==null;}
+    catch(error){if(error?.statusCode===413)return this.block(state,record);throw error;}
   }
   async publish(state){
     const job=state.job,now=this.now();
@@ -89,7 +95,7 @@ export class HostedAppStoreCadence {
         if(!existingAttempt&&next.attempts.some(item=>item.id===failed.id)){job.pending={attempt:failed};this.save(state);}
         else next={...workspace,projects:workspace.projects.map(item=>item.id===project.id?{...item,hostedResearchNotice:failure}:item)};
       }
-      if(!await this.write(state,record,next,{prune:false}))return this.now()+retryDelay;
+      if(!await this.write(state,record,next))return this.now()+retryDelay;
     }
     job.index++;job.pending=null;job.tries=0;job.retryAt=null;
     if(job.index>=job.keys.length)return this.clear(state);
@@ -102,6 +108,10 @@ export class HostedAppStoreCadence {
     if(state.providerNotBefore>now)return Math.min(state.providerNotBefore,now+dayMs);
     if(state.used>=AUTOMATIC_CELL_LIMIT||state.mutations>=MUTATION_LIMIT){this.save(state);return untilTomorrow(now);}
     const {record,workspace}=await this.read();
+    if(state.blockedRevision!==undefined){
+      if(state.blockedRevision===record.revision)return null;
+      delete state.blockedRevision;this.save(state);
+    }
     if(!workspace){if(state.job)this.clear(state);return null;}
     if(!state.job){
       const project=workspace.projects.filter(item=>eligible(item)&&collectionDue(workspace,item,now))
@@ -117,7 +127,7 @@ export class HostedAppStoreCadence {
       if(project.lastRunAt!==job.startedAt){
         if((project.lastRunAt??null)!==job.previousRunAt||!collectionDue(workspace,project,now))return this.clear(state);
         const next={...workspace,projects:workspace.projects.map(item=>item.id===project.id?{...item,lastRunAt:job.startedAt,hostedResearchNotice:undefined}:item)};
-        if(!await this.write(state,record,next,{prune:false}))return this.now()+retryDelay;
+        if(!await this.write(state,record,next))return this.now()+retryDelay;
       }
       job.claiming=false;this.save(state);return this.now()+1000;
     }
@@ -146,9 +156,10 @@ export class HostedAppStoreCadence {
         job.tries--;this.save(state);return this.now()+Math.max(1000,error.retryAfter*1000);
       }
       if(retryable(error)){
-        const delay=Math.max(5,Number(error.retryAfter)||0)*1000;
-        state.providerNotBefore=Math.min(Number.MAX_SAFE_INTEGER,Math.max(state.providerNotBefore??0,this.now()+delay));
-        if(job.tries<retryLimit){this.save(state);return Math.min(state.providerNotBefore,this.now()+dayMs);}
+        const requestedDelay=Math.max(5,Number(error.retryAfter)||0)*1000;
+        const delay=Math.min(dayMs,requestedDelay);
+        state.providerNotBefore=Math.max(state.providerNotBefore??0,this.now()+delay);
+        if(requestedDelay<=dayMs&&job.tries<retryLimit){this.save(state);return state.providerNotBefore;}
       }
       job.pending={attempt:{...base,at:iso(this.now()),status:'failure',message:'Scheduled Apple collection unavailable; retry at the next cadence or manually.'}};
     }

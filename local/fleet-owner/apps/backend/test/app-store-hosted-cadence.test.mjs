@@ -11,7 +11,7 @@ import { generateKeyPair,exportJWK,SignJWT } from 'jose';
 import { AUTOMATIC_CELL_LIMIT } from '../cloudflare/app-store-cadence.mjs';
 import { commitWorkspace } from '../../web/src/features/app-store/persistence.ts';
 import { WorkspaceStore } from '../../web/src/features/app-store/storage.ts';
-import { validateWorkspace, appleSearchUrl } from '../../web/src/features/app-store/domain.ts';
+import { validateWorkspace, appleSearchUrl, backupBytes, BACKUP_LIMIT } from '../../web/src/features/app-store/domain.ts';
 
 const packageRoot=fileURLToPath(new URL('../../../',import.meta.url));
 const ownerStoreId='production-app-store-fixture',origin='https://fixture.example',issuer='https://fixture.cloudflareaccess.com';
@@ -173,5 +173,63 @@ test('conflicting imported observations and retained cache hits become visible f
     assert.equal(failed.data.attempts[0].status,'failure');assert.match(failed.data.attempts[0].message,/retained history/);
     assert.equal(failed.data.observations.length,120);
     assert.equal((await f.rpc('APP_STORE','cadenceState')).job.index,1);
+  }finally{await f.close();}
+});
+
+function fullBackup(clock,limit,measure,character,bytesPerCharacter){
+  const data=workspace(clock,true),key={term:'notes',country:'us',platform:'ios',limit:20};
+  data.observations=Array.from({length:120},(_,index)=>({id:'large-'+index,key,sourceUrl:appleSearchUrl(key),fetchedAt:date(clock-1000),apps:Array.from({length:3},(_,i)=>({...app,id:String(i+1),description:''}))}));
+  const apps=data.observations.flatMap(observation=>observation.apps);
+  const extra=limit-measure(data)-1,length=Math.floor(extra/(apps.length*bytesPerCharacter));
+  for(const item of apps)item.description=character.repeat(length);
+  const rest=limit-measure(data)-1;
+  apps[0].description+='a'.repeat(rest);
+  assert.equal(measure(data),limit-1);
+  return data;
+}
+
+test('oversized scheduler metadata pauses without destroying a valid near-limit backup',async()=>{
+  const f=await harness();
+  try{
+    const data=fullBackup(f.clock,BACKUP_LIMIT,backupBytes,'界',3);
+    await f.write(data,0);
+    const before=await f.read();assert.equal(before.revision,1);
+    await f.rpc('APP_STORE','runCadenceStep');assert.equal((await f.rpc('APP_STORE','cadenceState')).blockedRevision,1);
+    assert.equal(await f.rpc('APP_STORE','runCadenceStep'),null);
+    assert.equal(f.requests.length,0);
+    const status=await f.request('/v1/seo/app-store/status');assert.equal((await status.json()).automaticResearch.state,'blocked');
+    assert.equal((await f.read()).revision,before.revision);
+    assert.equal(backupBytes((await f.read()).data),BACKUP_LIMIT-1);
+    await f.write(workspace(f.clock,true),1);
+    await f.rpc('APP_STORE','runCadenceStep');assert.equal((await f.read()).revision,3);
+    await f.rpc('APP_STORE','runCadenceStep');assert.equal(f.requests.length,1);
+  }finally{await f.close();}
+});
+
+test('an excessive provider delay is bounded across restart, project replacement and day rollover',async()=>{
+  const f=await harness();
+  try{
+    await f.write(workspace(f.clock,true),0);await f.rpc('APP_STORE','runCadenceStep');
+    f.fail({status:429,headers:{'Retry-After':'315360000'}});
+    const before=f.clock;await f.rpc('APP_STORE','runCadenceStep');
+    const state=await f.rpc('APP_STORE','cadenceState');assert.equal(state.providerNotBefore,before+86400000);
+    const current=await f.read();await f.write({...workspace(f.clock,false),projects:[project('replacement',f.clock,true)]},current.revision);
+    await f.restart();await f.clockAt(before+60000);assert.equal(await f.rpc('APP_STORE','runCadenceStep'),before+86400000);
+    assert.equal(f.requests.length,1);f.fail(false);await f.clockAt(before+86400001);
+    await f.rpc('APP_STORE','runCadenceStep');await f.rpc('APP_STORE','runCadenceStep');await f.rpc('APP_STORE','runCadenceStep');
+    assert.ok(f.requests.length>1);
+  }finally{await f.close();}
+});
+
+test('a valid escaped-text cloud envelope near its limit pauses safely when claim metadata cannot fit',async()=>{
+  const f=await harness();
+  try{
+    const envelopeBytes=data=>Buffer.byteLength(JSON.stringify({format:'app-health.owner-workspace.v1',ownerStoreId,kind:'app-store',revision:1,raw:JSON.stringify(validateWorkspace(data)),digest:'a'.repeat(64)}));
+    const data=fullBackup(f.clock,16*1024*1024,envelopeBytes,'"',4);
+    assert.ok(backupBytes(data)<BACKUP_LIMIT);
+    await f.write(data,0);await f.rpc('APP_STORE','runCadenceStep');
+    assert.equal((await f.rpc('APP_STORE','cadenceState')).blockedRevision,1);
+    assert.equal(await f.rpc('APP_STORE','runCadenceStep'),null);
+    assert.equal((await f.read()).revision,1);assert.equal(f.requests.length,0);
   }finally{await f.close();}
 });

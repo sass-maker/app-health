@@ -283,7 +283,7 @@ belongs in the repository or static web assets.
 
 The hosted project-level automatic collection checkbox persists explicit cloud consent separately from the legacy open-browser preference. The 24/72/168-hour cadence persists in the owner workspace. The production cron checks opted-in
 projects hourly and a private AppStore Durable Object alarm processes one cell
-at a time. Local workspaces retain the open-browser collector; hosted browser
+at a time. Backup imports cannot enable hosted collection, and current owner opt-outs survive restoration. Local workspaces retain the open-browser collector; hosted browser
 views can still collect manually. Neither lane calls AI for automatic research.
 
 The hosted routine uses the ordinary 15-minute public search cache and shared
@@ -291,7 +291,7 @@ Apple pacing allowance (18 requests per minute with 3.334 seconds between
 reservations). Its durable daily processing cap is 1,200 cell attempts including
 retries/cache hits and its conditional workspace mutation cap is 2,420 attempts.
 A 60-cell matrix is the existing ceiling. A pending run resumes from its
-checkpoint after eviction, quota wait or conflict. The owner's latest opt-in,
+checkpoint after eviction, quota wait or conflict. Provider cooldowns are bounded to one day; local pacing deferrals do not consume provider retries. If a scheduler mutation cannot fit the existing backup or cloud envelope, collection pauses until the owner saves a changed workspace. The owner's latest opt-in,
 search settings and manual run timestamp are rechecked before publication;
 workspace compare-and-swap preserves other edits. A disabled or removed project
 cannot be recreated by an automatic capture. An empty or disabled workspace

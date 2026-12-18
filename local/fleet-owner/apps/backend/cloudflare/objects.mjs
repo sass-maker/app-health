@@ -429,7 +429,7 @@ export class AppStoreState extends StoreState {
     finally{this.#cadenceRunning=false;}
   }
   async handleRoute(request) {
-    const routes = createAppStoreRoutes({ store:this.store, env:this.env });
+    const routes = createAppStoreRoutes({ store:this.store, env:this.env,automaticResearchStatus:this.env.SITE_HEALTH_WRITER_ROLE==='active'&&new URL(request.url).pathname.endsWith('/status')?this.cadence.status():undefined });
     return await routeResponse((response,helpers) => routes.handle(new URL(request.url),request.method,request,response,helpers),request) ?? jsonResponse(404,{error:'route not found'});
   }
 }

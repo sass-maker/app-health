@@ -18,7 +18,7 @@ export async function commitWorkspace(
   io: WorkspaceIO,
   initial: SavedWorkspace,
   update: (data: Workspace) => Workspace,
-  options:{retryConflicts?:boolean;allowMigration?:boolean;retryHostedConflicts?:boolean}={},
+  options:{retryConflicts?:boolean;allowMigration?:boolean;retryHostedConflicts?:boolean;onRebase?:(latest:SavedWorkspace)=>void}={},
 ): Promise<SavedWorkspace> {
   let current = initial;
   for (let retry = 0; ; retry++) {
@@ -32,6 +32,7 @@ export async function commitWorkspace(
           const latest=await io.read();
           if(rebaseHosted&&(latest.revision<=current.revision||latest.cloudPending||latest.invalidBrowser))throw error;
           current=latest;
+          options.onRebase?.(latest);
         } catch (readError) {
           throw new SaveError(readError, next);
         }
@@ -42,10 +43,10 @@ export async function commitWorkspace(
   }
 }
 export class DraftConflictError extends Error {
-  latest: ListingDraft;
-  constructor(latest: ListingDraft) {
+  latest: ListingDraft | null;
+  constructor(latest: ListingDraft | null) {
     super(
-      'Another tab changed this locale. Choose which text to keep, or export your on-screen draft.',
+      latest?'Another tab changed this locale. Choose which text to keep, or export your on-screen draft.':'Another tab removed this locale. Choose whether to restore your on-screen text, or export it.',
     );
     this.latest = latest;
   }
@@ -58,7 +59,7 @@ export function replaceDraft(
   const existing = data.drafts.find(
     (d) => d.projectId === next.projectId && d.locale === next.locale,
   );
-  if (existing && existing.updatedAt !== base) throw new DraftConflictError(existing);
+  if (existing?.updatedAt !== base) throw new DraftConflictError(existing??null);
   if (!data.projects.some((p) => p.id === next.projectId))
     throw new Error(
       'This project was deleted in another tab. Export your on-screen draft before leaving.',

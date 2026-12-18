@@ -4,6 +4,10 @@ import {
   emptyWorkspace,
   collectionDue,
   captureRecovery,
+  appendCapturedObservation,
+  reconcileProjectEdit,
+  reconcileHostedImportConsent,
+  sameProjectCollection,
   backupText,
   readBackup,
   appleSearchUrl,
@@ -17,6 +21,7 @@ import {
 import {
   commitWorkspace,
   persistDraft,
+  replaceDraft,
   DraftConflictError,
   SaveError,
   withDraftGuard,
@@ -166,7 +171,7 @@ test('true draft conflict exposes saved text and supports explicit keep-mine or 
   const mine = { ...draft, name: 'Mine', updatedAt: '2026-10-25T10:02:00.000Z' };
   await assert.rejects(
     () => persistDraft(change, mine, draft.updatedAt),
-    (e) => e instanceof DraftConflictError && e.latest.name === 'Theirs',
+    (e) => e instanceof DraftConflictError && e.latest?.name === 'Theirs',
   );
   await persistDraft(change, mine, other.updatedAt);
   assert.equal(current.drafts[0].name, 'Mine');
@@ -374,4 +379,47 @@ test('an incompatible higher-revision browser cache survives a delayed valid App
     revision=4;assert.equal((await store.read()).revision,4);
     assert.ok((await store.recoveryVersions()).some(copy=>JSON.stringify(copy.raw)===JSON.stringify(invalid)));
   }finally{store.close();}
+});
+
+test('portable backup consent cannot reactivate a current opt-out or a newly imported project',()=>{
+  const enabled={...project,cadenceHours:24,hostedAutoRefresh:true},disabled={...enabled,hostedAutoRefresh:false};
+  const current={...base(),projects:[disabled]},incoming={...base(),projects:[enabled,{...enabled,id:'new'}]};
+  const restored=importSummary(current,incoming,'replace',true).workspace;
+  assert.equal(restored.projects[0].hostedAutoRefresh,false);
+  assert.equal(restored.projects[1].hostedAutoRefresh,undefined);
+  assert.equal(reconcileHostedImportConsent(emptyWorkspace(),incoming).projects[0].hostedAutoRefresh,undefined);
+});
+
+test('cloud-rebased project removal preserves concurrent keyword/storefront additions and opt-out',()=>{
+  const before={...project,keywords:['a','b'],countries:['us','gb'],cadenceHours:24,hostedAutoRefresh:true};
+  const latest={...before,keywords:['a','c'],countries:['us','de']};
+  const updated=reconcileProjectEdit(latest,before,{keywords:['b'],countries:['gb'],hostedAutoRefresh:false});
+  assert.deepEqual(updated.keywords,['c']);assert.deepEqual(updated.countries,['de']);
+  assert.equal(updated.hostedAutoRefresh,false);assert.equal(sameProjectCollection(before,latest),false);
+  assert.throws(()=>reconcileProjectEdit({...latest,limit:50},before,{limit:100}));
+  assert.throws(()=>reconcileProjectEdit({...latest,hostedAutoRefresh:false},before,{hostedAutoRefresh:true}));
+});
+
+test('manual capture publication rejects conflicting or pruned evidence and preserves an exact separate recovery',()=>{
+  const observation={id:'obs',key,sourceUrl:appleSearchUrl(key),fetchedAt:now,apps:[app]};
+  const attempt={id:'saved',projectId:project.id,key,at:now,status:'success' as const,cache:'hit' as const,observationId:observation.id};
+  const conflicting={...base(),observations:[{...observation,apps:[]}]};
+  assert.throws(()=>appendCapturedObservation(conflicting,project,observation,attempt),/conflicts/);
+  assert.throws(()=>captureRecovery(conflicting,project,observation,attempt),/conflicts/);
+  const filled={...base(),observations:Array.from({length:120},(_,i)=>({...observation,id:'other-'+i,fetchedAt:'2026-10-26T10:00:00.000Z'}))};
+  assert.throws(()=>appendCapturedObservation(filled,project,observation,attempt),/retained workspace/);
+  const recovery=captureRecovery(emptyWorkspace(),project,observation,attempt);
+  assert.equal(recovery.observations[0].apps[0].id,app.id);assert.equal(recovery.attempts[0].id,'saved');
+});
+
+test('rebased draft conflicts propagate the latest workspace and deletion requires explicit restoration',async()=>{
+  const initial={revision:1,data:base()},latest={revision:2,data:{...base(),drafts:[]}};
+  const mine={...draft,name:'Mine',updatedAt:'2026-10-25T10:02:00.000Z'};
+  let visible=initial,writes=0;
+  const io={read:async()=>latest,write:async(data:Workspace,revision:number)=>{writes++;if(revision===1)throw new ConflictError();return {revision:3,data};}};
+  await assert.rejects(commitWorkspace(io,initial,data=>replaceDraft(data,mine,draft.updatedAt),{onRebase:value=>{visible=value;}}),
+    error=>error instanceof DraftConflictError&&error.latest===null);
+  assert.equal(visible.revision,2);assert.equal(writes,1);assert.deepEqual(visible.data.drafts,[]);
+  const restored=await commitWorkspace(io,visible,data=>replaceDraft(data,mine,undefined));
+  assert.equal(restored.data.drafts[0].name,'Mine');
 });

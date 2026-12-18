@@ -108,13 +108,60 @@ export const backupText = (workspace: Workspace) => JSON.stringify(workspace, nu
 export const backupBytes = (workspace: Workspace) =>
   new TextEncoder().encode(backupText(workspace)).length;
 export const MAX_CELLS = 60;
+export function sameProjectIdentity(left:Project,right:Project){
+  return left.id===right.id&&left.createdAt===right.createdAt&&left.app.id===right.app.id;
+}
+export function sameProjectCollection(left:Project,right:Project){
+  return sameProjectIdentity(left,right)&&left.platform===right.platform&&left.limit===right.limit
+    &&JSON.stringify(left.keywords)===JSON.stringify(right.keywords)&&JSON.stringify(left.countries)===JSON.stringify(right.countries);
+}
+export function reconcileProjectEdit(current:Project,base:Project,patch:Partial<Project>):Project{
+  if(!sameProjectIdentity(current,base))throw new Error('This project was replaced. Review the current workspace before editing.');
+  const next={...current,...patch};
+  for(const key of ['keywords','countries'] as const){
+    if(!patch[key])continue;
+    const removed=new Set(base[key].filter(value=>!patch[key]!.includes(value)));
+    const additions=patch[key]!.filter(value=>!base[key].includes(value));
+    next[key]=[...new Set([...current[key].filter(value=>!removed.has(value)),...additions])];
+  }
+  for(const key of ['limit','cadenceHours','autoRefresh','hostedAutoRefresh'] as const){
+    if(patch[key]!==undefined&&current[key]!==base[key]&&current[key]!==patch[key]&&!(key==='hostedAutoRefresh'&&patch[key]===false)){
+      throw new Error('This research setting changed on another device. Review the latest workspace and retry.');
+    }
+  }
+  if(next.keywords.length>60||next.countries.length>10)throw new Error('The combined research configuration exceeds its keyword or storefront limit.');
+  if(patch.hostedAutoRefresh===true&&(!sameProjectCollection(base,current)||base.cadenceHours!==current.cadenceHours||!next.cadenceHours||!next.keywords.length||!next.countries.length||next.keywords.length*next.countries.length>MAX_CELLS)){
+    throw new Error('Review the latest 1–60 cell matrix and cadence before enabling automatic cloud collection.');
+  }
+  return next;
+}
+
+export function appendCapturedObservation(data:Workspace,project:Project,observation:Observation,attempt:Attempt):Workspace{
+  const current=data.projects.find(item=>item.id===project.id);
+  if(!current||!sameProjectIdentity(current,project))throw new Error('Project was deleted or replaced during collection. Capture preserved for recovery.');
+  const normalized=compactObservation(observation),existing=data.observations.find(item=>item.id===observation.id);
+  if(existing&&JSON.stringify(compactObservation(existing))!==JSON.stringify(normalized))throw new Error('A saved observation conflicts with this provider response. Capture preserved for recovery.');
+  const previousAttempt=data.attempts.find(item=>item.id===attempt.id);
+  if(previousAttempt&&JSON.stringify(previousAttempt)!==JSON.stringify(attempt))throw new Error('A saved attempt conflicts with this capture.');
+  const result=validateWorkspace(retain({...data,
+    observations:existing?data.observations:[...data.observations,normalized],
+    attempts:previousAttempt?data.attempts:[...data.attempts,attempt]}));
+  if(!result.observations.some(item=>item.id===observation.id)||!result.attempts.some(item=>item.id===attempt.id))throw new Error('Capture exceeds the retained workspace bounds. Download the separate recovery.');
+  return result;
+}
 export function captureRecovery(data:Workspace,project:Project,observation:Observation,attempt:Attempt):Workspace{
-  const restored={...data,projects:data.projects.some(item=>item.id===project.id)?data.projects:[...data.projects,project],
-    observations:data.observations.some(item=>item.id===observation.id)?data.observations:[...data.observations,observation],
-    attempts:data.attempts.some(item=>item.id===attempt.id)?data.attempts:[...data.attempts,attempt]};
-  const recovery=validateWorkspace(retain(restored));
-  if(!recovery.observations.some(item=>item.id===observation.id)||!recovery.attempts.some(item=>item.id===attempt.id))throw new Error('Capture recovery exceeds the combined workspace bounds');
-  return recovery;
+  const restored={...data,projects:data.projects.some(item=>item.id===project.id)?data.projects:[...data.projects,project]};
+  return appendCapturedObservation(restored,project,observation,attempt);
+}
+
+// Unattended permission belongs to the current hosted owner project, not to
+// portable backup contents. Importing an old backup cannot restore an opt-out.
+export function reconcileHostedImportConsent(current:Workspace,incoming:Workspace):Workspace{
+  return {...incoming,projects:incoming.projects.map(project=>{
+    const existing=current.projects.find(item=>sameProjectIdentity(item,project));
+    const {hostedAutoRefresh:ignored,...research}=project;
+    return existing?.hostedAutoRefresh!==undefined?{...research,hostedAutoRefresh:existing.hostedAutoRefresh}:research;
+  })};
 }
 
 export function latestSuccessfulCapture(workspace:Workspace,project?:Project){
@@ -505,7 +552,9 @@ export function importSummary(
   current: Workspace,
   incoming: Workspace,
   mode: 'merge' | 'replace',
+  hosted=false,
 ): { workspace: Workspace; trimmedCaptures: number; trimmedAttempts: number } {
+  if(hosted)incoming=reconcileHostedImportConsent(current,incoming);
   const result = mode === 'merge' ? mergeWorkspace(current, incoming) : retain(incoming);
   const captureCount =
     mode === 'merge'
