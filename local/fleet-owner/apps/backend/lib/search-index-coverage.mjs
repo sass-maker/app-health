@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { safeCoverageUrl as safeUrl, urlInCoverageScope } from './search-index-scope.mjs';
+export { urlInCoverageScope } from './search-index-scope.mjs';
 import { inspectSearchConsoleUrl, selectSearchConsoleProperty } from './search-console.mjs';
 
 export const LOCAL_PROPERTY_DAILY_LIMIT = 1800;
@@ -43,23 +45,6 @@ export function acquireIndexCoverageLock(path, { onInterrupt = () => {} } = {}) 
 }
 export function currentCoverageProjects(catalog) {
   return (catalog.projects ?? []).filter(p => (p.lifecycle?.portfolioStatus ?? p.portfolio?.status) === 'active');
-}
-function safeUrl(value, host = null) {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' || url.username || url.password || url.port || (host && url.hostname !== host)
-      || !url.hostname.includes('.') || /(?:^|\.)(?:localhost|local|internal)$/.test(url.hostname)
-      || /^[\d.]+$/.test(url.hostname) || url.hostname.includes(':')) return null;
-    url.hash = '';
-    return url;
-  } catch { return null; }
-}
-export function urlInCoverageScope(value, surfaceUrl) {
-  const surface = safeUrl(surfaceUrl);
-  const url = surface && safeUrl(value, surface.hostname);
-  if (!url) return false;
-  const prefix = surface.pathname.replace(/\/+$/, '');
-  return !prefix || url.pathname === prefix || url.pathname.startsWith(`${prefix}/`);
 }
 export function coverageTargets(catalog) {
   return currentCoverageProjects(catalog).map(project => {

@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { inventoryArtifactLimit,validateInventoryArtifact,verifyInventoryReference } from './sitemap-inventory.mjs';
 import { hostedCollectorSeed, ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
 import { collectorFamilies, boundedCollectorBatch, collectorFeedLimit, collectorManifestLimit, qualifiedCollectorFeed, validateCollectorManifest } from './staging-collector-feed.mjs';
 import { jsonResponse, readJson } from './http.mjs';
@@ -23,7 +24,7 @@ function lane(identity,family) {
   const tier = ownerEnvironment(identity);
   if (!tier||!collectorFamilies.includes(family)) return null;
   const file=family==='performance'?(tier==='staging'?'fleet-staging-collectors.yml':'fleet-production-performance.yml'):
-    `fleet-${tier}-${family==='domains'?'domain-rating':family==='search'?'search-console':'seo-audit'}.yml`;
+    `fleet-${tier}-${family==='domains'?'domain-rating':family==='search'?'search-console':family==='seo-audit'?'seo-audit':'sitemap-inventory'}.yml`;
   return {environment:`fleet-${tier}`,workflow:`${repository}/.github/workflows/${file}@${ref}`};
 }
 
@@ -58,9 +59,10 @@ export async function verifyCollectorToken(token, { origin, method, pathname, id
 
 export async function collectorExchange(request, env, origin) {
   const { pathname, search } = new URL(request.url);
-  const route=pathname.match(/^\/_internal\/fleet-collectors\/(performance|domains|search|seo-audit)\/(targets|observations)$/);
+  const route=pathname.match(/^\/_internal\/fleet-collectors\/(performance|domains|search|seo-audit|sitemap-inventory)\/(targets|observations|artifacts)$/);
   if(!route||search||(route[2]==='targets'?request.method!=='GET':request.method!=='POST'))return jsonResponse(404,{error:'route not found'});
   const family=route[1];
+  if(route[2]==='artifacts'&&family!=='sitemap-inventory')return jsonResponse(404,{error:'route not found'});
   const identity = env.OWNER_STORE_ID;
   const tier = ownerEnvironment(identity);
   if(!lane(identity,family))return jsonResponse(404,{error:'route not found'});
@@ -71,7 +73,8 @@ export async function collectorExchange(request, env, origin) {
   const authorization = request.headers.get('authorization');
   const token = authorization?.length <= 16 * 1024 + 7 ? authorization.match(/^Bearer ([A-Za-z0-9._-]+)$/)?.[1] : null;
   if (!await verifyCollectorToken(token, { origin, method: request.method, pathname, identity, family })) return jsonResponse(401, { error: 'Collector authentication required' });
-  const runtime = await env.DASHBOARD.getByName(identity).runtime();
+  const dashboard=env.DASHBOARD.getByName(identity);
+  const runtime=await dashboard.runtime();
   const digest = hostedCollectorSeed(env, runtime);
   if (!digest || !env.COLLECTOR_TARGETS || !env.COLLECTOR_EXCHANGE) return jsonResponse(503, { error: 'Collector exchange unavailable' });
   const targetObject = await env.COLLECTOR_TARGETS.get(`collectors/${identity}/targets.json`);
@@ -79,11 +82,20 @@ export async function collectorExchange(request, env, origin) {
   const stored = validateCollectorManifest(await targetObject.json());
   if (stored.stageId !== identity || stored.seedDigest !== digest || targetObject.customMetadata?.policy!==snapshotDigest(stored)) return jsonResponse(503, { error: 'Collector targets unavailable' });
   const manifest = { format: stored.format, stageId: identity, seedDigest: digest,
-    targets:{domains:[],search:[],performance:[],'seo-audit':[]} };
-  manifest.targets[family]=(stored.targets[family]??[]).map(row=>family==='domains'?{domain:row.domain}:family==='search'?{projectId:row.projectId,surfaceUrl:row.surfaceUrl,explicit:row.explicit}:{projectId:row.projectId,url:row.url});
+    targets:{domains:[],search:[],performance:[],'seo-audit':[],'sitemap-inventory':[]} };
+  manifest.targets[family]=(stored.targets[family]??[]).map(row=>family==='domains'?{domain:row.domain}:family==='search'?{projectId:row.projectId,surfaceUrl:row.surfaceUrl,explicit:row.explicit}:family==='sitemap-inventory'?{projectId:row.projectId,surfaceUrl:row.surfaceUrl}:{projectId:row.projectId,url:row.url});
   if (request.method === 'GET') return jsonResponse(200, manifest);
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     return jsonResponse(415, { error: 'Collector observations require application/json' });
+  }
+  if(route[2]==='artifacts'){
+    const supplied=await readJson(request,inventoryArtifactLimit);
+    const target=manifest.targets[family].find(row=>row.projectId===supplied?.projectId&&row.surfaceUrl===supplied?.surfaceUrl);
+    let artifact;
+    try{artifact=validateInventoryArtifact(supplied,{identity,seedDigest:digest,target,now:new Date().toISOString()});}
+    catch{return jsonResponse(400,{error:'Invalid sitemap inventory artifact'});}
+    const artifactDigest=await dashboard.publishInventoryArtifact(digest,artifact);
+    return jsonResponse(200,{digest:artifactDigest});
   }
   const document = await readJson(request, collectorFeedLimit);
   const now = new Date().toISOString();
@@ -101,7 +113,7 @@ export async function collectorExchange(request, env, origin) {
   if(current && current.size<=collectorFeedLimit){
     try { previousDocument=await current.json(); }
     catch(error){if(!(error instanceof SyntaxError))throw error;}
-    if(previousDocument){
+    if(previousDocument&&(family!=='sitemap-inventory'||current.customMetadata?.qualifiedDigest===snapshotDigest(previousDocument))){
       try { previous=qualifiedCollectorFeed(previousDocument,manifest,now);if(previous.family!==family)previous=null; }
       catch { /* Invalid prior content can be replaced only under its current ETag. */ }
     }
@@ -120,8 +132,10 @@ export async function collectorExchange(request, env, origin) {
   try{bounded=boundedCollectorBatch(header,merged);}catch{return jsonResponse(413,{error:'Collector observations exceed the upload limit'});}
   const {encoded,count}=bounded;
   if(count!==merged.length||new TextEncoder().encode(encoded).length>collectorFeedLimit)return jsonResponse(413,{error:'Collector observations exceed the upload limit'});
+  if(family==='sitemap-inventory'){for(const row of merged)await verifyInventoryReference(env.EVIDENCE,identity,digest,row);await dashboard.pinInventoryArtifacts(digest,merged,qualified.finishedAt);}
   const written = await bucket.put(key, encoded, {
     onlyIf: current ? { etagMatches: current.etag } : { etagDoesNotMatch: '*' },
+    ...(family==='sitemap-inventory'?{customMetadata:{qualifiedDigest:snapshotDigest(JSON.parse(encoded))}}:{}),
   });
   if (!written) return jsonResponse(409, { error: 'Observation batch changed; retry' });
   return jsonResponse(200, { accepted: true });

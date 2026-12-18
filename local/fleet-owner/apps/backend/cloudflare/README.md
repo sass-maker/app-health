@@ -297,6 +297,31 @@ and limits each request, response and total requests per target. The collector
 measures at most four targets concurrently and publishes bounded counts,
 check identifiers, reachability and the observed time. Raw HTML is never uploaded.
 
+## Public sitemap inventory
+
+The independent weekly staging and production workflows use GitHub OIDC on exact
+`/sitemap-inventory/targets`, `/sitemap-inventory/artifacts` and
+`/sitemap-inventory/observations` suffixes of `/_internal/fleet-collectors`.
+Enable the respective `FLEET_STAGING_SITEMAP_INVENTORY` or
+`FLEET_PRODUCTION_SITEMAP_INVENTORY` repository variable. The staging master
+switch also applies. Seed policy includes exact project/surface pairs. No
+provider token is required. The collector limits each target to 40 sitemap
+documents, 100,000 URLs, 16 MiB cumulative response bytes and three minutes,
+using pinned public HTTPS addresses on the canonical host.
+
+Only complete scoped URL sets are published. The digest-addressed private R2
+artifact excludes collection time, so unchanged sets reuse the same object.
+Each target can reserve at most three 16 MiB artifacts, including the current,
+previous and pending generations. The registry reserves capacity before writes,
+protects accepted and in-flight references, and reclaims obsolete generations
+after successful import. Failed reservations remain bounded and can be retried
+by digest; capacity exhaustion preserves current evidence and fails the new
+collection. At 28 current targets this bounds inventory artifacts to 1,344 MiB
+per isolated owner identity. The bounded latest summary feed carries attempt
+and observed timestamps. The Search surface shows current inventory separately
+from historical Google Page Indexing and URL Inspection cohorts. Authenticated
+Google inspection follow-up requires its own qualified provider collector.
+
 ## Cutover and recovery sequence
 
 1. Finish every coverage gap above, required independent review and runtime tests.

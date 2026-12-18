@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from 'node:fs/promises';
 
-const [mode, file] = process.argv.slice(2);
+const [mode,file,receiptFile]=process.argv.slice(2);
 const origin = process.env.FLEET_COLLECTOR_ORIGIN;
 let originUrl;
 try { originUrl = new URL(origin); } catch { throw new Error('Collector exchange requires an HTTPS origin'); }
-if (!['targets', 'observations'].includes(mode) || !file || originUrl.protocol !== 'https:' || originUrl.origin !== origin) {
+if (!['targets','observations','artifacts'].includes(mode) || !file || originUrl.protocol !== 'https:' || originUrl.origin !== origin) {
   throw new Error('Collector exchange needs an exact HTTPS origin, mode and private file');
 }
 const family=process.env.FLEET_COLLECTOR_FAMILY??'performance';
-if(!['performance','domains','search','seo-audit'].includes(family))throw new Error('Unknown collector family');
+if(!['performance','domains','search','seo-audit','sitemap-inventory'].includes(family))throw new Error('Unknown collector family');
+if(mode==='artifacts'&&(family!=='sitemap-inventory'||!receiptFile))throw new Error('Inventory artifact publication needs a receipt file');
 const method = mode === 'targets' ? 'GET' : 'POST';
 const path = `/_internal/fleet-collectors/${family}/${mode}`;
 const audience = `${origin}${path}#${method}`;
@@ -25,8 +26,8 @@ const tokenResponse = await fetch(tokenUrl, { redirect: 'error', headers: {
 if (!tokenResponse.ok) throw new Error('GitHub OIDC token acquisition failed');
 const token = (await tokenResponse.json()).value;
 if (typeof token !== 'string' || token.length > 16 * 1024) throw new Error('Invalid OIDC assertion');
-const body = mode === 'observations' ? await readFile(file) : undefined;
-if (body && body.length > 512 * 1024) throw new Error('Collector observations exceed the upload limit');
+const body=mode==='targets'?undefined:await readFile(file);
+if(body&&body.length>(mode==='artifacts'?16*1024*1024:512*1024)) throw new Error('Collector observations exceed the upload limit');
 const response = await fetch(`${origin}${path}`, { method, body, redirect: 'error', signal: AbortSignal.timeout(30_000), headers: {
   authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}),
 } });
@@ -46,3 +47,5 @@ if (mode === 'targets') {
   } finally { reader.releaseLock(); }
   await writeFile(file, Buffer.concat(chunks), { mode: 0o600, flag: 'wx' });
 }
+
+if(mode==='artifacts'){const receipt=await response.json();if(!/^[a-f0-9]{64}$/.test(receipt?.digest??''))throw new Error('Invalid artifact publication receipt');await writeFile(receiptFile,JSON.stringify(receipt),{mode:0o600,flag:'wx'});}

@@ -95,7 +95,7 @@ and provider revenue have durable HTTP collection support. Domain Rating, Search
 Console and Lighthouse use bounded target and observation exchange contracts with
 isolated credentials and identities. The production Lighthouse workflow uses
 GitHub OIDC. Actual measurements require the corresponding active environment and
-provider qualification. Technical SEO has a bounded public-probe workflow. Native-only signals, sitemap inventory and authenticated indexing follow-up,
+provider qualification. Technical SEO has a bounded public-probe workflow. Public sitemap inventory has a separate bounded credentialless workflow; historical Google inspection denominators are retained. Native-only signals, authenticated indexing follow-up,
 manual GEO/AI inputs and durable brand/community/brief collection have remaining
 acquisition gaps. The former native application MCP adapter is local. The runtime
 retains prior qualified evidence while a collector is unavailable.

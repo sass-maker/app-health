@@ -750,12 +750,14 @@ function indexCoverageRate(coverage: JsonRecord | null | undefined) {
 function indexCoverageDetail(row: JsonRecord) {
   const coverage = row.indexCoverage;
   const report = coverage?.googleReport;
+  const inventory = coverage?.hostedInventory;
   return element("div", { class: "seo-result" }, [
     ...(report ? [element("p", {}, [`Google Page Indexing report: ${report.indexedCount} indexed / ${report.totalKnownCount} Google-known sitemap URLs (${indexCoverageRate(coverage)}); ${report.notIndexedCount} not indexed. Report date ${report.reportDate}; captured ${formatted(report.observedAt)}${coverage.googleReportStale ? "; stale report" : ""}.`]),
       element("p", {}, [element("a", { href: report.sourceUrl, target: "_blank", rel: "noreferrer" }, ["Open exact Google report ↗"])]),
-      element("p", {}, [`Report sitemap: ${report.sitemapUrl}. Current discovered sitemap URLs: ${coverage?.total ?? "unknown"}. This Google-known report is a separate named-sitemap cohort, not all current pages.${coverage?.total != null && coverage.total !== report.totalKnownCount ? " The report and inventory totals differ; report coverage of the current inventory is unqualified." : ""}`]),
+      element("p", {}, [`Report sitemap: ${report.sitemapUrl}. This Google-known report covers its own named-sitemap cohort. Coverage of the current public inventory is unqualified.`]),
       ...Object.entries(report.reasons ?? {}).map(([reason, count]) => element("p", {}, [`${reason}: ${count}`]))] : []),
     element("p", {}, [coverage?.state === "no-public-surface" ? "No public discovery surface for this current product." : `${indexCoverageCount({ ...coverage, googleReport: null })} · ${indexCoverageRate({ ...coverage, googleReport: null })}. URL Inspection denominator: ${coverage?.total ?? "unknown"} unique discovered sitemap URLs; these have not been classified as indexable pages.`]),
+    ...(inventory ? [element("p", {}, [`Public sitemap inventory: ${inventory.total} unique URLs · ${formatted(inventory.observedAt)} · ${inventory.state}. Historical Google and URL Inspection cohorts retain their original denominators.`])] : []),
     element("p", {}, [coverage?.failure ?? (coverage?.inventoryComplete ? "Sitemap inventory complete." : "Sitemap inventory is missing or incomplete; a full-cohort indexed percentage is unavailable.")]),
     element("p", {}, [`Inspection evidence: ${formatted(coverage?.observedAt)}. Sitemap inventory: ${formatted(coverage?.inventoryObservedAt)}.`]),
     element("p", {}, [coverage?.counts ? `${coverage.counts["not-indexed"]} not indexed · ${coverage.counts.unknown} unknown · ${coverage.counts.unavailable} unavailable · ${coverage.counts.pending} pending · ${coverage.counts.stale} stale. Canonical mismatches: ${coverage.canonicalMismatch}.` : "Run the bounded indexing collector to gather evidence."]),
@@ -789,7 +791,7 @@ async function renderSearch() {
     { id: "indexedPercentage", label: "Indexed %", align: "left", wrap: true,
       value: row => row.indexCoverage?.googleReport?.totalKnownCount > 0 ? 100 * row.indexCoverage.googleReport.indexedCount / row.indexCoverage.googleReport.totalKnownCount : row.indexCoverage?.indexedPercentage ?? null,
       display: row => `${indexCoverageCount(row.indexCoverage)}\n${indexCoverageRate(row.indexCoverage)}` },
-    { id: "sitemap", label: "Inventory", value: row => row.indexCoverage?.total ?? null, display: row => row.indexCoverage?.total == null ? "—" : String(row.indexCoverage.total) },
+    { id: "sitemap", label: "Inventory", value: row => row.indexCoverage?.hostedInventory?.total ?? row.indexCoverage?.total ?? null, display: row => row.indexCoverage?.hostedInventory ? `${row.indexCoverage.hostedInventory.total}\n${formatted(row.indexCoverage.hostedInventory.observedAt)} · ${row.indexCoverage.hostedInventory.state}` : row.indexCoverage?.total == null ? "—" : String(row.indexCoverage.total) },
     { id: "followup", label: "Follow-up", align: "left", wrap: true, value: row => row.indexCoverage?.followups?.at(-1)?.baselineAt ?? null,
       display: row => {
         const followup = row.indexCoverage?.followups?.at(-1);
@@ -1604,7 +1606,7 @@ async function renderProject() {
           { label: "Position", value: sourceValue(search, signalValue(searchRow?.averagePosition)) },
           { label: "Reporting window", value: reportingPeriod(searchRow?.period) },
           { label: "Measured surface / property", value: searchRow?.scope ?? searchRow?.surfaceUrl ?? "Unavailable" },
-          { label: "Sitemap URLs", value: projectIndexCoverage?.state === "no-public-surface" ? "Not applicable" : projectIndexCoverage?.total == null ? indexCoverageCount({ ...projectIndexCoverage, googleReport: null }) : String(projectIndexCoverage.total) },
+          { label: projectIndexCoverage?.hostedInventory ? "Current sitemap URLs" : "Sitemap URLs", value: projectIndexCoverage?.hostedInventory ? String(projectIndexCoverage.hostedInventory.total) : projectIndexCoverage?.state === "no-public-surface" ? "Not applicable" : projectIndexCoverage?.total == null ? indexCoverageCount({ ...projectIndexCoverage, googleReport: null }) : String(projectIndexCoverage.total) },
           { label: "Sitemap indexed", value: indexCoverageCount(projectIndexCoverage), detail: projectIndexCoverage?.googleReport ? `${indexCoverageRate(projectIndexCoverage)} · ${projectIndexCoverage.googleReport.totalKnownCount} Google-known sitemap URLs · report ${projectIndexCoverage.googleReport.reportDate}` : indexCoverageRate(projectIndexCoverage) },
         ], `Search Console traffic and sitemap URL Inspection are separate cohorts. ${projectIndexCoverage?.failure ?? ""} Inspection: ${formatted(projectIndexCoverage?.observedAt)}.`),
         outcomePanel("On-page SEO", sourceStatus(seo, seoRow?.status), seoRow?.observedAt, [

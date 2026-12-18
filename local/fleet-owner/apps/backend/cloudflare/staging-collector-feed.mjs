@@ -1,3 +1,4 @@
+import { inventorySummary,verifyInventoryReference } from './sitemap-inventory.mjs';
 import { readEvidence } from './evidence.mjs';
 import { domainStrengthRoots, externalPerformanceTargets, isCurrentPortfolioProject, isPublicMetricProject, normalizedDomain } from '../lib/dashboard-backend/domain-scope.mjs';
 import { searchConsoleTarget } from '../lib/visibility-projects.mjs';
@@ -8,7 +9,7 @@ import { canonicalTimestamp, observationFreshness } from '../lib/dashboard-backe
 import { PERFORMANCE_TARGET } from '../lib/dashboard-backend/performance-policy.mjs';
 import { searchConsoleProviderUrl, selectSearchConsoleProperty } from '../lib/search-console.mjs';
 
-export const collectorFamilies = ['domains', 'search', 'performance', 'seo-audit'];
+export const collectorFamilies = ['domains', 'search', 'performance', 'seo-audit','sitemap-inventory'];
 export const collectorFeedLimit = 512 * 1024;
 export const collectorManifestLimit = 256 * 1024;
 const feedBytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
@@ -64,7 +65,7 @@ function publicUrl(value) {
 
 function targetKey(family, row) {
   if (family === 'domains') return row.domain;
-  return family === 'search' ? `${row.projectId}:${publicUrl(row.surfaceUrl)??row.surfaceUrl}` : row.projectId;
+  return family==='search'||family==='sitemap-inventory'?`${row.projectId}:${publicUrl(row.surfaceUrl??row.domain)??row.surfaceUrl??row.domain}`:row.projectId;
 }
 
 function searchDetails(record, period) {
@@ -141,10 +142,14 @@ export function buildCollectorManifest(stageId, runtime, projection, catalog) {
   const outcomes = projection.outcomes ?? {};
   const performanceRows=outcomes.performance??[];
   if(performanceRows.some(row=>typeof row?.projectId!=='string')||new Set(performanceRows.map(row=>row.projectId)).size!==performanceRows.length)throw new Error('Duplicate or invalid performance projection identity');
+  const inventoryBaseline=new Map((outcomes.indexCoverage??[]).map(row=>[row.projectId,row]));
+  const inventoryTargets=catalog.collectorTargets?.['sitemap-inventory']??[];
+  if(inventoryBaseline.size!==(outcomes.indexCoverage??[]).length)throw new Error('Duplicate indexing projection identity');
   const seoBaseline=new Map((outcomes.seoAudit??[]).map(row=>[row.projectId,row]));
   const seoTargets=catalog.collectorTargets?.['seo-audit']??[];
   if(seoBaseline.size!==(outcomes.seoAudit??[]).length)throw new Error('Duplicate SEO audit projection identity');
   manifest.targets = {
+    'sitemap-inventory':inventoryTargets.map(row=>({projectId:row.projectId,surfaceUrl:row.surfaceUrl})),
     'seo-audit':seoTargets.map(row=>({projectId:row.projectId,url:row.url})),
     domains: (outcomes.domains ?? []).filter(row => validHost(row.domain)).map(row => ({ domain: row.domain })),
     search: (outcomes.search ?? []).filter(row => publicUrl(row.surfaceUrl)).map(row => ({
@@ -161,6 +166,8 @@ export function buildCollectorManifest(stageId, runtime, projection, catalog) {
   const eligible = (family,row) => {
     if(family==='domains')return domainRoots.has(row.domain);
     if(family==='performance')return performance.get(row.projectId)===row.url;
+    if(family==='sitemap-inventory'){const project=projects.get(row.projectId),basis=inventoryBaseline.get(row.projectId),host=normalizedDomain(row.surfaceUrl);
+      return !!project&&isCurrentPortfolioProject(project)&&!!basis&&publicUrl(basis.domain)===row.surfaceUrl&&((project.domains??[]).map(normalizedDomain).includes(host)||normalizedDomain(project.websiteUrl)===host);}
     if(family==='seo-audit'){const project=projects.get(row.projectId),basis=seoBaseline.get(row.projectId);return !!project&&isPublicMetricProject(project)&&!!basis&&validHost(project.domains?.[0])
       &&publicUrl(`https://${project.domains[0]}/`)===row.url;}
     const project=projects.get(row.projectId);
@@ -174,7 +181,7 @@ export function buildCollectorManifest(stageId, runtime, projection, catalog) {
   };
   if(catalog.collectorTargets){
     if(!digestPattern.test(catalog.catalogRevision??'')||catalog.catalogRevision!==projection.catalogRevision)throw new Error('Collector catalog revision mismatch');
-    const declared={domains:catalog.collectorTargets.domains.map(domain=>({domain})),search:catalog.collectorTargets.search,performance:catalog.collectorTargets.performance,'seo-audit':seoTargets};
+    const declared={domains:catalog.collectorTargets.domains.map(domain=>({domain})),search:catalog.collectorTargets.search,performance:catalog.collectorTargets.performance,'seo-audit':seoTargets,'sitemap-inventory':inventoryTargets};
     validateCollectorManifest({...manifest,targets:declared});
     for(const family of collectorFamilies){
       const actual=new Map(manifest.targets[family].map(row=>[targetKey(family,row),row]));
@@ -195,10 +202,10 @@ export function validateCollectorManifest(manifest) {
   if (!environment || manifest?.format !== `app-health.${environment}-targets.v1`
     || !digestPattern.test(manifest.seedDigest ?? '')) throw new Error('Invalid staging collector manifest');
   for (const family of collectorFamilies) {
-    const rows = manifest.targets?.[family]??(family==='seo-audit'?[]:null);
+    const rows = manifest.targets?.[family]??(['seo-audit','sitemap-inventory'].includes(family)?[]:null);
     if (!Array.isArray(rows) || rows.length > 100 || rows.some(row => {
       if (family === 'domains') return !validHost(row?.domain);
-      const url = family === 'search' ? row?.surfaceUrl : row?.url;
+      const url=family==='search'||family==='sitemap-inventory'?row?.surfaceUrl:row?.url;
       if(!/^[a-z0-9][a-z0-9-]{0,99}$/.test(row?.projectId??'')||!url||publicUrl(url)!==url)return true;
       if(family==='seo-audit')return new URL(url).pathname!=='/';
       if(family!=='search')return false;
@@ -257,6 +264,8 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
       const providerUrl = searchConsoleProviderUrl(property);
       Object.assign(copy, { clicks, impressions, ctr, position, property, scope, providerUrl, period: { start: period.start, end: period.end } },
         searchDetails(record, period));
+    } else if(family==='sitemap-inventory'){
+      Object.assign(copy,inventorySummary(target,record));
     } else if(family==='seo-audit'){
       if(record.url!==target.url||typeof record.reachable!=='boolean'||!['pass','fail','warn'].every(key=>Number.isSafeInteger(record[key])&&numeric(record[key],0,1000))
         ||record.pass+record.fail+record.warn<1||record.pass+record.fail+record.warn>1000)throw new Error('Invalid SEO audit observations');
@@ -312,6 +321,17 @@ export function overlayStagingObservations(store, payload, now) {
   for (const family of collectorFamilies) {
     const records = store.getMetadata(`cloud:staging-observations:${family}`)?.value ?? {};
     if (family !== 'domains' && !Object.keys(records).length) continue;
+    if(family==='sitemap-inventory'){
+      outcomes.indexCoverage=(outcomes.indexCoverage??[]).map(row=>{
+        const latest=records[targetKey(family,row)];
+        if(!latest||row.indexCoverage?.state==='no-public-surface')return row;
+        const previous=row.indexCoverage?.hostedInventory;
+        if(previous&&readingTime(previous.observedAt)>=readingTime(latest.observedAt))return row;
+        if(readingTime(latest.observedAt)>(readingTime(generatedAt)||0))generatedAt=latest.observedAt;
+        return {...row,indexCoverage:{...row.indexCoverage,hostedInventory:{...latest,state:observationFreshness(latest.observedAt,now,EVIDENCE_POLICIES.indexing.maximumAgeMs)==='current'?'fresh':'stale'}}};
+      });
+      continue;
+    }
     const outcomeKey=family==='seo-audit'?'seoAudit':family;
     outcomes[outcomeKey] = (outcomes[outcomeKey] ?? []).map(row => {
       const key = targetKey(family, row);
@@ -395,17 +415,29 @@ export async function syncStagingCollectorFeed(env) {
     await env.COLLECTOR_TARGETS.put(manifestKey, JSON.stringify(manifest), { customMetadata: { seed: seedDigest, policy:policyDigest } });
   }
   for (const family of collectorFamilies) {
-    if(family==='seo-audit'&&manifest.targets[family].length===0)continue;
+    if(['seo-audit','sitemap-inventory'].includes(family)&&manifest.targets[family].length===0)continue;
     const object = await exchange.get(`${prefix}/${family}.json`);
     if (!object) continue;
     try {
       if (object.size > collectorFeedLimit) throw new Error('Observation bundle exceeds limit');
       const document = await object.json();
-      if (document.family !== family) throw new Error('Observation family mismatch');
+      if(document.family!==family)throw new Error('Observation family mismatch');
+      if(family==='sitemap-inventory'&&object.customMetadata?.qualifiedDigest!==snapshotDigest(document))throw new Error('Unverified sitemap inventory summary');
       const feed = qualifiedCollectorFeed(document, manifest, new Date().toISOString());
+      if(family==='sitemap-inventory'){const previous=await dashboard.collectorAttempt(seedDigest,family);
+        if(previous&&Date.parse(previous)>=Date.parse(feed.finishedAt))continue;
+        for(const row of Object.values(feed.records))await verifyInventoryReference(env.EVIDENCE,stageId,seedDigest,row);
+      }
       await dashboard.applyStagingCollectorFeed(seedDigest, feed);
     } catch {
       console.warn(`Staging collector feed rejected for ${family}`);
     }
   }
+  if(manifest.targets['sitemap-inventory'].length){
+    for(const target of await dashboard.inventoryPrunes(seedDigest)){
+      try{await dashboard.pruneInventoryArtifact(seedDigest,target);}
+      catch{console.warn('Sitemap inventory retirement deferred');}
+    }
+  }
+
 }
