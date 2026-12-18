@@ -180,7 +180,8 @@ function preferredCoverage(...readings){
   if(reading&&reading!==ordered[0]&&!isQualifiedUiReading(ordered[0]))return {...reading,stale:true,gap:'Latest source scan did not establish qualified coverage; retained previous measurement.'};
   return reading;
 }
-function priorCoverage(baseline,projectId,now){return preferredCoverage(qualifyCompactCoverage(baseline?.projects?.find(row=>row.id===projectId)?.coverage,now),uiLibraryCoverage(baseline?.coverage,projectId,now));}
+function baselineCandidates(baseline,projectId,now){return [qualifyCompactCoverage(baseline?.projects?.find(row=>row.id===projectId)?.coverage,now),uiLibraryCoverage(baseline?.coverage,projectId,now)];}
+function priorCoverage(baseline,projectId,now){return preferredCoverage(...baselineCandidates(baseline,projectId,now));}
 function fullPageAudit(value){
   if(!value||!Array.isArray(value.pages)||!Array.isArray(value.files)||!time(value.observedAt))return null;
   try{return validateUiPages(value);}catch{return null;}
@@ -195,8 +196,8 @@ export function overlayUiSource(baseline,state,manifestDigest,now,projects=[]){
   const attempts=new Map(state.attempt.rows.map(row=>[row.projectId,row])),retained=new Map(state.retained.map(row=>[row.projectId,row]));
   const rows=new Map(baselineRows.map(row=>[row.id,row]));
   for(const [projectId,attempt] of attempts){
-    const prior=rows.get(projectId),before=prior?.coverage??priorCoverage(baseline,projectId,at),good=retained.get(projectId);
-    const latest=preferredCoverage(good?compactCoverage(good,now):null,before);
+    const prior=rows.get(projectId),good=retained.get(projectId);
+    const latest=preferredCoverage(good?compactCoverage(good,now):null,...baselineCandidates(baseline,projectId,at));
     const failure=!isQualifiedUiReading(attempt),reason=attempt.status==='not-measured'?'no qualified source controls observed':attempt.reason;
     const coverage=failure?(latest?{...latest,stale:true,gap:`Latest hosted source scan unavailable (${reason}); retained previous evidence.`}:{status:attempt.status,percent:null,shared:0,eligible:0,observedAt:attempt.observedAt,stale:true,revision:attempt.revision??null,dirty:false,surfaces:[],gap:`Latest hosted source scan unavailable (${reason}).`,evidencePath:null}):latest;
     rows.set(projectId,{...(prior??{id:projectId,name:projectNames.get(projectId)??projectId}),coverage});

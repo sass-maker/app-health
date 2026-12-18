@@ -104,3 +104,15 @@ test('older v1 feeds with inconclusive retained rows preserve qualified siblings
   const failed=qualifyUiSourceBatch({...makeBatch([target,another].map(row=>({projectId:row.projectId,status:'unavailable',reason:'public-source-unavailable',observedAt:now})),now),manifestDigest:snapshotDigest(policy)},policy,now,sourceRevision);
   const retained=mergeUiSourceFeed(previous,failed);assert.equal(retained.retained.length,1);assert.equal(retained.pageAudit.total.percent,50);
 });
+
+test('newest inconclusive compact or legacy scan keeps the intermediate hosted reading stale in both views',()=>{
+  const t1=new Date(Date.parse(earlier)-60_000).toISOString(),t2=earlier,t3=at;
+  const attempt=qualifyUiSourceBatch(makeBatch([{...success,observedAt:t2}],t2),manifest,now,sourceRevision),state=mergeUiSourceFeed(null,attempt);
+  const surface={kind:'web',shared:1,eligible:2,files:1,tokenFiles:0,sharedBlocks:0};
+  const compact={status:'source-estimate',observedAt:t1,revision:success.revision,shared:1,eligible:2,surfaces:[surface]};
+  const legacy={schemaVersion:'ui-library-source-coverage.v1',observedAt:t1,records:{fixture:{...compact,surfaces:[{...surface,files:[{}]}]}}};
+  const inconclusive={status:'not-measured',observedAt:t3,revision:success.revision,shared:0,eligible:0,surfaces:[]};
+  for(const baseline of [{projects:[{id:'fixture',coverage:compact}],coverage:{...legacy,observedAt:t3,records:{fixture:inconclusive}}},{projects:[{id:'fixture',coverage:inconclusive}],coverage:legacy}]){
+    const view=overlayUiSource(baseline,state,snapshotDigest(manifest),now);assert.equal(view.projects[0].coverage.percent,66.7);assert.equal(view.projects[0].coverage.observedAt,t2);assert.equal(view.projects[0].coverage.stale,true);const ready=hostedUiCoverage(view,'fixture',Date.parse(now));assert.equal(ready.percent,66.7);assert.equal(ready.stale,true);
+  }
+});
