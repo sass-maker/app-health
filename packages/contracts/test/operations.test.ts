@@ -1,0 +1,200 @@
+import { expect, it } from 'vitest';
+import {
+  currentOperationsSnapshot,
+  readOperationsSnapshot,
+  type OperationsSnapshot,
+} from '../src/operations.js';
+const observed = '2026-12-17T12:00:00Z';
+function fixture(): OperationsSnapshot {
+  return {
+    schemaVersion: 'operations.v1',
+    generatedAt: observed,
+    projects: [
+      { id: 'one', name: 'One', audience: 'public', kind: 'product' },
+      { id: 'two', name: 'Two', audience: 'internal', kind: 'tool' },
+    ],
+    families: [
+      {
+        id: 'github-ci',
+        name: 'Checks',
+        producer: 'GitHub',
+        collector: 'Actions',
+        connected: true,
+        limitations: 'Evidence only',
+      },
+      {
+        id: 'usage',
+        name: 'Usage',
+        producer: 'App Health',
+        collector: 'Reports',
+        connected: false,
+        limitations: 'Unknown',
+      },
+    ],
+    feeds: [
+      {
+        id: 'check',
+        familyId: 'github-ci',
+        name: 'Check',
+        projectIds: ['one'],
+        producer: 'GitHub',
+        collector: 'Actions',
+        collectedAt: observed,
+        observedAt: observed,
+        freshness: 'current',
+        health: 'failing',
+        summary: 'Failed build',
+        limitations: 'Exact revision',
+        evidenceUrl: 'https://github.com/fixture/actions/runs/1',
+        maximumAgeMs: 3_600_000,
+      },
+      {
+        id: 'usage-two',
+        familyId: 'usage',
+        name: 'Usage',
+        projectIds: ['two'],
+        producer: 'App Health',
+        collector: 'Reports',
+        collectedAt: null,
+        observedAt: null,
+        freshness: 'missing',
+        health: 'unknown',
+        summary: 'No measurement',
+        limitations: 'Unknown',
+      },
+    ],
+    observations: [
+      {
+        id: 'finding',
+        feedId: 'check',
+        projectId: 'one',
+        scope: 'production',
+        severity: 'warning',
+        status: 'open',
+        title: 'Failed',
+        detail: 'Check failed',
+        observedAt: observed,
+        evidenceUrl: 'https://github.com/fixture/actions/runs/1',
+      },
+      {
+        id: 'missing',
+        feedId: 'usage-two',
+        projectId: null,
+        scope: 'collector',
+        severity: 'info',
+        status: 'unknown',
+        title: 'Missing',
+        detail: 'No receipt',
+        observedAt: null,
+      },
+    ],
+  };
+}
+it('qualifies only the bounded attributed operations projection and retains approved safe links', () => {
+  const value = fixture();
+  expect(
+    readOperationsSnapshot({
+      ...value,
+      private: 'omit',
+      feeds: [{ ...value.feeds[0], private: 'omit' }, value.feeds[1]],
+    }),
+  ).toEqual(value);
+  for (const url of [
+    'not-a-url',
+    'javascript:alert(1)',
+    'https://user:password@fixture.example/',
+    'https://fixture.example/?token=x',
+    'https://fixture.example/?authorization=x',
+  ]) {
+    const doc = fixture();
+    doc.feeds[0].evidenceUrl = url;
+    expect(() => readOperationsSnapshot(doc)).toThrow();
+  }
+  const doc = fixture();
+  doc.feeds[0].evidenceUrl = 'https://fixture.example/home/feed';
+  expect(readOperationsSnapshot(doc).feeds[0].evidenceUrl).toBe(doc.feeds[0].evidenceUrl);
+});
+it('rejects invalid envelope, date, source, private text and relationships', () => {
+  const bad: ((value: OperationsSnapshot) => void)[] = [
+    (value) => {
+      value.generatedAt = 'invalid';
+    },
+    (value) => {
+      value.projects[0].kind = 'INVALID';
+    },
+    (value) => {
+      value.projects[0].audience = 'private' as never;
+    },
+    (value) => {
+      value.families[0].connected = 'yes' as never;
+    },
+    (value) => {
+      value.feeds[0].summary = '/Users/private/source';
+    },
+    (value) => {
+      value.feeds[0].maximumAgeMs = 1;
+    },
+    (value) => {
+      value.feeds[0].freshness = 'future' as never;
+    },
+    (value) => {
+      value.feeds[0].observedAt = 'invalid';
+    },
+    (value) => {
+      value.observations[0].severity = 'invalid' as never;
+    },
+    (value) => {
+      value.projects.push(value.projects[0]);
+    },
+    (value) => {
+      value.families.push(value.families[0]);
+    },
+    (value) => {
+      value.feeds.push(value.feeds[0]);
+    },
+    (value) => {
+      value.observations.push(value.observations[0]);
+    },
+    (value) => {
+      value.feeds[0].familyId = 'unknown';
+    },
+    (value) => {
+      value.feeds[0].projectIds = ['unknown'];
+    },
+    (value) => {
+      value.observations[0].projectId = 'unknown';
+    },
+    (value) => {
+      value.observations[0].feedId = 'unknown';
+    },
+  ];
+  for (const mutate of bad) {
+    const value = fixture();
+    mutate(value);
+    expect(() => readOperationsSnapshot(value)).toThrow();
+  }
+  for (const value of [
+    null,
+    [],
+    { ...fixture(), schemaVersion: 'wrong' },
+    { ...fixture(), feeds: null },
+  ])
+    expect(() => readOperationsSnapshot(value)).toThrow();
+});
+it('does not requalify old or missing observations when current projection time changes', () => {
+  const value = fixture(),
+    clock = Date.parse(observed) + 1000;
+  expect(currentOperationsSnapshot(value, clock).feeds.map((row) => row.freshness)).toEqual([
+    'current',
+    'missing',
+  ]);
+  expect(currentOperationsSnapshot(value, clock + 3_600_000).feeds[0].freshness).toBe('stale');
+  value.feeds[0].collectedAt = new Date(clock + 600_000).toISOString();
+  expect(currentOperationsSnapshot(value, clock).feeds[0].freshness).toBe('stale');
+  value.feeds[1].observedAt = observed;
+  value.feeds[1].freshness = 'current';
+  expect(currentOperationsSnapshot(value, clock).feeds[1].freshness).toBe('current');
+  expect(currentOperationsSnapshot(value, clock + 86_400_000).feeds[1].freshness).toBe('stale');
+  value.feeds[1].observedAt = null;
+  expect(currentOperationsSnapshot(value, clock).feeds[1].freshness).toBe('missing');
+});

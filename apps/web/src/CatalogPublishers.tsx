@@ -262,22 +262,25 @@ function PublisherConnections({
           ) : null}
           {!publisher.revoked_at ? (
             <p role="status" className="text-muted-foreground">
-              Fleet metrics sync is {publisher.fleet_metrics_enabled ? 'enabled' : 'disabled'}. The
-              current Mac publisher and dashboard are required.
+              {publisher.fleet_metrics_source === 'fleet-cloud'
+                ? 'Fleet metrics are collected in production; the Mac still publishes catalog changes.'
+                : `Fleet metrics sync is ${publisher.fleet_metrics_enabled ? 'enabled' : 'disabled'}. The current Mac publisher and dashboard are required.`}
             </p>
           ) : null}
           {!publisher.revoked_at ? (
             <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void setFleetMetrics(publisher)}
-              >
-                {publisher.fleet_metrics_enabled
-                  ? 'Disable Fleet metrics sync'
-                  : 'Enable Fleet metrics sync'}
-              </Button>
+              {publisher.fleet_metrics_source !== 'fleet-cloud' && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void setFleetMetrics(publisher)}
+                >
+                  {publisher.fleet_metrics_enabled
+                    ? 'Disable Fleet metrics sync'
+                    : 'Enable Fleet metrics sync'}
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="outline"

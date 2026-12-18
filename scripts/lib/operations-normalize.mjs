@@ -123,7 +123,8 @@ export function catalogProjects(catalog) {
         typeof p.id !== 'string' ||
         typeof p.name !== 'string' ||
         !['public', 'internal'].includes(p.purpose?.audience) ||
-        !['product', 'experiment', 'platform'].includes(p.classification?.kind)
+        typeof p.classification?.kind !== 'string' ||
+        !/^[a-z][a-z0-9-]{0,59}$/u.test(p.classification.kind)
       )
         throw new Error('Active catalog classification is incomplete');
       return {
@@ -371,23 +372,50 @@ function normalizeSiteHealth(builder, siteHealth) {
   if (!siteHealth) return;
   for (const [id, source] of Object.entries(siteHealth.evidence?.sources ?? {})) {
     const state = source.state;
+    const refreshState = source.refreshState;
     const feed = builder.add('collectors', {
       id: `collector:${id}`,
       name: `Site Health · ${id}`,
       projectIds: [],
       collectedAt: iso(siteHealth.evidence.generatedAt),
-      observedAt: iso(source.observedAt),
-      maximumAgeMs: source.cadence === 'daily' ? 24 * HOUR : 7 * 24 * HOUR,
-      freshness: state === 'fresh' ? 'current' : source.observedAt ? 'stale' : 'missing',
-      health:
+      observedAt: iso(
+        Object.hasOwn(source, 'coverageObservedAt') ? source.coverageObservedAt : source.observedAt,
+      ),
+      maximumAgeMs:
+        source.cadence === 'hourly'
+          ? HOUR
+          : source.cadence === 'daily'
+            ? 24 * HOUR
+            : source.cadence === 'every-3-days'
+              ? 3 * 24 * HOUR
+              : 7 * 24 * HOUR,
+      freshness:
         state === 'fresh'
-          ? 'healthy'
-          : ['failed', 'unavailable'].includes(state)
+          ? 'current'
+          : (
+                Object.hasOwn(source, 'coverageObservedAt')
+                  ? source.coverageObservedAt
+                  : source.observedAt
+              )
+            ? 'stale'
+            : 'missing',
+      health:
+        refreshState === 'running'
+          ? 'running'
+          : refreshState === 'failed'
             ? 'failing'
-            : state === 'refreshing'
-              ? 'running'
-              : 'unknown',
-      summary: `${clean(state)} · ${source.resultCount ?? 'unknown'} readings · ${clean(source.cadence)} cadence. ${clean(source.failure?.message ?? '')}`,
+            : refreshState === 'unavailable'
+              ? 'unavailable'
+              : state === 'fresh'
+                ? 'healthy'
+                : state === 'unavailable'
+                  ? 'unavailable'
+                  : state === 'failed'
+                    ? 'failing'
+                    : state === 'refreshing'
+                      ? 'running'
+                      : 'unknown',
+      summary: `${clean(state)}${refreshState && refreshState !== 'idle' ? ` · latest refresh ${clean(refreshState)}` : ''} · ${source.resultCount ?? 'unknown'} readings · ${clean(source.cadence)} cadence. ${clean(source.failure?.message ?? '')}`,
       limitations: `${definitions.find(([key]) => key === 'collectors')[4]} ${source.period ? `Source window: ${clean(JSON.stringify(source.period), 200)}` : ''}`,
     });
     if (feed.health !== 'healthy')

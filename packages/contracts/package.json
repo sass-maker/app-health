@@ -10,6 +10,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./operations": {
+      "types": "./src/operations.ts",
+      "import": "./src/operations.ts"
+    },
     "./sharing": {
       "types": "./src/sharing.ts",
       "import": "./src/sharing.ts"

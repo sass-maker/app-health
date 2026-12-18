@@ -11,7 +11,12 @@ import {
 import type { D1DatabaseLike } from './d1-adapter.js';
 import type { OwnerIdentity } from './identity.js';
 import { readPublicJson } from './public-body.js';
-import { writeFleetMetrics } from './fleet-metric-summary.js';
+import {
+  writeFleetMetrics,
+  isConfiguredFleetOwner,
+  isConfiguredFleetWorkspace,
+  type FleetProductionMetricBindings,
+} from './fleet-metric-summary.js';
 import {
   CatalogSyncConflict,
   catalogSnapshotStatus,
@@ -45,6 +50,7 @@ export async function handleCatalogPublisher(
   db: D1DatabaseLike | undefined,
   now = Date.now(),
   enrollmentSecret?: string,
+  env: FleetProductionMetricBindings = {},
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (
@@ -96,13 +102,20 @@ export async function handleCatalogPublisher(
     }
     if (!publisher.workspace_id || publisher.approved_at === null)
       return json(403, { error: 'Approve this connection in the owner dashboard first' });
+    const cloudMetrics =
+      url.pathname === `${publisherPath}/fleet-metrics` &&
+      (await isConfiguredFleetWorkspace(env, db, publisher.workspace_id));
     if (url.pathname === `${publisherPath}/fleet-metrics` && request.method === 'GET')
       return json(200, {
         publisher_id: publisher.id,
-        enabled: publisher.fleet_metrics_enabled === 1,
+        enabled: !cloudMetrics && publisher.fleet_metrics_enabled === 1,
       });
     if (request.method !== 'POST') return json(405, { error: 'method not allowed' });
     if (url.pathname === `${publisherPath}/fleet-metrics`) {
+      if (cloudMetrics)
+        return json(409, {
+          error: 'Fleet metrics are read from production; local metric publication is disabled',
+        });
       if (publisher.fleet_metrics_enabled !== 1)
         return json(403, { error: 'Enable Fleet metrics for this publisher in App Health first' });
       const projectionHash = request.headers.get('if-match')?.match(/^"([0-9a-f]{64})"$/)?.[1];
@@ -287,6 +300,7 @@ export async function handleCatalogPublisherOwner(
   db: D1DatabaseLike | undefined,
   owner: OwnerIdentity,
   now = Date.now(),
+  env: FleetProductionMetricBindings = {},
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (
@@ -311,6 +325,7 @@ export async function handleCatalogPublisherOwner(
   if (request.method !== 'GET' && request.headers.get('origin') !== url.origin)
     return json(403, { error: 'Same-origin owner confirmation required' });
   try {
+    const cloudMetrics = isConfiguredFleetOwner(env, owner);
     if (url.pathname === ownerPath && request.method === 'GET') {
       const publishers = await db
         .prepare(
@@ -322,7 +337,8 @@ export async function handleCatalogPublisherOwner(
       return json(200, {
         publishers: publishers.results.map((row) => ({
           ...row,
-          fleet_metrics_enabled: row.fleet_metrics_enabled === 1,
+          fleet_metrics_enabled: !cloudMetrics && row.fleet_metrics_enabled === 1,
+          ...(cloudMetrics ? { fleet_metrics_source: 'fleet-cloud' } : {}),
         })),
       });
     }
@@ -343,6 +359,10 @@ export async function handleCatalogPublisherOwner(
     }
     if (request.method !== 'POST') return json(405, { error: 'method not allowed' });
     if (url.pathname === `${ownerPath}/fleet-metrics`) {
+      if (cloudMetrics)
+        return json(409, {
+          error: 'Fleet metrics are read from production; local metric publication is disabled',
+        });
       const input = CatalogPublisherFleetMetricsV1.safeParse(await readPublicJson(request, 512));
       if (!input.success) return json(400, { error: 'Invalid Fleet metrics setting' });
       const changed = await db

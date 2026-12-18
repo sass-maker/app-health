@@ -314,3 +314,32 @@ test('usage null is missing coverage, while a current numeric zero is an observe
   assert.equal(result.feeds[1].health, 'unknown');
   assert.match(result.feeds[1].summary, /not zero use/);
 });
+
+test('fresh retained evidence does not hide a partially failed collector run', () => {
+  const snapshot = buildOperationsSnapshot({
+    catalog,
+    now,
+    siteHealth: {
+      evidence: {
+        generatedAt: now,
+        sources: {
+          usage: {
+            state: 'fresh',
+            refreshState: 'failed',
+            cadence: 'daily',
+            observedAt: now,
+            resultCount: 1,
+          },
+        },
+      },
+      readiness: { projects: [] },
+    },
+  });
+  const feed = snapshot.feeds.find((row) => row.id === 'collector:usage');
+  assert.equal(feed.freshness, 'current');
+  assert.equal(feed.health, 'failing');
+  assert.match(feed.summary, /latest refresh failed/);
+  assert.ok(
+    snapshot.observations.some((row) => row.feedId === feed.id && row.severity === 'error'),
+  );
+});

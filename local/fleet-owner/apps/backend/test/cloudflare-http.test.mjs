@@ -447,7 +447,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const historicalDigest=createHash('sha256').update(historicalArchive).digest('hex'),inventoryDigest=createHash('sha256').update(inventoryArchive).digest('hex');
  const uiManifest={format:uiSourceManifestFormat,stageId:productionId,seedDigest:productionSeed.digest,catalogRevision:'a'.repeat(64),collectorRevision:'8b72e59c188e06f79c9e58f7057f6c149af1d1fe',targets:[{projectId:'fixture',repository:'synthetic-org/fixture',repositoryId:123,visibility:'public',sourcePrefix:'',excludePrefixes:[],externalSourceOmitted:false}]};
  const uiManifestDigest=snapshotDigest(uiManifest);
- const productionOptions={...options,name:'owner-fixture',serviceBindings:{...options.serviceBindings,FLEET_OWNER_MCP:{name:'owner-fixture',entrypoint:'FleetOwnerMcp'}},bindings:{...options.bindings,SITE_HEALTH_WRITER_ROLE:'production-standby',AUTH0_ISSUER:auth0Issuer,AUTH0_OWNER_USER_ID:auth0Owner,
+ const productionOptions={...options,name:'owner-fixture',serviceBindings:{...options.serviceBindings,FLEET_OWNER_MCP:{name:'owner-fixture',entrypoint:'FleetOwnerMcp'},FLEET_PRODUCTION_READ:{name:'owner-fixture',entrypoint:'FleetProductionRead'}},bindings:{...options.bindings,SITE_HEALTH_WRITER_ROLE:'production-standby',AUTH0_ISSUER:auth0Issuer,AUTH0_OWNER_USER_ID:auth0Owner,
    OWNER_STORE_ID:productionId,SITE_HEALTH_PRODUCTION_SEED_DIGEST:productionSeed.digest,SITE_HEALTH_PRODUCTION_UI_TARGETS_DIGEST:uiManifestDigest,
    SITE_HEALTH_HISTORICAL_ARCHIVE_SHA256:historicalDigest,SITE_HEALTH_SITEMAP_ARCHIVE_SHA256:inventoryDigest,
    SITE_HEALTH_PRODUCTION_COLLECTIONS:'1',CLARITY_API_TOKEN_FIXTURE:'synthetic-clarity-token'},r2Buckets:['EVIDENCE','COLLECTOR_TARGETS','COLLECTOR_EXCHANGE'],
@@ -579,10 +579,14 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const seedObjects=await sourceEvidence.list();assert.equal(seedObjects.truncated,false);
    for(const {key} of seedObjects.objects){const object=await sourceEvidence.get(key);await probeEvidence.put(key,await object.arrayBuffer(),{customMetadata:object.customMetadata,httpMetadata:object.httpMetadata});}
    production=probe;
-   assert.equal(await dashboardState('prepareMcpColdProbe',[activatedSnapshot]),true);
+   assert.equal(await dashboardState('prepareMcpColdProbe',[activatedSnapshot]),true);assert.equal(await dashboardState('seedOperationsHistory'),true);
    const coldActiveBefore=await dashboardState('mcpReadOnlyState');
    assert.equal(coldActiveBefore.scheduleCalls,0);assert.equal(coldActiveBefore.alarm,null);assert.equal(coldActiveBefore.schedules[0].next_due,123456);
    const beforeMcp=await dashboardState('mcpReadOnlyTables');
+   const fleetRead=(path,data)=>production.dispatchFetch(`http://localhost/__test-fleet-${path}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});
+   const metricsResponse=await fleetRead('metrics',['fixture']);assert.equal(metricsResponse.status,200);const metrics=await metricsResponse.json();assert.equal(metrics.source,'fleet-cloud');assert.ok(metrics.projects.every(row=>row.catalog_id==='fixture'));
+   const operationsResponse=await fleetRead('operations',[{id:'fixture',kind:'product'}]);assert.equal(operationsResponse.status,200);const operations=await operationsResponse.json();assert.equal(operations.schemaVersion,'operations.v1');assert.deepEqual(operations.projects.map(row=>row.id),['fixture']);assert.ok(operations.feeds.some(row=>row.familyId==='collectors'));const campaignFeed=operations.feeds.find(row=>row.id==='collector:campaigns');assert.equal(campaignFeed.freshness,'stale');assert.equal(campaignFeed.health,'unknown');
+   assert.equal((await fleetRead('operations',[{id:'foreign',kind:'product'}])).status,503);assert.equal((await fleetRead('metrics',['fixture','fixture'])).status,503);
    assert.equal((await namedMcp(toolList,await auth0Token({},keys.privateKey,null))).status,401);
    assert.equal((await namedMcp(toolList,await auth0Token({},wrongSigningKey.privateKey))).status,401);
    assert.equal((await namedMcp(toolList,await auth0Token({},keys.privateKey,'unknown-fixture-key'))).status,401);

@@ -1,3 +1,9 @@
+import {
+  invalidateWorkspaceAuthorization,
+  retryOperations,
+  useWorkspaceScope,
+  workspaceScope,
+} from './lib/workspace-scope.js';
 import { FleetMetrics } from './FleetMetrics.js';
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
@@ -8,7 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@saas-maker/ui/compone
 import { ErrorState } from '@saas-maker/ui/components/error-state';
 import { EmptyState } from '@saas-maker/ui/components/empty-state';
 import { LabeledSelect } from './LabeledSelect.js';
-import { ownerFetch } from './lib/owner-fetch.js';
+import { hasFleetReadRevision, ownerFetch } from './lib/owner-fetch.js';
 import { dateLabel, EvidenceLink, SourceInventory } from './OperationsSources.js';
 import {
   currentOperationsSnapshot,
@@ -31,8 +37,8 @@ function observationOrder(left: OperationsObservation, right: OperationsObservat
 }
 function snapshotReadError(status: number): string {
   return status === 401 || status === 403
-    ? `Operations preview returned ${status}. It is available only in the local owner's personal workspace. Return to that workspace and try again.`
-    : `Source snapshot returned ${status}. Collect the sources again, then reload.`;
+    ? `Operations returned ${status}. Open the authorized Fleet owner workspace and try again.`
+    : `Source snapshot returned ${status}. Refresh to retry the production source read.`;
 }
 function securityAccessGap(entry: OperationsObservation, feed?: OperationsFeed): boolean {
   return (
@@ -250,6 +256,9 @@ function OperationsScope({
       <p className="text-xs text-muted-foreground">
         {counts('product')} products · {counts('experiment')} experiments · {counts('platform')}{' '}
         platforms
+        {projects.some((project) => !['product', 'experiment', 'platform'].includes(project.kind))
+          ? ` · ${projects.length - counts('product') - counts('experiment') - counts('platform')} other classifications`
+          : null}
       </p>
     </div>
   );
@@ -434,6 +443,7 @@ function useOperationsSnapshot(ownerToken: string) {
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
+    const epoch = workspaceScope().epoch;
     let disposed = false;
     setState((previous) => ({
       token: ownerToken,
@@ -442,7 +452,10 @@ function useOperationsSnapshot(ownerToken: string) {
       loading: true,
       unavailable: false,
     }));
-    const timer = window.setTimeout(() => controller.abort(), 10_000);
+    const timer = window.setTimeout(
+      () => controller.abort(new DOMException('Operations read timed out', 'TimeoutError')),
+      10_000,
+    );
     void ownerFetch('/v1/workspace/operations', ownerToken, { signal: controller.signal })
       .then(async (response) => {
         if ([401, 403].includes(response.status)) {
@@ -468,6 +481,14 @@ function useOperationsSnapshot(ownerToken: string) {
           return;
         }
         if (!response.ok) throw new Error(snapshotReadError(response.status));
+        if (
+          !hasFleetReadRevision(response) &&
+          response.headers.get('x-app-health-operations-source') !== 'local-preview'
+        ) {
+          void response.body?.cancel().catch(() => {});
+          invalidateWorkspaceAuthorization(epoch, true);
+          return;
+        }
         const data = readOperationsSnapshot(await response.json());
         if (!disposed)
           setState({ token: ownerToken, data, error: '', loading: false, unavailable: false });
@@ -497,10 +518,29 @@ function useOperationsSnapshot(ownerToken: string) {
   return { state, refresh };
 }
 export function OperationsView({ ownerToken }: { ownerToken: string }): ReactElement {
+  const scope = useWorkspaceScope();
+  if (scope.role !== 'owner')
+    return (
+      <EmptyState
+        title="Fleet owner workspace required"
+        description="Open the owner workspace to read private production operations."
+      />
+    );
   return (
     <>
       <FleetMetrics ownerToken={ownerToken} />
-      <OperationsSourcesPanel ownerToken={ownerToken} />
+      {scope.operationsDenied ? (
+        <ErrorState
+          title="Operations sources are unavailable"
+          description="The production Operations read was denied. Retry after checking workspace access."
+          onRetry={retryOperations}
+        />
+      ) : (
+        <OperationsSourcesPanel
+          key={`${scope.id}:${scope.epoch}:${scope.sessionEpoch}`}
+          ownerToken={ownerToken}
+        />
+      )}
     </>
   );
 }
@@ -525,7 +565,7 @@ function OperationsSourcesPanel({ ownerToken }: { ownerToken: string }): ReactEl
     return (
       <EmptyState
         title="Operations sources are not connected here."
-        description="This view reads an explicitly configured private snapshot in the local owner preview. Production sources have not been activated."
+        description="This workspace has no connected production Operations source."
       />
     );
   return (

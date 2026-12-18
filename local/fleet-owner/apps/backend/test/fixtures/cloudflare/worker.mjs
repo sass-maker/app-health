@@ -7,7 +7,7 @@ import dashboardSchema from '../../../lib/dashboard-backend/migrations/001-initi
 import { emptyReadinessState } from '../../../lib/dashboard-backend/readiness-model.mjs';
 import { commitOwnerWorkspaceRecord } from '../../../cloudflare/owner-workspaces.mjs';
 import { DurableObject } from 'cloudflare:workers';
-export { FleetOwnerMcp } from '../../../cloudflare/worker.mjs';
+export { FleetOwnerMcp,FleetProductionRead } from '../../../cloudflare/worker.mjs';
 export class DashboardState extends Dashboard {
   activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
   now(){return this.readOnlyDashboardStore()?.getMetadata('test:clock')?.value??super.now();}
@@ -32,6 +32,7 @@ export class DashboardState extends Dashboard {
     try{this.runtime();return false;}catch(error){return error.message==="Synthetic schema failure";}finally{this.database.exec=exec;}
   }
   async recoverDashboardInitialization(){await this.route(new Request("https://fixture.example/v1/projects"),null,[]);return this.dashboardJobs().nextAlarm()===null&&this.database.prepare("SELECT name FROM sqlite_schema WHERE name='_cloud_schedules'").get()?.name==="_cloud_schedules";}
+  seedOperationsHistory(){this.readOnlyDashboardStore().setMetadata('campaign-reconciliation:portfolio',{state:'succeeded',lastSuccessAt:'2026-10-01T00:00:00.000Z',counts:{verified:1},items:[]});return true;}
   mcpReadOnlyTables(){return durableTransaction(this.ctx.storage)(()=>exportStoreSnapshot(this.database,'dashboard')).tables;}
   mcpReadOnlyState(){const names=this.database.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row=>row.name);return this.ctx.storage.getAlarm().then(alarm=>({names,alarm,scheduleCalls:this.scheduleCalls??0,schedules:names.includes('_cloud_schedules')?this.database.prepare('SELECT * FROM _cloud_schedules ORDER BY family').all():[]}));}
   control(){return {publications:this.database.prepare('SELECT * FROM _cloud_publications ORDER BY job_id,batch_id').all(),schedules:this.database.prepare('SELECT * FROM _cloud_schedules ORDER BY family').all(),metadata:this.dashboardStore().listMetadata()};}
@@ -87,6 +88,8 @@ export class JobState extends DurableObject {
 export default {
   async fetch(request,env) {
     const path = new URL(request.url).pathname;
+    if(path==='/__test-fleet-metrics')return env.FLEET_PRODUCTION_READ.fleetMetricSummary(await request.json());
+    if(path==='/__test-fleet-operations')return env.FLEET_PRODUCTION_READ.fleetOperations(await request.json());
     if(path==='/__test-owner-mcp')return env.FLEET_OWNER_MCP.handle(new Request(request.headers.get('x-fixture-mcp-target')??'https://mcp.sassmaker.com/fleet-owner/mcp',request));
     if (path === '/__test-scheduled') {
       try {

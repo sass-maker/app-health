@@ -1,3 +1,4 @@
+import { handleFleetOperations } from '../src/operations.js';
 import { URL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -27,21 +28,21 @@ const projectionHash = 'c'.repeat(64);
 beforeAll(async () => {
   db = await mf.getD1Database('DB');
   const setup = [
-    'CREATE TABLE workspaces (id TEXT PRIMARY KEY)',
+    'CREATE TABLE workspaces (id TEXT PRIMARY KEY, owner_id TEXT)',
     'CREATE TABLE apps (id TEXT PRIMARY KEY, archived_at INTEGER)',
     'CREATE TABLE workspace_apps (workspace_id TEXT, app_id TEXT)',
-    'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT)',
-    'CREATE TABLE catalog_publishers (id TEXT, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER)',
+    'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT,kind TEXT)',
+    'CREATE TABLE catalog_publishers (id TEXT, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER,label TEXT,last_attempt_at INTEGER,last_success_at INTEGER,last_error TEXT)',
     await readFile(
       new URL('../migrations/0050_catalog_publisher_fleet_metrics.sql', import.meta.url),
       'utf8',
     ),
     'CREATE TABLE workspace_portfolio_snapshots (workspace_id TEXT, projection_hash TEXT)',
     `INSERT INTO workspace_portfolio_snapshots VALUES ('fleet', '${projectionHash}')`,
-    "INSERT INTO workspaces VALUES ('fleet'), ('other')",
+    "INSERT INTO workspaces VALUES ('fleet','account'), ('other','other-account')",
     "INSERT INTO apps VALUES ('a', NULL), ('b', NULL)",
     "INSERT INTO workspace_apps VALUES ('fleet', 'a'), ('other', 'b')",
-    "INSERT INTO current_workspace_catalog VALUES ('fleet', 'one', 'a'), ('other', 'two', 'b')",
+    "INSERT INTO current_workspace_catalog VALUES ('fleet', 'one', 'a','product'), ('other', 'two', 'b','product')",
     await readFile(
       new URL('../migrations/0049_fleet_metric_summaries.sql', import.meta.url),
       'utf8',
@@ -172,6 +173,41 @@ test('only a publisher explicitly enabled by this workspace owner can publish ag
   expect((await publish(snapshot(now + 1), undefined, 'd'.repeat(64)))?.status).toBe(409);
   expect((await publish(snapshot(now + 1)))?.status).toBe(200);
   expect((await publish(snapshot(now + 1)))?.status).toBe(200);
+  const cloudEnv = {
+    FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
+    FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
+  };
+  const cloudStatus = await handleCatalogPublisher(
+    new Request(`${root}/publisher/fleet-metrics`, { headers }),
+    db,
+    now,
+    undefined,
+    cloudEnv,
+  );
+  expect(await cloudStatus?.json()).toEqual({ publisher_id: id, enabled: false });
+  const cloudWrite = await handleCatalogPublisher(
+    new Request(`${root}/publisher/fleet-metrics`, {
+      method: 'POST',
+      headers: { ...headers, 'if-match': `"${projectionHash}"` },
+      body: JSON.stringify(snapshot(now + 2)),
+    }),
+    db,
+    now,
+    undefined,
+    cloudEnv,
+  );
+  expect(cloudWrite?.status).toBe(409);
+  const cloudList = await handleCatalogPublisherOwner(
+    new Request(`${root}/publishers`),
+    db,
+    owner,
+    now,
+    cloudEnv,
+  );
+  expect(await cloudList?.json()).toMatchObject({
+    publishers: [{ fleet_metrics_enabled: false, fleet_metrics_source: 'fleet-cloud' }],
+  });
+
   expect((await change(owner, false))?.status).toBe(200);
   const revokedDuringUpload = await writeFleetMetrics(
     new Request(`${root}/publisher/fleet-metrics`, {
@@ -185,4 +221,266 @@ test('only a publisher explicitly enabled by this workspace owner can publish ag
   );
   expect(revokedDuringUpload.status).toBe(409);
   expect(await (await request(owner)).json()).toEqual({ snapshot: snapshot(now + 1) });
+});
+
+test('production Fleet read is exact-account and workspace scoped, readonly and membership fenced', async () => {
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  const cloud = { ...snapshot(now), source: 'fleet-cloud' };
+  let calls = 0,
+    returned = cloud,
+    archiveDuringRead = false,
+    ownerDuringRead = false,
+    failedRead = false;
+  const env = {
+    FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
+    FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
+    FLEET_PRODUCTION_READ: {
+      fleetMetricSummary: async (ids: string[]) => {
+        calls++;
+        expect(ids).toEqual(['one']);
+        if (archiveDuringRead) await db.prepare("UPDATE apps SET archived_at=1 WHERE id='a'").run();
+        if (ownerDuringRead)
+          await db.prepare("UPDATE workspaces SET owner_id='different' WHERE id='fleet'").run();
+        return failedRead ? new Response(null, { status: 503 }) : Response.json(returned);
+      },
+    },
+  };
+  const get = (who: OwnerIdentity = owner, method = 'GET', revision?: string) =>
+    handleFleetMetricSummary(
+      new Request('https://app.example.com/v1/workspace/fleet-metrics', {
+        method,
+        headers: revision ? { 'x-app-health-fleet-membership': revision } : {},
+      }),
+      db,
+      who,
+      now,
+      env,
+    );
+  const initial = await get();
+  expect(await initial?.json()).toEqual({ snapshot: cloud });
+  const revision = initial?.headers.get('x-app-health-fleet-membership') ?? '';
+  expect(revision).toMatch(/^[a-f0-9]{64}$/);
+  expect(calls).toBe(1);
+  const other = await get({ ...owner, id: 'other-account', workspaceId: 'other' });
+  expect(await other?.json()).toEqual({ snapshot: null });
+  expect(calls).toBe(1);
+  expect((await get({ ...owner, workspaceRole: 'viewer' }))?.status).toBe(403);
+  expect((await get(owner, 'PUT'))?.status).toBe(405);
+  expect(calls).toBe(1);
+  returned = { ...cloud, source: 'fleet-local' };
+  expect((await get())?.status).toBe(503);
+  returned = { ...cloud, projects: snapshot(now, 'two').projects };
+  expect((await get())?.status).toBe(503);
+  returned = cloud;
+  archiveDuringRead = true;
+  expect(await (await get())?.json()).toEqual({ snapshot: { ...cloud, projects: [] } });
+  archiveDuringRead = false;
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  ownerDuringRead = true;
+  expect((await get())?.status).toBe(403);
+  failedRead = true;
+  await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
+  expect((await get())?.status).toBe(403);
+  ownerDuringRead = false;
+  await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
+  const retained = await get(owner, 'GET', revision);
+  expect(retained?.status).toBe(503);
+  expect(retained?.headers.get('x-app-health-fleet-membership')).toBe(revision);
+  await db.prepare("UPDATE apps SET archived_at=1 WHERE id='a'").run();
+  const before = calls;
+  expect((await get(owner, 'GET', revision))?.status).toBe(403);
+  expect(calls).toBe(before);
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  archiveDuringRead = true;
+  expect((await get())?.status).toBe(403);
+  archiveDuringRead = false;
+  failedRead = false;
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  const forged = await handleFleetMetricSummary(
+    new Request('https://app.example.com/v1/workspace/fleet-metrics', {
+      method: 'PUT',
+      headers: { origin: 'https://app.example.com' },
+      body: JSON.stringify(cloud),
+    }),
+    db,
+    owner,
+    now,
+  );
+  expect(forged?.status).toBe(400);
+});
+
+test('production Operations includes scoped runtime and latest actual journey receipts, and rejects cross-workspace binding access', async () => {
+  const generatedAt = new Date(now).toISOString();
+  let calls = 0,
+    ownerDuringOperations = false,
+    archiveDuringOperations = false,
+    failedRead = false;
+  const base = {
+    schemaVersion: 'operations.v1',
+    generatedAt,
+    projects: [{ id: 'one', name: 'One', audience: 'public', kind: 'product' }],
+    families: ['probes', 'runtime-telemetry', 'collectors'].map((id) => ({
+      id,
+      name: id,
+      producer: 'fixture',
+      collector: 'fixture',
+      connected: false,
+      limitations: 'Fixture',
+    })),
+    feeds: [],
+    observations: [],
+  };
+  const env = {
+    FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
+    FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
+    FLEET_PRODUCTION_READ: {
+      fleetMetricSummary: async () => Response.json({}),
+      fleetOperations: async (projects: unknown) => {
+        calls++;
+        expect(projects).toEqual([{ id: 'one', kind: 'product' }]);
+        if (ownerDuringOperations)
+          await db.prepare("UPDATE workspaces SET owner_id='different' WHERE id='fleet'").run();
+        if (archiveDuringOperations)
+          await db.prepare("UPDATE apps SET archived_at=1 WHERE id='a'").run();
+        return failedRead ? new Response(null, { status: 503 }) : Response.json(base);
+      },
+    },
+  };
+  const runtime = {
+    refreshed_at: now,
+    window_end: now,
+    window: '24h',
+    environments: [
+      {
+        app_id: 'a',
+        app_name: 'One',
+        environment_id: 'prod',
+        environment_name: 'production',
+        analytics: { enabled: true, first_received_at: now - 100, last_received_at: now - 100 },
+        endpoints: {
+          state: 'connected',
+          runtime: 'node',
+          first_received_at: now - 100,
+          last_received_at: now - 100,
+          metrics: {
+            request_count: 5,
+            error_count: 2,
+            error_rate: 0.4,
+            p95_ms: 120,
+            last_seen: now - 100,
+            health_state: 'unhealthy',
+          },
+        },
+      },
+      {
+        app_id: 'b',
+        app_name: 'Hidden',
+        environment_id: 'prod',
+        environment_name: 'production',
+        analytics: { enabled: true, first_received_at: now - 100, last_received_at: now - 100 },
+        endpoints: {
+          state: 'waiting',
+          runtime: null,
+          first_received_at: null,
+          last_received_at: null,
+          metrics: null,
+        },
+      },
+    ],
+  };
+  const monitoring = {
+    schema_version: 1,
+    generated_at: now,
+    policy_updated_at: now - 1000,
+    projects: [
+      {
+        catalog_id: 'one',
+        name: 'One',
+        scope: 'public',
+        reason: null,
+        journeys: ['home'],
+        app_id: 'a',
+        environment_id: 'prod',
+        state: 'failing',
+        checks: [
+          {
+            journey: 'home',
+            freshness: 'fresh',
+            health: 'failing',
+            observations: [
+              {
+                location: 'fixture',
+                last_seen_at: now - 1000,
+                interval_seconds: 60,
+                freshness: 'fresh',
+                health: 'failing',
+                failure: 'http',
+                total_ms: 100,
+              },
+              {
+                location: 'old',
+                last_seen_at: now - 600000,
+                interval_seconds: 60,
+                freshness: 'stale',
+                health: null,
+                failure: null,
+                total_ms: null,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const reads = { runtime: async () => runtime, monitoring: async () => monitoring };
+  const get = (who = owner, revision?: string) =>
+    handleFleetOperations(
+      new Request('https://app.example.com/v1/workspace/operations', {
+        headers: revision ? { 'x-app-health-fleet-membership': revision } : {},
+      }),
+      db,
+      who,
+      env,
+      reads,
+      now,
+    );
+  const response = await get();
+  expect(response?.status).toBe(200);
+  const revision = response?.headers.get('x-app-health-fleet-membership') ?? '';
+  expect(revision).toMatch(/^[a-f0-9]{64}$/);
+  const report = (await response?.json()) as {
+    feeds: { id: string; health: string; observedAt: string }[];
+  };
+  expect(report.feeds.find((feed) => feed.id === 'runtime:a:prod')).toMatchObject({
+    health: 'failing',
+    observedAt: new Date(now - 100).toISOString(),
+  });
+  expect(report.feeds.find((feed) => feed.id === 'poller:one:home')).toMatchObject({
+    health: 'failing',
+    freshness: 'current',
+    observedAt: new Date(now - 1000).toISOString(),
+  });
+  expect(report.feeds.some((feed) => feed.id.includes(':b:'))).toBe(false);
+  expect((await get({ ...owner, id: 'other-account', workspaceId: 'other' }))?.status).toBe(403);
+  expect(calls).toBe(1);
+  ownerDuringOperations = true;
+  expect((await get())?.status).toBe(403);
+  await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
+  failedRead = true;
+  expect((await get())?.status).toBe(403);
+  await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
+  ownerDuringOperations = false;
+  const retained = await get(owner, revision);
+  expect(retained?.status).toBe(503);
+  expect(retained?.headers.get('x-app-health-fleet-membership')).toBe(revision);
+  await db.prepare("UPDATE apps SET archived_at=1 WHERE id='a'").run();
+  const before = calls;
+  expect((await get(owner, revision))?.status).toBe(403);
+  expect(calls).toBe(before);
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  archiveDuringOperations = true;
+  expect((await get())?.status).toBe(403);
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  failedRead = false;
+  expect((await get())?.status).toBe(403);
 });

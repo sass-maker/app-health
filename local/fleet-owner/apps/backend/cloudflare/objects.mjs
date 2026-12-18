@@ -1,3 +1,5 @@
+import { buildOperationsSnapshot } from '../../../../../scripts/lib/operations-normalize.mjs';
+import { projectFleetMetricSummary } from '../../../scripts/readiness-summary.mjs';
 import { isCurrentPortfolioProject as isCurrentBrandProject } from '../lib/dashboard-backend/domain-scope.mjs';
 import { uiSourceMetadataKey,overlayUiSource,hostedUiCoverage,reconcileUiSourceFeed } from './ui-source-feed.mjs';
 import { DurableObject } from 'cloudflare:workers';
@@ -29,6 +31,9 @@ import { reserveInventory,completeInventory,pinInventory,acceptInventory,invento
 import { collectorFamilies,collectorFeedLimit, newerCollectorRecords, overlayStagingObservations, completePerformanceCoverage } from './staging-collector-feed.mjs';
 const unavailable = message => { throw Object.assign(new Error(message), { statusCode: 503 }); };
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
+function opsProductionLabels(snapshot){
+  return {...snapshot,families:snapshot.families.map(family=>family.id==='collectors'?{...family,producer:'App Health production collectors',collector:'Private production evidence status'}:family),feeds:snapshot.feeds.map(feed=>feed.familyId==='collectors'?{...feed,name:feed.name.replace('Site Health','App Health production'),producer:'App Health production collectors',collector:'Private production evidence status'}:feed)};
+}
 class StoreState extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env); this.database = durableSqlDatabase(ctx.storage); this.transaction = durableTransaction(ctx.storage);
@@ -381,13 +386,56 @@ export class DashboardState extends StoreState {
     const projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
     const current=projections.projects.filter(project=>['active','primary'].includes(project.lifecycle?.status));
     const selected=args.tool==='get_project_readiness'?current.filter(project=>project.id===args.projectId):current;
+    const full=await this.readOnlyReadiness(store,runtime,payload,projections,selected,at);
+    return mcpReadinessResult(full,args);
+  }
+  async readOnlyReadiness(store,runtime,payload,projections,selected,at){
     let clarityByProject=payload.clarityByProject??{};
     if(runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(store,this.env.EVIDENCE,selected,runtime,at)};}catch{/* Retained seed remains available. */}}
     const httpEvidence=await httpReadinessObservations(store,this.env.EVIDENCE,selected,payload.readinessObservations??[],false);
-    const full=buildReadinessProjection({...projections,projects:selected,
+    return buildReadinessProjection({...projections,projects:selected,
       uiCoverage:runtime.uiLibrary?await this.uiSourceProjection(runtime,selected,store):null,coverageProvider:hostedUiCoverage,
       generatedAt:at,observations:[...readinessObservations(selected,payload,clarityByProject),...this.brandReadings(store,selected,httpEvidence)]});
-    return mcpReadinessResult(full,args);
+  }
+  async fleetMetricSummary(catalogIds){
+    const store=this.readOnlyDashboardStore(),runtime=store?.getMetadata('cloud:runtime')?.value;
+    if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!productionWriterActive(this.env,runtime))unavailable('Fleet production metric read unavailable');
+    if(!Array.isArray(catalogIds)||catalogIds.length>60||new Set(catalogIds).size!==catalogIds.length||catalogIds.some(id=>typeof id!=='string'||!/^[a-z0-9][a-z0-9-]{0,99}$/u.test(id)))fail('Invalid active catalog IDs');
+    const at=this.now(),catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload,baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
+    const payload=overlayStagingObservations(store,baseline,at),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    const selected=projections.projects.filter(project=>isCurrentBrandProject(project)&&catalogIds.includes(project.id));
+    const readiness=await this.readOnlyReadiness(store,runtime,payload,projections,selected,at);
+    if(!productionWriterActive(this.env,store.getMetadata('cloud:runtime')?.value))unavailable('Fleet production metric read unavailable');
+    return {...projectFleetMetricSummary(readiness,catalogIds),source:'fleet-cloud'};
+  }
+  async fleetOperations(requested){
+    const store=this.readOnlyDashboardStore(),runtime=store?.getMetadata('cloud:runtime')?.value;
+    if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!productionWriterActive(this.env,runtime))unavailable('Fleet production operations unavailable');
+    if(!Array.isArray(requested)||requested.length>60||new Set(requested.map(row=>row?.id)).size!==requested.length||requested.some(row=>typeof row?.id!=='string'||!/^[a-z0-9][a-z0-9-]{0,99}$/u.test(row.id)||typeof row.kind!=='string'||!/^[a-z][a-z0-9-]{0,59}$/u.test(row.kind)))fail('Invalid operations catalog');
+    const at=this.now(),catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload,baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
+    const current=catalog.projects.filter(isCurrentBrandProject),requestedKinds=new Map(requested.map(row=>[row.id,row.kind]));
+    if(current.length!==requested.length||current.some(row=>!requestedKinds.has(row.id)))unavailable('Fleet production catalog membership differs');
+    const payload=overlayStagingObservations(store,baseline,at),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    const selected=projections.projects.filter(project=>requestedKinds.has(project.id));
+    const readiness=await this.readOnlyReadiness(store,runtime,payload,projections,selected,at);
+    const productionCoverage=store.getMetadata('cloud:production-performance-coverage');
+    const coverageObservedAt=productionCoverage?(productionCoverage.value?.oldestObservedAt??null):store.getMetadata('cloud:staging-attempt:performance')?null:undefined;
+    const sources=Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source])=>{const receipt=readRefreshReceipt(store,source);return [source,{...outcomeProjection(payload,family,{receipt,now:at,latestPeriod:family==='search',coverageObservedAt:family==='performance'?coverageObservedAt:undefined}).source,refreshState:['failed','unavailable'].includes(receipt?.state)?receipt.state:'idle'}];}));
+    const inventoryReceipt=readRefreshReceipt(store,'sitemap-inventory');sources['sitemap-inventory']={...buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:at}),refreshState:['failed','unavailable'].includes(inventoryReceipt?.state)?inventoryReceipt.state:'idle'};
+    for(const family of HTTP_FAMILIES){
+      const receipt=readRefreshReceipt(store,family),source=family==='clarity'?'clarity':family==='usage'?'app-health.browser-report':'app-health.provider-revenue';
+      const rows=readiness.projects.flatMap(project=>project.evidence).filter(row=>row.source===source&&row.value!=null&&['current','stale','retained'].includes(row.measurement.state));
+      sources[family]={...buildEvidenceEnvelope({family:family==='clarity'?'clarity':'usage',rows,receipt,now:at}),refreshState:['failed','unavailable'].includes(receipt?.state)?receipt.state:'idle'};
+    }
+    const ui=runtime.uiLibrary?(await this.uiSourceProjection(runtime,selected,store)).hostedSource:null;
+    if(ui)sources['ui-source']={state:ui.resultCount===ui.targetCount&&ui.pageAudit?(Date.parse(at)-Date.parse(ui.finishedAt)<=7*86400000?'fresh':'stale'):'failed',cadence:'weekly',observedAt:ui.finishedAt,resultCount:ui.resultCount};
+    const campaign=store.getMetadata('campaign-reconciliation:portfolio')?.value??payload.campaigns;
+    if(campaign)sources.campaigns={state:campaign.state==='succeeded'?(Number.isFinite(Date.parse(campaign.lastSuccessAt))&&Date.parse(campaign.lastSuccessAt)<=Date.parse(at)+300000&&Date.parse(at)-Date.parse(campaign.lastSuccessAt)<=86400000?'fresh':'stale'):campaign.state==='partial'?'failed':'unavailable',cadence:'daily',observedAt:campaign.lastSuccessAt??null,resultCount:campaign.counts?.verified??null};
+    const weekly=store.getMetadata('cloud:weekly-review-latest')?.value;if(weekly)sources['weekly-review']={state:Date.parse(at)-Date.parse(weekly.generatedAt)<=3_600_000?'fresh':'stale',cadence:'hourly',observedAt:weekly.generatedAt,resultCount:current.length};
+    if(!productionWriterActive(this.env,store.getMetadata('cloud:runtime')?.value))unavailable('Fleet production operations unavailable');
+    for(const source of Object.values(sources)){if(source.failure)source.failure={message:typeof source.failure.code==='string'&&/^[A-Z0-9_-]{1,80}$/u.test(source.failure.code)?source.failure.code:'Collector evidence unavailable'};}
+    const operations=buildOperationsSnapshot({catalog:{projects:current.map(project=>({id:project.id,name:project.name,lifecycle:project.lifecycle,purpose:{audience:project.audience},classification:{kind:requestedKinds.get(project.id)}}))},siteHealth:{evidence:{generatedAt:at,sources},readiness},now:at});
+    return opsProductionLabels(operations);
   }
   async handleRoute(request, runtime, projects, collections = []) {
     const url = new URL(request.url), method = request.method;
