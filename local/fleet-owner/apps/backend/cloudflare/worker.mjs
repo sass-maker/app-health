@@ -31,6 +31,9 @@ export default {
       catch{console.warn('Hosted brand scheduling unavailable');}
     }
     await syncStagingCollectorFeed(env);
+    if(env.SITE_HEALTH_WRITER_ROLE==='active'&&ownerEnvironment(env.OWNER_STORE_ID)==='production'&&(env.SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST||env.SITE_HEALTH_PRODUCTION_WEEKLY_IMPORT_DIGEST)){
+      try{await env.DASHBOARD.getByName(env.OWNER_STORE_ID).scheduleHostedDerived();}catch{console.warn('Hosted derived evidence scheduling unavailable');}
+    }
   },
   async fetch(request,env) {
     try {

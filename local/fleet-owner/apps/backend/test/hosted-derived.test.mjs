@@ -1,0 +1,68 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { Miniflare } from 'miniflare';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { snapshotDigest } from '../lib/store-snapshot.mjs';
+import { buildReadinessProjection } from '../lib/dashboard-backend/readiness.mjs';
+import { campaignTargets,refreshCampaigns } from '../cloudflare/hosted-derived.mjs';
+import { buildWeeklyReview } from '../lib/dashboard-backend/weekly-review-core.mjs';
+const root=fileURLToPath(new URL('../../../',import.meta.url));
+const project={id:'one',name:'One',lifecycle:{status:'active'},domains:['brand.example.com']},catalog={projects:[project],collections:[],catalogRevision:'c'.repeat(64)},stageId='production-derived-fixture',seedDigest='a'.repeat(64);
+const candidate={campaignId:'campaign-one',itemKey:'item-one',projectId:'one',targetRoot:'brand.example.com',provider:'medium',originalOutcome:'published',resultUrl:'https://medium.com/p/fixture',recordedAt:'2026-12-10T00:00:00.000Z',dueAt:null,manifestHash:'d'.repeat(64),itemIdentity:'item-one',approvalDecidedAt:'2026-12-09T00:00:00.000Z',receiptDigest:'e'.repeat(64)};
+const campaign={format:'app-health.production-campaign-targets.v1',stageId,seedDigest,catalogRevision:catalog.catalogRevision,targets:[candidate]},campaignDigest=snapshotDigest(campaign);
+const imported=buildWeeklyReview({projection:buildReadinessProjection({projects:[project],generatedAt:'2026-12-14T00:00:00Z'}),previous:{week:'2026-12-07',projects:[{id:'one',scores:{fixture:true}}]},now:'2026-12-14T00:00:00Z'});
+const bytes=Buffer.from(JSON.stringify(imported)),digest=createHash('sha256').update(bytes).digest('hex'),prefix=`weekly-reviews/${stageId}/${seedDigest}`,key=`${prefix}/imported/${imported.week}-${digest}.json`;
+const weekly={format:'app-health.production-weekly-import.v1',stageId,seedDigest,latestWeek:imported.week,latestSha256:digest,reports:[{week:imported.week,generatedAt:imported.generatedAt,sha256:digest,bytes:bytes.length,key}]},weeklyDigest=snapshotDigest(weekly);
+test('actual Workerd weekly baselines and campaign receipts keep qualified history and bound refresh',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'app-health-derived-')),bundle=join(directory,'worker.mjs');
+ await build({absWorkingDir:root,entryPoints:['apps/backend/test/fixtures/cloudflare/derived-worker.mjs'],bundle:true,format:'esm',platform:'neutral',outfile:bundle,external:['cloudflare:workers','node:*'],conditions:['workerd','worker','browser']});
+ let fetches=0,fail=false;
+ const mf=new Miniflare({modules:true,modulesRoot:directory,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],durableObjects:{DERIVED:{className:'DerivedFixture',useSQLite:true}},r2Buckets:['EVIDENCE','COLLECTOR_TARGETS'],bindings:{OWNER_STORE_ID:stageId,TEST_SEED:seedDigest,TEST_CATALOG:catalog,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:campaignDigest,SITE_HEALTH_PRODUCTION_WEEKLY_IMPORT_DIGEST:weeklyDigest},outboundService:async request=>{
+   fetches++;assert.equal(request.url,candidate.resultUrl);assert.equal(request.method,'GET');return fail?new Response('',{status:429}):new Response('<html><head><link rel="canonical" href="/p/fixture"><meta name="robots" content="noindex"></head><body><a href="https://evil.example.com/?q=brand.example.com">Not the target</a><a href="https://brand.example.com/path" rel="nofollow">Owned target</a></body></html>',{headers:{'content-type':'text/html'}});
+ }});
+ try{
+  const bucket=await mf.getR2Bucket('EVIDENCE'),targets=await mf.getR2Bucket('COLLECTOR_TARGETS'),targetKey=`collectors/${stageId}/${seedDigest}/campaign-targets-${campaignDigest}.json`;
+  await bucket.put(key,bytes);await bucket.put(`${prefix}/import-manifest-${weeklyDigest}.json`,JSON.stringify(weekly));await targets.put(targetKey,JSON.stringify(campaign));
+  const request=(action,now,week,authorized=true)=>mf.dispatchFetch('http://fixture/',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action,now,week,authorized})}),call=async(...args)=>{const response=await request(...args);assert.equal(response.status,200);return response.json();};
+  assert.deepEqual(await call('read','2026-12-18T00:00:00Z','2026-12-14'),imported);
+  let result=await call('weekly','2026-12-18T00:00:00Z');assert.equal(result.changed,true);assert.deepEqual(result.result.baseline,imported.baseline);
+  assert.equal((await call('weekly','2026-12-18T00:30:00Z')).changed,false);
+  const first=result.result;await call('legacy-weekly','2026-12-18T01:00:00Z','2026-12-14');result=await call('weekly','2026-12-21T00:00:00Z');assert.equal(result.changed,true);assert.deepEqual(result.result.baseline,first.projects);
+  assert.equal((await bucket.get(key)).size,bytes.length);
+  await call('legacy-weekly','2026-12-18T00:00:00Z','2026-12-14');assert.equal((await call('weekly','2026-12-21T00:10:00Z')).changed,false);
+  await bucket.delete(`${prefix}/current/2026-12-14.json`);assert.equal((await request('read','2026-12-21T00:00:00Z','2026-12-14')).status,503);
+  await bucket.put(`${prefix}/current/2026-12-14.json`,JSON.stringify(first),{customMetadata:{sha256:createHash('sha256').update(JSON.stringify(first)).digest('hex')}});
+  await bucket.delete(`${prefix}/current/2026-12-21.json`);assert.equal((await request('read','2026-12-21T00:00:00Z')).status,503);
+  await bucket.put(`${prefix}/current/2026-12-21.json`,JSON.stringify(result.result),{customMetadata:{sha256:createHash('sha256').update(JSON.stringify(result.result)).digest('hex')}});
+  assert.equal((await request('campaign','2026-12-18T00:00:00Z',undefined,false)).status,200);assert.equal(fetches,0);
+  result=await call('campaign','2026-12-18T00:00:00Z');assert.equal(result.result.items[0].state,'externally-verified');assert.equal(result.result.items[0].followState,'nofollow');assert.equal(result.result.items[0].indexable,false);assert.equal(fetches,1);
+  assert.equal((await call('campaign','2026-12-18T00:30:00Z')).changed,false);assert.equal(fetches,1);
+  fail=true;result=await call('campaign','2026-12-19T00:00:00Z');assert.equal(result.result.items[0].state,'unavailable');assert.equal(result.result.items[0].lastVerified.firstVerifiedAt,'2026-12-18T00:00:00Z');assert.equal(result.result.lastSuccessAt,'2026-12-18T00:00:00Z');
+  await call('attempt','2026-12-20T00:00:00Z');assert.equal((await call('campaign','2026-12-20T00:05:00Z')).changed,false);assert.equal((await call('campaign','2026-12-20T00:16:00Z')).changed,true);assert.equal(fetches,3);
+  await targets.put(targetKey,JSON.stringify({...campaign,targets:[{...candidate,resultUrl:'https://evil.example.com/proof'}]}));assert.equal((await request('campaign','2026-12-21T00:00:00Z')).status,503);assert.equal(fetches,3);
+  await bucket.put(key,'tampered');await bucket.delete(`${prefix}/current/2026-12-14.json`);assert.equal((await request('read','2026-12-21T00:00:00Z','2026-12-14')).status,503);
+ }finally{await mf.dispose();}
+});
+
+
+test('digest-qualified campaign targets reject encoded restricted paths and non-string providers',async()=>{
+ for(const target of [{...candidate,resultUrl:'https://medium.com/%65dit/post'},{...candidate,provider:['substack'],resultUrl:'https://substack.com/discover'}]){
+  const doc={...campaign,targets:[target]},encoded=new TextEncoder().encode(JSON.stringify(doc));
+  const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
+  await assert.rejects(campaignTargets(env,{productionSeedDigest:seedDigest},catalog,'2026-12-18T00:00:00Z'));
+ }
+});
+
+
+test('approved Reddit campaign proof stays unavailable without any unauthenticated outbound call',async()=>{
+ const reddit={...candidate,provider:'reddit',resultUrl:'https://www.reddit.com/r/SaaS/comments/item/proof'},doc={...campaign,targets:[reddit]},encoded=new TextEncoder().encode(JSON.stringify(doc));
+ const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
+ const map=new Map([['campaign-reconciliation:portfolio',{lastSuccessAt:'2026-12-15T00:00:00Z',items:[{...reddit,state:'externally-verified',checkedAt:'2026-12-15T00:00:00Z',firstVerifiedAt:'2026-12-15T00:00:00Z'}]}]]),store={getMetadata:key=>map.has(key)?{value:map.get(key)}:null,setMetadata:(key,value)=>map.set(key,value)};
+ let requests=0;await refreshCampaigns({env,runtime:{productionSeedDigest:seedDigest},catalog,store,now:'2026-12-18T00:00:00Z',fetchImpl:()=>{requests++;throw Error('No direct Reddit acquisition');}});
+ const row=map.get('campaign-reconciliation:portfolio').items[0];assert.equal(requests,0);assert.equal(row.state,'unavailable');assert.equal(row.failure,'REDDIT_OAUTH_REQUIRED');assert.equal(row.lastVerified.firstVerifiedAt,'2026-12-15T00:00:00Z');
+});

@@ -110,6 +110,7 @@ export function normalizeCommunityResults(source, data, profile) {
 }
 
 function sourceError(error) {
+  if(error?.providerPolicy==='approved-oauth-required')return 'Direct Reddit collection unavailable; approved Reddit OAuth access is required. Existing Reddit evidence is retained.';
   if (error?.code === 'upstream_blocked') return `Source unavailable (HTTP ${error.status}); no bypass attempted.`;
   if (/Invalid (Hacker News|Reddit) response/.test(error?.message ?? '')) return error.message;
   return 'Source collection failed or timed out. Previous evidence is retained.';
