@@ -1,0 +1,61 @@
+name: Fleet staging Search Console collector
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 3 * * *'
+
+jobs:
+  search:
+    if: github.repository == 'sass-maker/app-health' && github.ref == 'refs/heads/main' && vars.FLEET_STAGING_COLLECTIONS == 'enabled' && vars.FLEET_STAGING_SEARCH == 'enabled'
+    runs-on: ubuntu-24.04
+    environment: fleet-staging
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: fleet-staging-collector-search
+      cancel-in-progress: false
+    env:
+      FLEET_STAGE_ID: ${{ vars.FLEET_STAGE_ID }}
+      FLEET_COLLECTOR_ORIGIN: ${{ vars.FLEET_STAGING_COLLECTOR_ORIGIN }}
+      FLEET_COLLECTOR_FAMILY: search
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.20.0'
+      - name: Verify Search Console federation is configured
+        env:
+          WIF_PROVIDER: ${{ vars.FLEET_STAGING_GOOGLE_WIF_PROVIDER }}
+          SERVICE_ACCOUNT: ${{ vars.FLEET_STAGING_GOOGLE_SERVICE_ACCOUNT }}
+          QUOTA_PROJECT: ${{ vars.FLEET_STAGING_GOOGLE_QUOTA_PROJECT }}
+        run: |
+          [[ -n "$WIF_PROVIDER" && -n "$SERVICE_ACCOUNT" && -n "$QUOTA_PROJECT" ]] || { echo 'Staging Google workload identity federation is not configured'; exit 1; }
+          [[ "$FLEET_STAGE_ID" =~ ^staging-[a-z0-9-]{1,100}$ ]]
+      - name: Fetch Search Console targets with GitHub OIDC
+        run: node local/fleet-owner/scripts/github-performance-exchange.mjs targets "$RUNNER_TEMP/fleet-staging-targets.json"
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        id: google
+        with:
+          workload_identity_provider: ${{ vars.FLEET_STAGING_GOOGLE_WIF_PROVIDER }}
+          service_account: ${{ vars.FLEET_STAGING_GOOGLE_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/webmasters.readonly
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Collect Search Console observations
+        id: measure
+        env:
+          SEARCH_CONSOLE_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          SEARCH_CONSOLE_QUOTA_PROJECT: ${{ vars.FLEET_STAGING_GOOGLE_QUOTA_PROJECT }}
+        run: node local/fleet-owner/scripts/run-staging-collector.mjs search "$RUNNER_TEMP/fleet-staging-targets.json" "$RUNNER_TEMP/fleet-staging-observations.json"
+      - name: Publish Search Console observations with GitHub OIDC
+        if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        run: |
+          file="$RUNNER_TEMP/fleet-staging-observations.json"
+          [[ -f "$file" ]] || exit 0
+          node local/fleet-owner/scripts/github-performance-exchange.mjs observations "$file"

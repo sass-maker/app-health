@@ -597,14 +597,13 @@ async function renderProjects() {
   host.removeAttribute('aria-busy');
   host.removeAttribute('role');
   host.removeAttribute('aria-live');
-  const searchPeriod=searchPeriodSummary(current.map((project:JsonRecord)=>(search.rows??[]).find((row:JsonRecord)=>row.projectId===project.id)).filter(Boolean));
+  const selectedSearch=Object.fromEntries(current.map((project:JsonRecord)=>[project.id,(search.rows??[]).find((row:JsonRecord)=>row.projectId===project.id)]));
   projectsDirectoryRoot ??= createRoot(host);
   projectsDirectoryRoot.render(createElement(ProjectsDirectory, {
     current, collections, collectionsUnavailable, evidence, projectHref,
     uiCoverage: Object.fromEntries((library.projects ?? []).map((project: JsonRecord) => [project.id, project.coverage])),
     observedAt: latestTime(domains.generatedAt, performance.generatedAt, search.generatedAt, awareness.generatedAt),
-    period: searchPeriod.period,
-    mixedSearchPeriods: searchPeriod.mixedPeriods,
+    selectedSearch,
     onRefresh: async (status) => {
       await runRefreshPlans([{ family: 'drank', scope: 'portfolio' }, { family: 'psi', scope: 'portfolio' }, { family: 'search', scope: 'portfolio' }], status);
       await renderProjects();

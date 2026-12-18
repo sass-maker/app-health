@@ -22,7 +22,8 @@ export const collectorAudience = (origin, method, pathname) => `${origin}${pathn
 function lane(identity,family) {
   const tier = ownerEnvironment(identity);
   if (!tier||!collectorFamilies.includes(family)) return null;
-  const file=tier==='staging'?'fleet-staging-collectors.yml':family==='performance'?'fleet-production-performance.yml':family==='domains'?'fleet-production-domain-rating.yml':'fleet-production-search-console.yml';
+  const file=family==='performance'?(tier==='staging'?'fleet-staging-collectors.yml':'fleet-production-performance.yml'):
+    `fleet-${tier}-${family==='domains'?'domain-rating':'search-console'}.yml`;
   return {environment:`fleet-${tier}`,workflow:`${repository}/.github/workflows/${file}@${ref}`};
 }
 

@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@saas-maker/ui/components/sheet';
 import { SlidersHorizontal, RefreshCw } from 'lucide-react';
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from '@saas-maker/ui/components/accordion';
+import { searchPeriodSummary } from '../../lib/cohort-scope.mjs';
 import { productAiLabel } from '../../lib/product-ai.mjs';
 import { groupProjectCollections, projectSharingLabel, projectPriorityValue, projectPrioritySortValue, projectPriorityLabel, projectGrowthFocusLabel, projectTypeLabel } from '../../lib/project-directory.mjs';
 
@@ -15,7 +16,8 @@ export type DirectoryProject = { id: string; name: string; description?: string;
 export type DirectoryEvidence = { id: string; label: string; status: string; value: string; numeric: number | null; observedAt?: string | null };
 export type DirectoryCollection = { id: string; name: string; description: string; websiteUrl: string; rootDomain: string; projectIds: string[]; priority: string | null; growthFocus?: {level: string; domains: string[]} | null };
 type UiCoverage = ReadinessProduct['uiLibrary'];
-type Props = { uiCoverage: Record<string,UiCoverage>; current: DirectoryProject[]; collections?: DirectoryCollection[]; collectionsUnavailable?: boolean; evidence: Record<string, DirectoryEvidence[]>; observedAt: string | null; period?: { start?: string; end?: string }; mixedSearchPeriods?: boolean; onRefresh: (status: HTMLElement | null) => Promise<unknown>; projectHref: (id: string) => string };
+type SearchObservation = { observedAt?:string|null; period?:{start?:string;end?:string}|null; impressions?:{value?:number|null}|null; clicks?:{value?:number|null}|null; ctr?:{value?:number|null}|null; averagePosition?:{value?:number|null}|null };
+type Props = { uiCoverage: Record<string,UiCoverage>; current: DirectoryProject[]; collections?: DirectoryCollection[]; collectionsUnavailable?: boolean; evidence: Record<string, DirectoryEvidence[]>; observedAt: string | null; selectedSearch?: Record<string,SearchObservation|undefined>; onRefresh: (status: HTMLElement | null) => Promise<unknown>; projectHref: (id: string) => string };
 const emptyFilters = {query:'',priority:'',health:'',sharing:'',lifecycle:'',resume:'',aiRole:''};
 const metricNames: Record<string,string> = { performance:'Desktop PSI', search:'Google impressions', awareness:'AI recs' };
 const date = (value?: string | null) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}) : 'No observation';
@@ -23,7 +25,7 @@ const date = (value?: string | null) => value && Number.isFinite(Date.parse(valu
 function Filter({label,value,onChange,options}: {label:string;value:string;onChange:(value:string)=>void;options:[string,string][]}) {
   return <label className="grid gap-2 text-sm"><span>{label}</span><Select value={value || 'all'} onValueChange={v => onChange(v === 'all' ? '' : v)}><SelectTrigger data-usage-event="select" aria-label={label} className="w-full"><SelectValue/></SelectTrigger><SelectContent>{options.map(([id,name])=><SelectItem key={id} value={id || 'all'}>{name}</SelectItem>)}</SelectContent></Select></label>;
 }
-export default function ProjectsDirectory({ current, collections = [], collectionsUnavailable = false, evidence, uiCoverage, observedAt, period, mixedSearchPeriods, onRefresh, projectHref }: Props) {
+export default function ProjectsDirectory({ current, collections = [], collectionsUnavailable = false, evidence, uiCoverage, observedAt, selectedSearch = {}, onRefresh, projectHref }: Props) {
   const [filters,setFilters] = useState(emptyFilters), [filtersOpen,setFiltersOpen] = useState(false), [refreshing,setRefreshing] = useState(false);
   const status = useRef<HTMLParagraphElement>(null);
   const update = (key:keyof typeof emptyFilters,value:string) => setFilters(old=>({...old,[key]:value}));
@@ -37,6 +39,7 @@ export default function ProjectsDirectory({ current, collections = [], collectio
     if (Object.values(filters).some(Boolean)) setExpandedCollections(visibleCollectionIds.split('|').filter(Boolean));
   }, [filterKey, visibleCollectionIds]);
   const filterCount = Object.entries(filters).filter(([key,value])=>key !== 'query' && key !== 'priority' && value).length;
+  const {period,mixedPeriods:mixedSearchPeriods}=searchPeriodSummary(visible.map(project=>selectedSearch[project.id]).filter(Boolean));
   const searchWindowNote = mixedSearchPeriods ? ' Google reporting windows vary by project. Open a product for its dates.'
     : period?.start && period?.end ? ` Google window ${date(period.start)} – ${date(period.end)}. Open a product for its page or property scope.` : '';
   const signal = (p:DirectoryProject,id:string) => evidence[p.id]?.find(e=>e.id===id);

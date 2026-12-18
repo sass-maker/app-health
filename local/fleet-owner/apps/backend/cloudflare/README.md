@@ -212,7 +212,7 @@ GitHub-hosted runner, event type and token times. The audience is the exact HTTP
 origin plus endpoint path and `#GET` or `#POST`. Tokens cannot be used for owner
 routes, another hostname, stage, workflow or method.
 
-The staging `fleet-staging-collectors.yml` performance lane needs the environment
+The staging `fleet-staging-collectors.yml` Lighthouse lane needs the environment
 variable `FLEET_STAGING_COLLECTOR_ORIGIN`. The production `fleet-production-performance.yml`
 workflow uses environment `fleet-production`, variables `FLEET_PRODUCTION_OWNER_ID`
 and `FLEET_PRODUCTION_COLLECTOR_ORIGIN`, and repository variable
@@ -229,7 +229,9 @@ Staging and production Domain Rating and Search Console use the same exact famil
 contract at `/_internal/fleet-collectors/domains/targets` and
 `/_internal/fleet-collectors/search/targets`, with matching
 `observations` POST paths. `fleet-production-domain-rating.yml` and `fleet-production-search-console.yml`
-are separately restricted to `fleet-production` and the default branch. Exempt only these exact paths from
+are separately restricted to `fleet-production` and the default branch. Staging uses
+`fleet-staging-domain-rating.yml` and `fleet-staging-search-console.yml`, each
+with an independently pinned workflow identity and `fleet-staging` environment. Exempt only these exact paths from
 Access so the application can verify signed GitHub assertions. Independently
 set repository variables `FLEET_PRODUCTION_DOMAINS=enabled` and
 `FLEET_PRODUCTION_SEARCH=enabled` after qualifying each lane. The domains job
@@ -238,7 +240,27 @@ needs environment variables `FLEET_PRODUCTION_GOOGLE_WIF_PROVIDER`,
 `FLEET_PRODUCTION_GOOGLE_SERVICE_ACCOUNT`, `FLEET_PRODUCTION_GOOGLE_QUOTA_PROJECT`.
 Restrict Google federation to the immutable repository ID, main branch and
 production environment; grant read-only Search Console property access and
-quota project usage. No R2 S3 credentials enter these production jobs.
+quota project usage. Map `google.subject=assertion.sub` and attributes for
+`repository_id`, `repository_owner_id`, `ref`, `environment`, and `workflow_ref`
+from their corresponding GitHub assertions. The Google provider condition must
+also bind its exact Search workflow ref (different from Lighthouse and Domain
+Rating):
+
+```
+assertion.repository_id == '1306418865' &&
+assertion.repository_owner_id == '305889503' &&
+assertion.ref == 'refs/heads/main' &&
+assertion.environment == 'fleet-production' &&
+assertion.workflow_ref == 'sass-maker/app-health/.github/workflows/fleet-production-search-console.yml@refs/heads/main' &&
+assertion.runner_environment == 'github-hosted' &&
+assertion.event_name in ['schedule','workflow_dispatch']
+```
+
+The dedicated staging provider uses `fleet-staging` and
+`sass-maker/app-health/.github/workflows/fleet-staging-search-console.yml@refs/heads/main`.
+During qualification, verify that the counterpart environment, Lighthouse and
+Domain Rating workflows and pull-request refs are each denied Google federation,
+even if a token has the same audience. No R2 S3 credentials enter these jobs.
 
 
 ## Private browser workspace synchronization

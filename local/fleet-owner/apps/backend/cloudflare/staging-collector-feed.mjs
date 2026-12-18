@@ -64,7 +64,7 @@ function publicUrl(value) {
 
 function targetKey(family, row) {
   if (family === 'domains') return row.domain;
-  return family === 'search' ? `${row.projectId}:${row.surfaceUrl}` : row.projectId;
+  return family === 'search' ? `${row.projectId}:${publicUrl(row.surfaceUrl)??row.surfaceUrl}` : row.projectId;
 }
 
 function searchDetails(record, period) {
@@ -139,6 +139,8 @@ export function buildCollectorManifest(stageId, runtime, projection, catalog) {
   const manifest = { format: `app-health.${environment}-targets.v1`, stageId,
     seedDigest: environment === 'staging' ? runtime.stagingSeedDigest : runtime.productionSeedDigest };
   const outcomes = projection.outcomes ?? {};
+  const performanceRows=outcomes.performance??[];
+  if(performanceRows.some(row=>typeof row?.projectId!=='string')||new Set(performanceRows.map(row=>row.projectId)).size!==performanceRows.length)throw new Error('Duplicate or invalid performance projection identity');
   manifest.targets = {
     domains: (outcomes.domains ?? []).filter(row => validHost(row.domain)).map(row => ({ domain: row.domain })),
     search: (outcomes.search ?? []).filter(row => publicUrl(row.surfaceUrl)).map(row => ({

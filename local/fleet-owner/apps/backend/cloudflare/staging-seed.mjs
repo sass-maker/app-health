@@ -63,11 +63,15 @@ function prepareHostedSeed(stageId, migration, evidence) {
     ids.set(project.id,project);
   }
   if(catalog.collections.some(collection=>!object(collection)||typeof collection.id!=='string'||!collection.id
+    ||typeof collection.name!=='string'||!collection.name||typeof collection.description!=='string'||typeof collection.rootDomain!=='string'
+    ||typeof collection.websiteUrl!=='string'||(collection.priority!=null&&typeof collection.priority!=='string')
+    ||(collection.growthFocus!=null&&(!object(collection.growthFocus)||typeof collection.growthFocus.level!=='string'||!Array.isArray(collection.growthFocus.domains)||collection.growthFocus.domains.some(domain=>typeof domain!=='string')))
     ||!Array.isArray(collection.projectIds)||collection.projectIds.some(id=>typeof id!=='string'||!id)))throw new Error('Invalid catalog collection evidence');
   const dashboard=evidence.dashboard.payload,ui=evidence.uiLibrary.payload,capabilities=evidence.capabilities.payload,spend=evidence.spend.payload,clarity=evidence.clarityPolicy.payload;
   if(!object(dashboard)||!Number.isFinite(Date.parse(dashboard.generatedAt))||!object(dashboard.outcomes)
     ||!['domains','search','performance'].every(family=>Array.isArray(dashboard.outcomes[family]))
-    ||(dashboard.readinessObservations!==undefined&&(!Array.isArray(dashboard.readinessObservations)||dashboard.readinessObservations.some(row=>!object(row)||typeof row.projectId!=='string'||typeof row.source!=='string')))
+    ||(dashboard.readinessObservations!==undefined&&(!Array.isArray(dashboard.readinessObservations)||dashboard.readinessObservations.some(row=>!object(row)||typeof row.projectId!=='string'||typeof row.source!=='string'
+      ||(row.source==='app-health.browser-report'&&!['monthly-browser-proxy','high-intent-events'].includes(row.id)))))
     ||!object(ui)||!Array.isArray(ui.projects)||ui.projects.some(project=>!object(project)||typeof project.id!=='string'||!project.id)
     ||(ui.siteHealth!==null&&!object(ui.siteHealth))
     ||!object(capabilities)||!object(capabilities.sources)||!object(spend)||typeof spend.state!=='string'

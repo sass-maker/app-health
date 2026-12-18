@@ -75,6 +75,12 @@ test('staging Search Console terms retain only landing links in the qualified ta
      searchTerms:[term('https://fixture.example/docs/guide'),term('https://fixture.example/sibling/'),term('https://other.example/docs/guide')]}]},
  {stageId,seedDigest,targets:{search:[target]}},observedAt);
  assert.deepEqual(Object.values(result.records)[0].searchTerms.map(row=>row.landingPage),['https://fixture.example/docs/guide',null,null]);
+ const rooted={projectId:'fixture',surfaceUrl:'https://fixture.example/',explicit:false};
+ const legacyFeed=qualifiedCollectorFeed({format:'app-health.staging-observations.v1',stageId,seedDigest,finishedAt:observedAt,family:'search',
+   rows:[{...rooted,property:'sc-domain:fixture.example',observedAt,impressions:123,clicks:0,ctr:0,position:null,period:reportingPeriod(observedAt)}]},
+ {stageId,seedDigest,targets:{search:[rooted]}},observedAt);
+ const overlay=overlayStagingObservations({getMetadata:key=>key.endsWith(':search')?{value:legacyFeed.records}:null},{generatedAt:'2026-11-01',outcomes:{search:[{projectId:'fixture',surfaceUrl:'https://fixture.example',observedAt:'2026-11-01',impressions:{value:7}}]}},observedAt);
+ assert.equal(overlay.outcomes.search[0].impressions.value,123);
 });
 
 test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and exact Origin fail closed',async()=>{
@@ -232,10 +238,16 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  unauthorizedEvidence.catalog.payload.projects[0].audience='internal';
  assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,unauthorizedEvidence),/contradict catalog/);
  const duplicate=structuredClone(seed.evidence);duplicate.dashboard.payload.outcomes.performance.unshift({...duplicate.dashboard.payload.outcomes.performance[0],url:'https://other.example/'});
- assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,duplicate),/Invalid staging collector targets/);
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,duplicate),/performance projection identity/);
+ duplicate.dashboard.payload.outcomes.performance[0].audience='internal';
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,duplicate),/performance projection identity/);
+ const missingMetric=structuredClone(seed.evidence);missingMetric.dashboard.payload.readinessObservations=[{projectId:'fixture',source:'app-health.browser-report',value:9}];
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,missingMetric),/runtime evidence/);
  const brokenUi=structuredClone(seed.evidence);brokenUi.uiLibrary.payload.projects=[null];
  assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,brokenUi),/runtime evidence/);
  const brokenCollections=structuredClone(seed.evidence);brokenCollections.catalog.payload.collections=[{id:'fixture'}];
+ assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,brokenCollections),/collection evidence/);
+ brokenCollections.catalog.payload.collections=[{id:'fixture',name:{broken:true},description:'fixture',websiteUrl:'https://fixture.example/',rootDomain:'fixture.example',projectIds:['fixture'],priority:null}];
  assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,brokenCollections),/collection evidence/);
  const invalidSurface=structuredClone(seed.evidence);invalidSurface.catalog.payload.collectorTargets.search[0].surfaceUrl='https://fixture.example/docs/';
  invalidSurface.dashboard.payload.outcomes.search[0].surfaceUrl='https://fixture.example/docs/';
@@ -326,7 +338,9 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await machineRequest(stage,'/_internal/fleet-collectors/domains/targets',lighthouseGet)).status,401);
    for(const family of ['domains','search']){
      const path=`/_internal/fleet-collectors/${family}/targets`;
-     const response=await machineRequest(stage,path,await githubToken('staging','GET',path));
+     assert.equal((await machineRequest(stage,path,await githubToken('staging','GET',path))).status,401);
+     const dailyWorkflow={workflow_ref:`sass-maker/app-health/.github/workflows/fleet-staging-${family==='domains'?'domain-rating':'search-console'}.yml@refs/heads/main`};
+     const response=await machineRequest(stage,path,await githubToken('staging','GET',path,dailyWorkflow));
      assert.equal(response.status,200);
      const received=(await response.json()).targets;
      assert.deepEqual(received[family],targets.targets[family]);
