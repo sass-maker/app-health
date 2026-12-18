@@ -5,6 +5,8 @@ import dashboardSchema from '../lib/dashboard-backend/migrations/001-initial.sql
 import brandSchema from '../lib/brand-evidence/schema.sql';
 import { SqlDashboardStore } from '../lib/dashboard-backend/store-core.mjs';
 import { HostedBrandEvidenceStore,HostedBrandCadence } from './brand-cadence.mjs';
+import { apiModelObservations } from '../lib/dashboard-backend/api-model-evidence.mjs';
+import { hostedWeeklyReport,refreshWeekly,refreshCampaigns } from './hosted-derived.mjs';
 import { SqlAppStoreStore } from '../lib/app-store/store-core.mjs';
 import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
 import { createBrandEvidenceRoutes } from '../lib/brand-evidence/routes-core.mjs';
@@ -51,6 +53,7 @@ export class DashboardState extends StoreState {
   #dashboardJobs;
   #startup;
   #rawTransaction;
+  #derivedPending;
   constructor(ctx, env) {
     super(ctx, env); this.kind='dashboard';
     this.#rawTransaction=this.transaction;
@@ -301,6 +304,45 @@ export class DashboardState extends StoreState {
     });
     await this.scheduleJobs();return configured;
   }
+  async publishHostedBrandReadings(seedDigest,rows){
+    const runtime=this.runtime();
+    if(!this.activeWriter()||runtime.productionSeedDigest!==seedDigest||this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS!=='1'||!Array.isArray(rows)||rows.length>1280)unavailable('Hosted brand readings unavailable');
+    const catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload;
+    const ids=new Set(catalog.projects.filter(isCurrentBrandProject).map(project=>project.id)),keys=new Set();
+    for(const row of rows){const key=JSON.stringify([row.projectId,row.id]);if(!ids.has(row.projectId)||row.source!=='free-ai.api-model'||!/^api-model:(?:brand|category|problem|comparison|use-case)$/u.test(row.id)||keys.has(key)||row.value!==null&&(!Number.isFinite(row.value)||row.value<0||row.value>100||!Number.isFinite(Date.parse(row.observedAt))))fail('Invalid hosted brand aggregate');keys.add(key);}
+    if(JSON.stringify(rows).length>1_000_000)fail('Hosted brand aggregate exceeds its bound');
+    if(!this.activeWriter()||this.runtime().productionSeedDigest!==seedDigest)unavailable('Hosted brand readings unavailable');
+    const store=this.dashboardStore(),key='cloud:brand-api-readiness';
+    if(snapshotDigest(store.getMetadata(key)?.value??[])!==snapshotDigest(rows))store.setMetadata(key,rows);
+  }
+  brandReadings(store,projects,seeded){
+    const stored=store.getMetadata('cloud:brand-api-readiness')?.value;
+    if(!Array.isArray(stored))return seeded;
+    const allowed=new Set(projects.map(project=>project.id)),key=row=>JSON.stringify([row.projectId,row.source,row.id]);
+    const rows=new Map(seeded.map(row=>[key(row),row]));
+    for(const fresh of stored.filter(row=>allowed.has(row.projectId))){const identity=key(fresh),prior=rows.get(identity);
+      if(prior?.value!=null&&(fresh.value==null||Date.parse(prior.observedAt)>Date.parse(fresh.observedAt)))rows.set(identity,{...prior,status:'retained'});
+      else rows.set(identity,fresh);
+    }
+    return [...rows.values()];
+  }
+  async scheduleHostedDerived(){
+    if(this.#derivedPending)return this.#derivedPending;
+    if(!this.activeWriter())return false;
+    const runtime=this.runtime(),store=this.dashboardStore();
+    const authorized=()=>this.activeWriter()&&this.runtime().productionSeedDigest===runtime.productionSeedDigest;
+    const operation=async()=>{
+      if(!this.env.SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST&&!this.env.SITE_HEALTH_PRODUCTION_WEEKLY_IMPORT_DIGEST)return false;
+      const catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload,now=this.now();
+      if(this.env.SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST){try{await refreshCampaigns({env:this.env,runtime,catalog,store,now,authorized});}catch{console.warn('Hosted campaign evidence unavailable; previous evidence retained');}}
+      if(this.env.SITE_HEALTH_PRODUCTION_WEEKLY_IMPORT_DIGEST){try{await refreshWeekly({env:this.env,runtime,store,now:this.now(),authorized,projection:async()=>{
+        const response=await this.handleRoute(new Request('https://dashboard.internal/v1/readiness'),runtime,catalog.projects,catalog.collections);
+        if(!response.ok)unavailable('Current readiness unavailable');return response.json();
+      }});}catch{console.warn('Hosted weekly review unavailable; previous report retained');}}
+      return true;
+    };
+    this.#derivedPending=operation().finally(()=>{this.#derivedPending=null;});return this.#derivedPending;
+  }
   // Named owner MCP binding only. Inputs cannot select a store, a route, or
   // persistence mode. This method never runs collectors or writes checkpoints.
   async ownerMcpRead(tool,input){
@@ -328,7 +370,7 @@ export class DashboardState extends StoreState {
     const httpEvidence=await httpReadinessObservations(store,this.env.EVIDENCE,selected,payload.readinessObservations??[],false);
     const full=buildReadinessProjection({...projections,projects:selected,
       uiCoverage:runtime.uiLibrary?await this.uiSourceProjection(runtime,selected,store):null,coverageProvider:hostedUiCoverage,
-      generatedAt:at,observations:[...readinessObservations(selected,payload,clarityByProject),...httpEvidence]});
+      generatedAt:at,observations:[...readinessObservations(selected,payload,clarityByProject),...this.brandReadings(store,selected,httpEvidence)]});
     return mcpReadinessResult(full,args);
   }
   async handleRoute(request, runtime, projects, collections = []) {
@@ -373,13 +415,19 @@ export class DashboardState extends StoreState {
         if(!runtime?.collectors?.[family]?.enabled){sources.push({family,state:'unavailable',reason:'Collector policy is not enabled'});continue;}
         try{sources.push(await this.enqueueHttp({family,scope:'portfolio'},runtime,projects));}catch{sources.push({family,state:'unavailable',reason:'Collector prerequisites unavailable'});}
       }
-      await this.scheduleJobs();return jsonResponse(202,{schemaVersion:'site-health.prefill.v1',startedAt:this.now(),sources,campaigns:'unavailable',capabilities:'cloud-http'});
+      const campaigns=this.env.SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST?'queued':'unavailable';
+      if(campaigns==='queued')this.dashboardStore().setMetadata('cloud:campaign-request',this.now());
+      await this.scheduleJobs();return jsonResponse(202,{schemaVersion:'site-health.prefill.v1',startedAt:this.now(),sources,campaigns,capabilities:'cloud-http'});
     }
     const projections = this.dashboardStore().rebuildProjections({projects,persistCheckpoint:this.activeWriter()});
     const readiness = url.pathname.match(/^\/v1\/readiness\/([^/]+)$/);
     if (method === 'PUT' && readiness) return jsonResponse(200, saveReadiness(this.dashboardStore(), decodeURIComponent(readiness[1]), await readJson(request, 28*1024), this.now(), projects));
     if (method === 'POST' && url.pathname === '/v1/projections/rebuild') return jsonResponse(200, projections);
     if (method !== 'GET') return jsonResponse(404, { error: 'route not found' });
+    if (url.pathname === '/v1/weekly-review') {
+      if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!productionSeedMatches(this.env,runtime)||!this.env.SITE_HEALTH_PRODUCTION_WEEKLY_IMPORT_DIGEST)unavailable('Hosted weekly review unavailable');
+      const report=await hostedWeeklyReport(this.env,runtime,this.dashboardStore(),url.searchParams.get('week'));return jsonResponse(report?200:404,report??{error:'Weekly review not found'});
+    }
     if (url.pathname === '/v1/projects') return jsonResponse(200, projections.projects);
     if (url.pathname === '/v1/project-collections') return jsonResponse(200, collections);
     const clarity = url.pathname.match(/^\/v1\/projects\/([^/]+)\/clarity$/);
@@ -397,7 +445,7 @@ export class DashboardState extends StoreState {
     const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.dashboardStore(),this.env.EVIDENCE,projections.projects,payload.readinessObservations??[],this.activeWriter()):[];
     if (url.pathname === '/v1/readiness') return jsonResponse(200, buildReadinessProjection({ ...projections,
       uiCoverage: runtime?.uiLibrary ? await this.uiSourceProjection(runtime,projections.projects) : null,coverageProvider:hostedUiCoverage,
-      generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...httpEvidence] }));
+      generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...this.brandReadings(this.dashboardStore(),projections.projects,httpEvidence)] }));
     const inventoryReceipt=readRefreshReceipt(this.dashboardStore(),'sitemap-inventory');
     const inventorySource=()=>buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:this.now()});
     const productionCoverage=runtime.productionSeedDigest?this.dashboardStore().getMetadata('cloud:production-performance-coverage'):null;
@@ -413,7 +461,7 @@ export class DashboardState extends StoreState {
         receipt: readRefreshReceipt(this.dashboardStore(),source), now: this.now(), latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && family === 'search',
         coverageObservedAt:family==='performance'?performanceCoverageAt:undefined,
       }).source])),'sitemap-inventory':inventorySource()},
-      campaigns: payload.campaigns ?? null, capabilities: runtime.collectors ?? {} });
+      campaigns: this.dashboardStore().getMetadata('campaign-reconciliation:portfolio')?.value??payload.campaigns??null, weeklyReview:this.dashboardStore().getMetadata('cloud:weekly-review-latest')?.value??null, capabilities: runtime.collectors ?? {} });
     return jsonResponse(404, { error: 'route not found' });
   }
   async enqueueHttp(input,runtime,projects,requestKey=null) {
@@ -531,6 +579,12 @@ export class BrandState extends StoreState {
     if(!Array.isArray(catalog.projects))unavailable('Hosted brand catalog unavailable');
     return catalog.projects;
   }
+  async publishBrandReadings(){
+    if(!await this.hostedBrandAllowed())return;
+    const dashboard=this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID),runtime=await dashboard.runtime(),projects=(await this.hostedBrandCatalog()).filter(isCurrentBrandProject);
+    const rows=apiModelObservations(projects,this.store).map(row=>{const last=this.store.lastCheck(row.projectId);return last&&['failed','partial','interrupted'].includes(last.status)&&row.value!=null&&Date.parse(row.observedAt)<Date.parse(last.startedAt)?{...row,status:'retained'}:row;});
+    try{await dashboard.publishHostedBrandReadings(runtime.productionSeedDigest,rows);}catch{console.warn('Hosted brand readiness publication will retry');}
+  }
   async scheduleHostedBrand(){
     if(!await this.hostedBrandWriter())return false;
     this.store.recoverHostedRuns(new Date(this.brandNow()).toISOString());
@@ -547,6 +601,7 @@ export class BrandState extends StoreState {
       if(this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS!=='1'){await this.ctx.storage.deleteAlarm();return;}
       await this.ctx.storage.setAlarm(this.brandNow()+60_000);
       const next=await this.brandCadence.step(at=>this.ctx.storage.setAlarm(at));
+      await this.publishBrandReadings();
       if(next===null)await this.ctx.storage.deleteAlarm();else await this.ctx.storage.setAlarm(next);
     }catch{console.warn('Hosted brand collection will retry');await this.ctx.storage.setAlarm(this.brandNow()+300_000);}
     finally{this.#brandAlarmRunning=false;}
@@ -558,8 +613,8 @@ export class BrandState extends StoreState {
     const routes = createBrandEvidenceRoutes({ store:this.store, env:this.env,
       checkReadiness: (profile,project)=>enabled&&project&&isCurrentBrandProject(project)?this.brandCadence.checkSource(profile):{ready:false,reason:'Hosted AI checks unavailable; saved evidence retained'},
       communityReadiness:(profile,project)=>Boolean(enabled&&profile&&project&&isCurrentBrandProject(project)),
-      scheduleDescription: enabled?'Public community and website collection runs on each saved daily or weekly production schedule.':'Hosted brand collection disabled; saved evidence retained.',
-      refreshBrandEvidence: ({projectId,scope,trigger})=>this.brandCadence.refresh(projectId,scope,trigger),
+      scheduleDescription: enabled?'Public community, website and available API model checks run on each saved daily or weekly production schedule.':'Hosted brand collection disabled; saved evidence retained.',
+      refreshBrandEvidence: async ({projectId,scope,trigger})=>{const result=await this.brandCadence.refresh(projectId,scope,trigger);if(scope==='api')await this.publishBrandReadings();return result;},
       prepareCommunityBrief: ({projectId,url})=>this.brandCadence.brief(projectId,url),
     });
     return await routeResponse((response,helpers) => method === 'GET'
