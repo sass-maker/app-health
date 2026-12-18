@@ -515,3 +515,25 @@ missing community rules are explicit and draft review stays private.
 Website collection may follow at most two HTTPS redirects; each destination is
 reauthorized against the exact canonical website or a catalog-declared owned
 secondary origin and path. Community source redirects remain disabled.
+
+### Fixed URL indexing follow-ups
+
+Production owner enrollment uses `/v1/index-followups` (GET summaries, optionally
+`?id=...`, POST one fixed cohort) and the Search indexing detail form when current
+qualified sitemap evidence is available. Each 1–50 URL sample requires exact
+current sitemap artifact membership, a covering recent Google property and a
+40-character source commit. The baseline uses actual authorized Google URL
+Inspection results; the two original fixed windows begin three and seven days
+after its completion. Unavailable, missed and interrupted results retain history.
+
+Enable `SITE_HEALTH_PRODUCTION_INDEX_FOLLOWUPS=1` and the production GitHub
+environment's `FLEET_PRODUCTION_INDEX_FOLLOWUPS=enabled` only with the exact
+production owner runtime and Search Console credentials already qualified.
+The same existing Search Console workflow checks due cohorts every six hours,
+using only its exact GitHub OIDC identity. It collects daily surface analytics
+on the original cadence. Before a Google inspection, private durable storage
+reserves its attempt and shared conservative LA-calendar-day allowance. A run
+is bounded to 100 fixed URL inspections; each property is bounded to 1,800
+reserved inspections including the worst-case ordinary surface inspection
+allowance. Results are tied to the reservation and current scope before
+publication. No expired historical cohort is replayed.

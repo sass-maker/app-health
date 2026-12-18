@@ -8,7 +8,7 @@ import { productAiLabel, productAiEvidenceLabel } from "../lib/product-ai.mjs";
 import { evidenceStateLabel, refreshAttemptLabel } from "../lib/evidence-labels.mjs";
 import { downloadLocalUsageBundle, startLocalUsageTracking } from "../lib/local-usage.mjs";
 import { dashboardApi } from "../lib/dashboard-api.mjs";
-import { ownerWorkspaceHosted } from "../lib/owner-workspace";
+import { ownerWorkspaceHosted,ownerWorkspaceReadOnly } from "../lib/owner-workspace";
 import { createOutcomeScope, searchPeriodSummary } from "../lib/cohort-scope.mjs";
 import { bindProjectDisclosureCount, updateProjectResultCount } from "../lib/project-disclosure.mjs";
 import {
@@ -749,6 +749,25 @@ function indexCoverageRate(coverage: JsonRecord | null | undefined) {
   return coverage?.checkedPercentage != null ? "Not fully measured" : "—";
 }
 
+function indexFollowupForm(row:JsonRecord){
+  const coverage=row.indexCoverage;
+  if(!ownerWorkspaceHosted()||ownerWorkspaceReadOnly()||!coverage?.hostedFollowupsAvailable||!coverage.hostedInventory?.artifactDigest||coverage.hostedInventory.state!=='fresh')return null;
+  const details=createUiControl("details",{class:"brand-evidence__setup"},[createUiControl("summary",{},["Schedule fixed URL indexing checks"])]);
+  const form=element("form",{class:"brand-evidence__form"});
+  const id=createUiControl("input",{name:"cohort-id",required:true,maxlength:"100",pattern:"[a-z0-9][a-z0-9-]{0,99}"});
+  id.value=`${row.projectId}-${new Date().toISOString().slice(0,10)}`;
+  const revision=createUiControl("input",{name:"source-revision",required:true,minlength:"40",maxlength:"40",pattern:"[a-f0-9]{40}",placeholder:"40-character Git commit SHA"});
+  const urls=createUiControl("textarea",{name:"fixed-urls",required:true,rows:"4",placeholder:"One URL per line from the current sitemap inventory"});
+  const submit=createUiControl("button",{type:"submit",class:"secondary-action"},["Queue baseline and follow-ups"],{variant:"outline"});
+  const message=element("p",{role:"status",class:"measurement-boundary-note"},["Google inspects 1–50 fixed sitemap URLs. Day 3 and Day 7 use the same sample after a completed baseline."]);
+  form.append(element("label",{},[element("span",{},["Cohort ID"]),id]),element("label",{},[element("span",{},["Source revision"]),revision]),element("label",{},[element("span",{},["Fixed URLs"]),urls]),submit,message);
+  form.addEventListener("submit",async event=>{
+    event.preventDefault();submit.disabled=true;
+    try{const list=urls.value.split("\n").map(value=>value.trim()).filter(Boolean);const result=await api("/v1/index-followups",{method:"POST",body:JSON.stringify({id:id.value,projectId:row.projectId,sourceRevision:revision.value,urls:list})});message.textContent=`${result.total} URLs queued. The production Search Console workflow collects the baseline before scheduling Day 3 and Day 7.`;}
+    catch(error){message.textContent=error instanceof Error?error.message:"Cohort enrollment unavailable.";submit.disabled=false;}
+  });
+  details.append(element("div",{class:"disclosure-content"},[form]));return details;
+}
 function indexCoverageDetail(row: JsonRecord) {
   const coverage = row.indexCoverage;
   const report = coverage?.googleReport;
@@ -768,11 +787,12 @@ function indexCoverageDetail(row: JsonRecord) {
     ...(coverage?.followups ?? []).flatMap((followup: JsonRecord) => [
       element("h3", {}, [followup.currentSurface ? "Fixed URL follow-up" : "Fixed URL follow-up · prior surface"]),
       element("p", {}, [`Sample surface: ${followup.surfaceUrl}`]),
-      element("p", {}, [`Baseline ${formatted(followup.baselineAt)}: ${followup.baselineIndexed}/${followup.total} sampled URLs indexed. This fixed sample is not a whole-site estimate.`]),
+      element("p", {}, [followup.baselineAt?`Baseline ${formatted(followup.baselineAt)}: ${followup.baselineIndexed}/${followup.total} sampled URLs indexed. This fixed sample is not a whole-site estimate.`:`Baseline ${followup.baselineStatus??'pending'} · ${followup.baselineChecked??0}/${followup.total} checked. Day 3 and Day 7 begin after the baseline completes.`]),
       ...followup.rounds.map((round: JsonRecord) => element("p", {}, [
         `Day ${round.days} · ${round.status} · due ${formatted(round.dueAt)}. ${round.checked ? `${round.checked}/${followup.total} checked; ${round.indexed} confirmed indexed; ${round.regressions} previously indexed URLs now not indexed.` : "Not yet measured."}${round.outsideWindow ? ` ${round.outsideWindow} outside-window observations excluded.` : ""}${round.failure ? ` ${round.failure}` : ""}`,
       ])),
     ]),
+    indexFollowupForm(row),
   ]);
 }
 
@@ -800,7 +820,7 @@ async function renderSearch() {
         if (!followup) return "—";
         if (followup.rounds.some((round: JsonRecord) => round.regressions > 0)) return "Indexing regression detected · open details";
         const round = followup.rounds.find((entry: JsonRecord) => !["complete", "missed"].includes(entry.status)) ?? followup.rounds.at(-1);
-        return `Day ${round.days} · ${round.status}\n${formatted(round.dueAt)}`;
+        return round?`Day ${round.days} · ${round.status}\n${formatted(round.dueAt)}`:`Baseline ${followup.baselineStatus??'pending'} · ${followup.baselineChecked??0}/${followup.total}`;
       } },
     { id: "evidenceDate", label: "Evidence date", align: "left", wrap: true,
       value: row => row.indexCoverage?.googleReport?.reportDate ?? row.observedAt,

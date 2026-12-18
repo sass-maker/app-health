@@ -450,7 +450,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const productionOptions={...options,name:'owner-fixture',serviceBindings:{...options.serviceBindings,FLEET_OWNER_MCP:{name:'owner-fixture',entrypoint:'FleetOwnerMcp'},FLEET_PRODUCTION_READ:{name:'owner-fixture',entrypoint:'FleetProductionRead'}},bindings:{...options.bindings,SITE_HEALTH_WRITER_ROLE:'production-standby',AUTH0_ISSUER:auth0Issuer,AUTH0_OWNER_USER_ID:auth0Owner,
    OWNER_STORE_ID:productionId,SITE_HEALTH_PRODUCTION_SEED_DIGEST:productionSeed.digest,SITE_HEALTH_PRODUCTION_UI_TARGETS_DIGEST:uiManifestDigest,
    SITE_HEALTH_HISTORICAL_ARCHIVE_SHA256:historicalDigest,SITE_HEALTH_SITEMAP_ARCHIVE_SHA256:inventoryDigest,
-   SITE_HEALTH_PRODUCTION_COLLECTIONS:'1',CLARITY_API_TOKEN_FIXTURE:'synthetic-clarity-token'},r2Buckets:['EVIDENCE','COLLECTOR_TARGETS','COLLECTOR_EXCHANGE'],
+   SITE_HEALTH_PRODUCTION_COLLECTIONS:'1',SITE_HEALTH_PRODUCTION_INDEX_FOLLOWUPS:'1',CLARITY_API_TOKEN_FIXTURE:'synthetic-clarity-token'},r2Buckets:['EVIDENCE','COLLECTOR_TARGETS','COLLECTOR_EXCHANGE'],
    durableObjectsPersist:join(root,'production-objects'),r2Persist:join(root,'production-evidence')};
  let production=new Miniflare(productionOptions);
  const productionRequest=(path,init={})=>production.dispatchFetch(origin+path,{...init,
@@ -875,6 +875,18 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const inspection=readiness.evidence.find(row=>row.id.startsWith('indexCoverage:inventory:'));
    assert.equal(inspection.measurement.state,'retained');assert.equal(inspection.context.denominator,5);assert.match(inspection.label,/Historical/);
    assert.ok(await (await production.getR2Bucket('EVIDENCE')).head(inventoryArtifactKey(productionId,productionSeed.digest,artifactDigest)));
+   const followupBase='/_internal/fleet-collectors/index-followups',followupWorkflow={workflow_ref:'sass-maker/app-health/.github/workflows/fleet-production-search-console.yml@refs/heads/main',run_id:'123456',run_attempt:'1'};
+   const followupPost=async(action,input={},claims=followupWorkflow)=>machineRequest(production,followupBase+'/'+action,await githubToken('production','POST',followupBase+'/'+action,claims),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});
+   const cohort={id:'fixture-followup',projectId:'fixture',sourceRevision:'b'.repeat(40),urls:inventoryDocument.urls};
+   assert.equal((await productionRequest('/v1/index-followups',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({...cohort,urls:['https://foreign.example/']})})).status,400);
+   const enrolled=await productionRequest('/v1/index-followups',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(cohort)});assert.equal(enrolled.status,202);assert.equal((await enrolled.json()).baselineStatus,'pending');
+   assert.equal((await followupPost('due',{},seoWorkflow)).status,401);assert.equal((await followupPost('due',{}, {...followupWorkflow,run_id:false})).status,401);
+   assert.deepEqual(await (await followupPost('due')).json(),{due:true});assert.equal((await followupPost('admit-surface')).status,200);
+   for(const url of inventoryDocument.urls){const reservation=(await(await followupPost('reserve')).json()).reservation;assert.equal(reservation.url,url);assert.equal((await followupPost('observations',{reservationId:reservation.id,result:{inspectedUrl:url,state:'indexed',verdict:'PASS'}})).status,200);}
+   assert.deepEqual(await (await followupPost('due')).json(),{due:false});
+   const enrolledSummary=(await(await productionRequest('/v1/index-followups')).json()).cohorts[0];assert.equal(enrolledSummary.baselineIndexed,2);assert.equal(enrolledSummary.rounds.length,2);
+   const updatedIndex=(await(await productionRequest('/v1/outcomes/search')).json()).indexCoverage[0].indexCoverage;assert.equal(updatedIndex.googleReport.totalKnownCount,5);assert.ok(updatedIndex.followups.some(row=>row.id===cohort.id));
+
 
    const uiGetPath='/_internal/fleet-collectors/ui-source/targets',uiPostPath='/_internal/fleet-collectors/ui-source/observations';
    const uiClaims={workflow_ref:'sass-maker/app-health/.github/workflows/fleet-production-ui-source.yml@refs/heads/main',sha:'7'.repeat(40)};
