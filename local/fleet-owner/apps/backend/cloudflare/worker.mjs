@@ -66,7 +66,7 @@ export default {
       const stagedRuntime = staging || production ? await env.DASHBOARD.getByName(env.OWNER_STORE_ID).runtime() : null;
       if (production && !productionSeedMatches(env, stagedRuntime)) return jsonResponse(503,{error:'Production import is pending'});
       if (staging && (!validDigest(stagingSeed) || env.SITE_HEALTH_WRITER_ROLE !== 'staging' || stagedRuntime?.stagingSeedDigest !== stagingSeed)) return jsonResponse(503,{error:'Staging import is pending'});
-      const archive = url.pathname.match(/^\/v1\/owner-archives\/(historical-evidence|current-sitemap-inventory)$/);
+      const archive = url.pathname.match(/^\/v1\/owner-archives\/(historical-evidence|current-sitemap-inventory|legacy-awareness)$/);
       if(archive)return await ownerArchiveRoute(request,env,archive[1]);
       const workspace = url.pathname.match(/^\/v1\/owner-workspaces\/(scoreboard|app-store)$/);
       if (workspace) return await ownerWorkspaceRoute(request, env, workspace[1], stagedRuntime);

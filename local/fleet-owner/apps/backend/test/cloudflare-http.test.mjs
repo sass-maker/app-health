@@ -213,6 +213,8 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
      search:[{projectId:'fixture',surfaceUrl:'https://fixture.example/',observedAt}],
      indexCoverage:[{projectId:'fixture',domain:'https://fixture.example/',indexCoverage:{total:5,indexedPercentage:60,indexed:3,checked:5,inventoryComplete:true,inventoryObservedAt:observedAt,googleReport:{totalKnownCount:5,indexedCount:3,observedAt},observedAt,hostedInventory:{projectId:'fixture',surfaceUrl:'https://fixture.example/',observedAt,complete:true,fingerprint:'b'.repeat(64),total:4,sitemapCount:1,archiveDigest:'c'.repeat(64),provenance:'migration-public-probe'}}}],
      seoAudit:[{projectId:'fixture',url:'https://fixture.example/',observedAt,pass:{value:2},fail:{value:0},warn:{value:0},failedChecks:[],warningChecks:[]}],
+     geoAwareness:[{projectId:'fixture',name:'Fixture',domain:'fixture.example',observedAt,status:'absent',queries:4,runCount:1,classes:{A:0,B:0,C:4},coverage:{scope:'root-search',observedAt,expected:4,observed:4,complete:true,missing:[],legacy:null},observations:['brand','exact-domain','category','problem'].map(kind=>({qid:`fixture-${kind}`,query:`fixture ${kind}`,kind,class:'C',source:'web-search'})),topThree:{label:'GEO top-three rate',value:0,observedAt,series:[{observedAt,value:0}]},pageOne:{label:'GEO page-one rate',value:0,observedAt,series:[{observedAt,value:0}]}}],
+
      performance:[{projectId:'fixture',name:'Fixture',audience:'public',url:'https://fixture.example/',observedAt},
        {projectId:'internal-fixture',name:'Internal fixture',audience:'internal',url:'https://internal.fixture.example/',observedAt}],
    }}),
@@ -444,12 +446,14 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  assert.throws(()=>prepareProductionActivation({...activation,expectedRevision:2}),/Invalid production activation/);
  assert.throws(()=>prepareProductionActivation({...activation,collectors:{clarity:{enabled:false,schedule:true}}}),/collector policy/);
  const historicalArchive=Buffer.from('synthetic historical archive bytes'),inventoryArchive=Buffer.from('synthetic inventory archive bytes');
+ const legacyArchive=Buffer.from('synthetic legacy awareness archive bytes'),legacyDigest=createHash('sha256').update(legacyArchive).digest('hex');
+ const geoPolicy={format:'app-health.geo-root-policy.v1',ownerStoreId:productionId,seedDigest:productionSeed.digest,roots:[{projectId:'fixture',rootDomain:'fixture.example',queries:['brand','exact-domain','category','problem'].map(kind=>({id:`fixture-${kind}`,kind,text:`fixture ${kind}`}))}]},geoPolicyDigest=snapshotDigest(geoPolicy);
  const historicalDigest=createHash('sha256').update(historicalArchive).digest('hex'),inventoryDigest=createHash('sha256').update(inventoryArchive).digest('hex');
  const uiManifest={format:uiSourceManifestFormat,stageId:productionId,seedDigest:productionSeed.digest,catalogRevision:'a'.repeat(64),collectorRevision:'8b72e59c188e06f79c9e58f7057f6c149af1d1fe',targets:[{projectId:'fixture',repository:'synthetic-org/fixture',repositoryId:123,visibility:'public',sourcePrefix:'',excludePrefixes:[],externalSourceOmitted:false}]};
  const uiManifestDigest=snapshotDigest(uiManifest);
  const productionOptions={...options,name:'owner-fixture',serviceBindings:{...options.serviceBindings,FLEET_OWNER_MCP:{name:'owner-fixture',entrypoint:'FleetOwnerMcp'},FLEET_PRODUCTION_READ:{name:'owner-fixture',entrypoint:'FleetProductionRead'}},bindings:{...options.bindings,SITE_HEALTH_WRITER_ROLE:'production-standby',AUTH0_ISSUER:auth0Issuer,AUTH0_OWNER_USER_ID:auth0Owner,
    OWNER_STORE_ID:productionId,SITE_HEALTH_PRODUCTION_SEED_DIGEST:productionSeed.digest,SITE_HEALTH_PRODUCTION_UI_TARGETS_DIGEST:uiManifestDigest,
-   SITE_HEALTH_HISTORICAL_ARCHIVE_SHA256:historicalDigest,SITE_HEALTH_SITEMAP_ARCHIVE_SHA256:inventoryDigest,
+   SITE_HEALTH_HISTORICAL_ARCHIVE_SHA256:historicalDigest,SITE_HEALTH_SITEMAP_ARCHIVE_SHA256:inventoryDigest,SITE_HEALTH_LEGACY_AWARENESS_ARCHIVE_SHA256:legacyDigest,SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST:geoPolicyDigest,
    SITE_HEALTH_PRODUCTION_COLLECTIONS:'1',SITE_HEALTH_PRODUCTION_INDEX_FOLLOWUPS:'1',CLARITY_API_TOKEN_FIXTURE:'synthetic-clarity-token'},r2Buckets:['EVIDENCE','COLLECTOR_TARGETS','COLLECTOR_EXCHANGE'],
    durableObjectsPersist:join(root,'production-objects'),r2Persist:join(root,'production-evidence')};
  let production=new Miniflare(productionOptions);
@@ -516,17 +520,25 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.match(await (await productionRequest('/')).text(),/app-health-owner-archives/);
    const historicalKey=`migration/2026-12-18/historical-evidence-${historicalDigest}.tar.gz`,inventoryKey=`migration/2026-12-18/current-sitemap-inventory-${inventoryDigest}.tar.gz`;
    await bucket.put(historicalKey,historicalArchive);await bucket.put(inventoryKey,inventoryArchive);
+   await bucket.put(`migration/2026-12-18/legacy-awareness-${legacyDigest}.tar.gz`,legacyArchive);
+   await bucket.put(`geo-policy/${productionId}/${productionSeed.digest}/${geoPolicyDigest}.json`,JSON.stringify(geoPolicy));
    const archivePath='/api/dashboard/v1/owner-archives/historical-evidence';
    assert.equal((await production.dispatchFetch(origin+archivePath)).status,401);
    const archive=await productionRequest(archivePath);
    assert.equal(archive.status,200);assert.equal(archive.headers.get('cache-control'),'private, no-store');assert.match(archive.headers.get('content-disposition'),/attachment/);
    assert.deepEqual(Buffer.from(await archive.arrayBuffer()),historicalArchive);
    assert.deepEqual(Buffer.from(await (await productionRequest('/api/dashboard/v1/owner-archives/current-sitemap-inventory')).arrayBuffer()),inventoryArchive);
+   assert.deepEqual(Buffer.from(await (await productionRequest('/api/dashboard/v1/owner-archives/legacy-awareness')).arrayBuffer()),legacyArchive);
    assert.equal((await productionRequest(archivePath+'?key=other')).status,404);
    assert.equal((await productionRequest('/'+historicalKey)).status,404);
    await bucket.put(historicalKey,'damaged');assert.equal((await productionRequest(archivePath)).status,503);
    await bucket.put(historicalKey,historicalArchive);
 
+   const geoDate=new Date().toISOString().slice(0,10),geoBatch={format:'app-health.geo-root-batch.v1',policyDigest:geoPolicyDigest,date:geoDate,observations:geoPolicy.roots[0].queries.map(query=>({date:geoDate,product:'fixture',qid:query.id,query:query.text,source:'web-search',class:'C',top:['https://external-public.net/?via=search#result','https://second-public.net/'],notes:'Exact organic search fixture had no owned top-three result.'}))};
+   const geoPost=(document=geoBatch)=>productionRequest('/v1/geo-observatory',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(document)});
+   assert.equal((await production.dispatchFetch(origin+'/v1/geo-observatory')).status,401);
+   assert.equal((await geoPost()).status,503);
+   assert.equal((await productionRequest('/v1/geo-observatory')).status,200);
    const productionGet=await githubToken('production','GET',performanceTargetsPath);
    const productionPost=await githubToken('production','POST',performanceObservationsPath);
    assert.equal((await machineRequest(production,performanceTargetsPath,productionGet)).status,503);
@@ -551,6 +563,14 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const activationRuntime=await (await production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({name:productionId,method:'runtime'})})).json();
    assert.equal(activationRuntime.result.revision,2);
    assert.equal((await productionWrite()).status,200);
+   const geoState=await (await productionRequest('/v1/geo-observatory')).json();assert.equal(geoState.policyDigest,geoPolicyDigest);assert.equal(geoState.runs.length,0);
+   assert.equal((await geoPost({...geoBatch,observations:geoBatch.observations.slice(1)})).status,400);
+   const geoAccepted=await geoPost();assert.equal(geoAccepted.status,201);const geoReceipt=await geoAccepted.json();assert.equal(geoReceipt.observations,4);assert.equal(geoReceipt.created,true);
+   const geoReplay=await geoPost();assert.equal(geoReplay.status,200);assert.equal((await geoReplay.json()).created,false);
+   const geoConflict=structuredClone(geoBatch);geoConflict.observations[0].notes+=' Divergent measurement.';assert.equal((await geoPost(geoConflict)).status,409);
+   const geoRead=(await(await productionRequest('/v1/geo-observatory?date='+geoDate)).json());assert.equal(snapshotDigest(geoRead),geoReceipt.digest);
+   const geoResponse=await(await productionRequest('/v1/outcomes/geo-awareness')).json();assert.equal(geoResponse.source.rootBatch.observations,4);assert.equal(geoResponse.source.rootBatch.roots,1);assert.equal(geoResponse.source.rootBatch.state,'fresh');const geoOutcome=geoResponse.rows[0];assert.equal(geoOutcome.runCount,2);assert.equal(geoOutcome.hostedImport.policyDigest,geoPolicyDigest);assert.equal(geoOutcome.observations.length,4);assert.equal(geoOutcome.topThree.value,0);
+
    const dashboardReadiness=await (await productionRequest('/v1/readiness')).text();
    assert.match(dashboardReadiness,/synthetic-private-note-marker/);assert.match(dashboardReadiness,/synthetic-private-evidence-marker/);
 

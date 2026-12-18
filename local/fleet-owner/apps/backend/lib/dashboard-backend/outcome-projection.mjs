@@ -103,7 +103,8 @@ export function outcomeProjection(projection, family, { receipt = null, now, lat
     schemaVersion: 'dashboard.owner-outcome.v1',
     generatedAt: projection.generatedAt,
     family,
-    source: buildEvidenceEnvelope({ family: OUTCOME_SOURCES[family], rows, receipt, now, latestPeriod,coverageObservedAt }),
+    source: { ...buildEvidenceEnvelope({ family: OUTCOME_SOURCES[family], rows, receipt, now, latestPeriod,coverageObservedAt }),
+      ...(family === 'geo-awareness' && projection.hostedGeo ? {rootBatch:projection.hostedGeo} : {}) },
     rows,
     ...(family === 'search' ? { indexCoverage: outcomes.indexCoverage ?? [] } : {}),
     ...(family === 'performance'

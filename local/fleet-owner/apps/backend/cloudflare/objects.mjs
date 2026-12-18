@@ -1,3 +1,4 @@
+import { geoBatchLimit,readGeoPolicy,qualifyGeoBatch,reserveGeoBatch,persistGeoBatch,completeGeoBatch,geoImportStatus,readGeoBatch } from './geo-import.mjs';
 import { admitSurfaceRun,prepareCohort,enrollCohort,dueFollowups,reserveFollowup,commitFollowup,hostedCohortSummaries,cohortDetails,overlayHostedCohorts } from './index-followups.mjs';
 import { buildOperationsSnapshot } from '../../../../../scripts/lib/operations-normalize.mjs';
 import { projectFleetMetricSummary } from '../../../scripts/readiness-summary.mjs';
@@ -25,7 +26,7 @@ import { DurableJobs } from './jobs.mjs';
 import { HTTP_FAMILIES,clarityRegistry,collectHttpBatch,currentCollectorProjects,prepareBatchPublication,commitBatchPublication,httpReadinessObservations,liveClarityProjection,httpClarityProjections } from './http-collectors.mjs';
 import { readEvidence } from './evidence.mjs';
 import { jsonResponse, readJson, routeResponse } from './http.mjs';
-import { hostedCollectorSeed, ownerEnvironment, productionSeedMatches, productionWriterActive } from '../lib/hosted-owner-identity.mjs';
+import { hostedCollectorSeed, ownerEnvironment, productionSeedMatches, productionWriterActive, validDigest } from '../lib/hosted-owner-identity.mjs';
 import { verifyProductionActivation } from './production-activation.mjs';
 import { inventoryArtifactDigest,inventoryArtifactKey,writeInventoryArtifact,verifyInventoryReference } from './sitemap-inventory.mjs';
 import { reserveInventory,completeInventory,pinInventory,acceptInventory,inventoryPruneCandidates,beginInventoryPrune,finishInventoryPrune } from './inventory-registry.mjs';
@@ -321,6 +322,38 @@ export class DashboardState extends StoreState {
       store.setMetadata(sequenceKey,revision);return revision;
     });
   }
+  async geoOwnerRoute(request,runtime,projects){
+    const url=new URL(request.url),method=request.method,identity=this.env.OWNER_STORE_ID;
+    const seedDigest=runtime.productionSeedDigest,policyDigest=this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST;
+    if(!productionSeedMatches(this.env,runtime)||!validDigest(policyDigest))return jsonResponse(404,{error:'Root search import is not configured'});
+    const store=this.dashboardStore();
+    if(method==='GET'&&url.search){
+      if(url.searchParams.size!==1||!url.searchParams.has('date'))return jsonResponse(400,{error:'Use one root search date'});
+      const result=await readGeoBatch(this.env.EVIDENCE,store,identity,seedDigest,url.searchParams.get('date'));
+      return jsonResponse(result?200:404,result??{error:'Root search batch not found'});
+    }
+    if(url.search||!['GET','POST'].includes(method))return jsonResponse(405,{error:'Use GET or POST'});
+    const policy=await readGeoPolicy(this.env.EVIDENCE,{identity,seedDigest,policyDigest,catalog:{projects}});
+    if(method==='GET')return jsonResponse(200,geoImportStatus(store,policy,policyDigest));
+    if(!productionWriterActive(this.env,this.runtime()))unavailable('Root search import unavailable');
+    const batch=qualifyGeoBatch(await readJson(request,geoBatchLimit),policy,policyDigest);
+    const baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
+    const authorized=()=>productionWriterActive(this.env,this.runtime())&&this.runtime().productionSeedDigest===seedDigest&&this.runtime().catalog?.digest===runtime.catalog?.digest;
+    const reservation=this.transaction(()=>{
+      if(!authorized())unavailable('Root search import unavailable');
+      return reserveGeoBatch(store,batch,policy,baseline,Date.parse(this.now()));
+    });
+    if(reservation.existing){
+      await readGeoBatch(this.env.EVIDENCE,store,identity,seedDigest,batch.date);
+      return jsonResponse(200,{...reservation.existing,created:false});
+    }
+    await persistGeoBatch(this.env.EVIDENCE,batch,reservation.digest);
+    const result=this.transaction(()=>{
+      if(!authorized())unavailable('Root search import authorization changed; retry the original batch');
+      return completeGeoBatch(store,batch,reservation,Date.parse(this.now()));
+    });
+    return jsonResponse(result.created?201:200,result);
+  }
   indexFollowupsEnabled(runtime=this.runtime()){
     return ownerEnvironment(this.env.OWNER_STORE_ID)==='production'&&this.env.SITE_HEALTH_PRODUCTION_INDEX_FOLLOWUPS==='1'&&!!hostedCollectorSeed(this.env,runtime);
   }
@@ -476,6 +509,7 @@ export class DashboardState extends StoreState {
       try { await readEvidence(this.env.EVIDENCE,runtime?.dashboard,'dashboard'); projection='available'; } catch {}
       return jsonResponse(200, { ok: true, service: 'site-health-backend', database: 'available', projection, brandEvidence: 'native-v2', hosting: 'cloudflare' });
     }
+    if(url.pathname==='/v1/geo-observatory')return this.geoOwnerRoute(request,runtime,projects);
     if(url.pathname==='/v1/index-followups'){
       if(!productionSeedMatches(this.env,runtime))unavailable('Fixed cohort collection unavailable');
       if(method==='POST'){const result=await this.registerIndexCohort(await readJson(request,128*1024));return jsonResponse(result.created?202:200,result);}

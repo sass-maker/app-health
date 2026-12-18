@@ -1,3 +1,4 @@
+import { overlayHostedGeo } from './geo-import.mjs';
 import { syncUiSourceFeed } from './ui-source-feed.mjs';
 import { inventorySummary,qualifyStoredInventorySummary,verifyInventoryReference } from './sitemap-inventory.mjs';
 import { readEvidence } from './evidence.mjs';
@@ -505,7 +506,7 @@ export function overlayStagingObservations(store, payload, now) {
       return { ...row, ...(newer ? lab(latest.desktop, '', row) : {}), mobile: newerMobile ? lab(latest.mobile, 'Mobile ', row.mobile) : row.mobile };
     });
   }
-  return { ...payload, generatedAt, outcomes };
+  return overlayHostedGeo(store,{ ...payload, generatedAt, outcomes },now);
 }
 
 export async function syncStagingCollectorFeed(env) {

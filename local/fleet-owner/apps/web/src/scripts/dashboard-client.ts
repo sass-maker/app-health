@@ -510,6 +510,7 @@ function geoQueryLedger(row: JsonRecord) {
 
 function geoResult(row: JsonRecord) {
   return element("div", { class: "geo-result" }, [
+    ...(row.hostedImport ? [element("p", { class: "measurement-boundary-note" }, ["Owner-qualified live web search · ", element("a", { href: `/api/dashboard/v1/geo-observatory?date=${encodeURIComponent(row.hostedImport.date)}`, target: "_blank", rel: "noreferrer" }, ["View exact batch and evidence ↗"])])] : []),
     ...(row.coverage?.expected > 0 ? [element("p", { class: "measurement-boundary-note" }, [
       `${row.coverage.scope === "root-search" ? "Current root panel" : "Legacy panel"}: ${row.coverage.observed}/${row.coverage.expected} queries observed${row.coverage.complete ? " · complete" : " · incomplete; missing queries are unmeasured"}.${row.coverage.legacy?.expected > 0 ? ` Separate legacy coverage: ${row.coverage.legacy.observed}/${row.coverage.legacy.expected}${row.coverage.legacy.observedAt ? ` observed ${formatted(row.coverage.legacy.observedAt)}` : " · never observed"}.` : ""}`,
     ])] : []),
@@ -857,6 +858,14 @@ async function renderAiAwareness() {
     signalColumn("topThree", "Top-three rate", "%"),
   ], geoResult);
   updateCoverage("geo-awareness", geo, ["not-measured", "not-configured"]);
+  const rootBatch=geo.source?.rootBatch,rootStatus=document.querySelector<HTMLElement>("[data-geo-root-batch]");
+  if(rootStatus){
+    rootStatus.hidden=!rootBatch;
+    if(rootBatch)rootStatus.replaceChildren(
+      document.createTextNode(`Latest qualified root panel · ${rootBatch.observations}/${rootBatch.coverage.expected} queries across ${rootBatch.roots} roots · ${rootBatch.date} · ${rootBatch.state} · owner-qualified live web search. `),
+      element("a",{href:`/api/dashboard/v1/geo-observatory?date=${encodeURIComponent(rootBatch.date)}`,target:"_blank",rel:"noreferrer"},["View exact batch ↗"])
+    );
+  }
   updateOutcomeTime(payload);
   await brandWork;
 }
