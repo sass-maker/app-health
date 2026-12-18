@@ -4,7 +4,7 @@ import https from 'node:https';
 import { execFile } from 'node:child_process';
 import { mkdtemp,readFile,rmdir,unlink,writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { realpathSync } from 'node:fs';
+import { existsSync,realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath,pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -80,6 +80,6 @@ async function main([input,output],env){
   console.log(`Collected ${count} of ${targets.length} public sitemap inventories`);
   if(count<targets.length)process.exitCode=1;
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(realpathSync(process.argv[1])).href){
+if(process.argv[1]&&existsSync(process.argv[1])&&import.meta.url===pathToFileURL(realpathSync(process.argv[1])).href){
   try{await main(process.argv.slice(2),process.env);}catch{console.error('Sitemap inventory collection failed before qualified publication.');process.exitCode=1;}
 }

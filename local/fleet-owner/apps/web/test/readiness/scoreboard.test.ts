@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readWorkspaceStore, writeWorkspaceStore } from '../../src/features/readiness/scoreboard-storage';
+import { readWorkspaceStore, writeWorkspaceStore, workspacePin, localPinMatches } from '../../src/features/readiness/scoreboard-storage';
 import { isReadyLever, productQueueLever } from '../../src/features/readiness/portfolio-presentation';
 import {
   SCORE_CATEGORIES,
@@ -990,7 +990,7 @@ it('assessment history retains distinct confidence audit and SHA metadata',()=>{
 });
 
 it('invalid browser copy remains raw recovery while empty cloud can be explicitly initialized',async()=>{
-  const invalid='{"schemaVersion":999,"unrecognized":true}',workspace=createWorkspace(fixture());
+  const invalid='',workspace=createWorkspace(fixture());
   vi.stubGlobal('document',{querySelector:()=>({getAttribute:()=> 'production'})});
   vi.stubGlobal('localStorage',{getItem:()=>invalid,setItem:()=>{}});
   const network=vi.fn(async(_url,init)=>init?.method==='PUT'?Response.json({revision:1}):Response.json({revision:0,raw:null}));
@@ -1015,4 +1015,36 @@ it('local destructive writes compare the exact persisted source inside a transac
     await expect(writeWorkspaceStore('fixture',workspace,undefined,false,opened.localRevision)).rejects.toThrow(/Another tab/);
     expect(records.get('fixture')).toBe(newer);
   }finally{vi.unstubAllGlobals();}
+});
+
+
+it('malformed local restores retain all distinct prior recoveries',async()=>{
+  const workspace=createWorkspace(fixture()),records=new Map<string,unknown>([['fixture:recovery','bad A'],['fixture','bad B']]);
+  const db={close(){},transaction(){const tx:any={error:null};tx.objectStore=()=>({get(key:string){const request:any={};queueMicrotask(()=>{request.result=records.get(key);request.onsuccess?.();queueMicrotask(()=>tx.oncomplete?.());});return request;},put(value:unknown,key:string){records.set(key,value);return {};}});return tx;}};
+  vi.stubGlobal('indexedDB',{open(){const request:any={result:db};queueMicrotask(()=>request.onsuccess?.());return request;}});
+  vi.stubGlobal('document',{querySelector:()=>null});vi.stubGlobal('localStorage',{getItem:()=>null,setItem:()=>{}});
+  try{
+    await writeWorkspaceStore('fixture',workspace,undefined,false,'bad B');
+    records.set('fixture','');await writeWorkspaceStore('fixture',workspace,undefined,false,'');
+    expect((await readWorkspaceStore('fixture')).recoveries).toEqual(['bad A','bad B','']);
+  }finally{vi.unstubAllGlobals();}
+});
+
+it('temporary preview pins use the displayed memory revision independently of legacy storage',()=>{
+  const temporary={raw:null,available:false};
+  const preview=workspacePin(temporary,7);
+  expect(localPinMatches(preview,{raw:'legacy copy',available:false},7)).toBe(true);
+  expect(localPinMatches(preview,temporary,8)).toBe(false);
+  const durable=workspacePin({raw:'saved',localRevision:'saved',available:true});
+  expect(localPinMatches(durable,temporary,7)).toBe(false);
+});
+
+it('confidence audit and original value changes are visible history revisions',()=>{
+  const first=fixture(),second=structuredClone(first),third=structuredClone(first);
+  second.projects[0].scores.product.confidenceAudit={assessedAt:'2026-10-22',remainingHighConfidenceGates:{effort:'gate',result:'other gate'}};
+  third.projects[0].scores.product.originalValue='legacy value';
+  const changes=(a:typeof first,b:typeof first)=>compareAssessments(archiveAssessment(a),archiveAssessment(b)).find(row=>row.id==='example-one:product')?.state;
+  expect(changes(first,second)).toBe('evidence_updated');expect(changes(first,third)).toBe('evidence_updated');
+  const reordered=structuredClone(second);reordered.projects[0].scores.product.confidenceAudit={remainingHighConfidenceGates:{result:'other gate',effort:'gate'},assessedAt:'2026-10-22'};
+  expect(changes(second,reordered)).toBe('unchanged');
 });

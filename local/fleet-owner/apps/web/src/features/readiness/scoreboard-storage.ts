@@ -70,7 +70,7 @@ async function readLocalWorkspaceStore(
     } catch {
       /* IndexedDB remains usable. */
     }
-    if (legacy) {
+    if (legacy !== null) {
       let normalized:string;
       try{normalized=JSON.stringify(parseWorkspace(legacy));}catch{return {raw:legacy,available:true,localRevision:null};}
       const migrated=await access(key,normalized,true);return {raw:migrated,available:true,localRevision:migrated};
@@ -89,7 +89,21 @@ async function readLocalWorkspaceStore(
   }
 }
 
+function recoveryDocuments(raw:string|null):string[]{
+  if(raw===null)return [];
+  try{const result:unknown=JSON.parse(raw);if(Array.isArray(result)&&result.every(value=>typeof value==='string'))return result;}catch{/* Preserve incompatible recovery documents verbatim. */}
+  return [raw];
+}
+
 export type ScoreboardStored={raw:string|null;available:boolean;revision?:number;localRevision?:string|null;cloudPending?:boolean;recoveries?:string[];invalidRaw?:string;browserRecoveryOnly?:boolean};
+export type WorkspacePin={revision?:number;localRevision?:string|null;raw:string|null;temporaryRevision?:number};
+export function workspacePin(stored:ScoreboardStored,temporaryRevision?:number):WorkspacePin{
+  return {revision:stored.revision,localRevision:stored.localRevision,raw:stored.raw,temporaryRevision};
+}
+export function localPinMatches(pin:WorkspacePin,stored:ScoreboardStored,temporaryRevision:number){
+  if(pin.temporaryRevision!==undefined)return !stored.available&&pin.temporaryRevision===temporaryRevision;
+  return stored.available&&stored.localRevision===pin.localRevision&&stored.raw===pin.raw;
+}
 async function cloudCache(key:string,next?:OwnerWorkspace):Promise<OwnerWorkspace|null>{
   const db=await database();
   try{return await new Promise((resolve,reject)=>{
@@ -111,10 +125,11 @@ async function cloudCache(key:string,next?:OwnerWorkspace):Promise<OwnerWorkspac
 export async function readWorkspaceStore(key:string):Promise<ScoreboardStored>{
   const local=await readLocalWorkspaceStore(key);
   const prior=await access(`${key}:recovery`).catch(()=>null);
+  const archived=recoveryDocuments(await access(`${key}:recoveries-v2`).catch(()=>null));
   let originalLegacy:string|null=null;try{originalLegacy=localStorage.getItem(key);}catch{/* Legacy storage may be unavailable. */}
-  if(!ownerWorkspaceHosted())return {...local,recoveries:[...new Set([prior,originalLegacy].filter((raw):raw is string=>raw!==null&&raw!==local.raw))]};
+  if(!ownerWorkspaceHosted())return {...local,recoveries:[...new Set([prior,...archived,originalLegacy].filter((raw):raw is string=>raw!==null&&raw!==local.raw))]};
   const legacyCache=await access(`${key}:cloud-cache`).catch(()=>null);
-  const copies=[...new Set([local.raw,prior,legacyCache,originalLegacy].filter((value):value is string=>value!==null))];
+  const copies=[...new Set([local.raw,prior,...archived,legacyCache,originalLegacy].filter((value):value is string=>value!==null))];
   let remote:OwnerWorkspace;
   try{remote=await readOwnerWorkspace('scoreboard');}
   catch{
@@ -126,7 +141,7 @@ export async function readWorkspaceStore(key:string):Promise<ScoreboardStored>{
   if(cache&&cache.revision>remote.revision)remote=cache;
   if(remote.raw!==null){
     try{parseCloudWorkspace(remote.raw,true);}
-    catch{return {raw:null,available:true,revision:remote.revision,invalidRaw:remote.raw,recoveries:[...new Set([...copies,remote.raw,...(cache?.raw?[cache.raw]:[])])]};}
+    catch{return {raw:null,available:true,revision:remote.revision,invalidRaw:remote.raw,recoveries:[...new Set([...copies,remote.raw,...(cache?.raw!==null&&cache?.raw!==undefined?[cache.raw]:[])])]};}
     const latest=await cloudCache(key,remote).catch(()=>null);
     if(latest&&latest.revision>remote.revision)remote=latest;
   }
@@ -151,7 +166,15 @@ export async function writeWorkspaceStore(key:string,workspace:ScoreWorkspace,re
       request.onsuccess=()=>{
         const previous=typeof request.result==='string'?request.result:null;
         if(expectedLocalRevision!==undefined&&previous!==expectedLocalRevision){conflict=true;transaction.abort();return;}
-        if(previous!==null){try{parseWorkspace(previous);}catch{store.put(previous,`${key}:recovery`);}}
+        if(previous!==null){try{parseWorkspace(previous);}catch{
+          const recoveryKey=`${key}:recoveries-v2`,recovery=store.get(recoveryKey);
+          recovery.onsuccess=()=>{
+            const archived=recoveryDocuments(typeof recovery.result==='string'?recovery.result:null);
+            store.put(JSON.stringify([...new Set([...archived,previous])]),recoveryKey);
+            store.put(raw,key);
+          };
+          return;
+        }}
         store.put(raw,key);
       };
       transaction.oncomplete=()=>resolve();

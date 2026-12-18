@@ -361,3 +361,17 @@ test('invalid original App Store copy remains recoverable while explicit cloud i
     assert.ok((await store.recoveryVersions()).some(copy=>JSON.stringify(copy.raw)===JSON.stringify(invalid)));
   }finally{store.close();}
 });
+
+
+test('an incompatible higher-revision browser cache survives a delayed valid App Store read',async t=>{
+  const invalid={revision:3,data:{version:99}},records=new Map<string,unknown>([['cloud-current',invalid]]);
+  const db={close(){},transaction(){const tx:any={error:null};tx.objectStore=()=>({get(key:string){const req:any={};queueMicrotask(()=>{req.result=records.get(key);req.onsuccess?.();queueMicrotask(()=>tx.oncomplete?.());});return req;},put(value:unknown,key:string){records.set(key,value);return {};}});return tx;}};
+  const store=new WorkspaceStore(db as unknown as IDBDatabase,true);let revision=2;
+  t.mock.method(globalThis,'fetch',async()=>Response.json({revision,raw:JSON.stringify(base())}));
+  try{
+    assert.equal((await store.read()).revision,2);assert.deepEqual(records.get('cloud-current'),invalid);
+    assert.ok((await store.recoveryVersions()).some(copy=>JSON.stringify(copy.raw)===JSON.stringify(invalid)));
+    revision=4;assert.equal((await store.read()).revision,4);
+    assert.ok((await store.recoveryVersions()).some(copy=>JSON.stringify(copy.raw)===JSON.stringify(invalid)));
+  }finally{store.close();}
+});

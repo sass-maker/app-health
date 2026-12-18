@@ -598,7 +598,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.deepEqual(seoTargets.targets,{'domains':[],'search':[],'performance':[],'seo-audit':targets.targets['seo-audit'],'sitemap-inventory':[]});
    const observedSeoAt=new Date().toISOString();
    const seoFeed={format:'app-health.production-observations.v1',stageId:productionId,seedDigest:productionSeed.digest,family:'seo-audit',finishedAt:observedSeoAt,
-     rows:[{...seoTargets.targets['seo-audit'][0],observedAt:observedSeoAt,pass:5,fail:1,warn:2,reachable:true,failedChecks:['robots.txt'],warningChecks:['canonical']}]};
+     rows:[{...seoTargets.targets['seo-audit'][0],observedAt:observedSeoAt,pass:12,fail:1,warn:2,reachable:true,failedChecks:['canonical'],warningChecks:['title','word-count']}]};
    const seoToken=await githubToken('production','POST',seoPostPath,seoWorkflow);
    const seoPost=document=>machineRequest(production,seoPostPath,seoToken,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(document)});
    assert.equal((await seoPost({...seoFeed,rows:[{...seoFeed.rows[0],url:'https://other.example/'}]})).status,400);
@@ -608,7 +608,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await seoPost(seoFeed)).status,200);
    assert.equal((await productionSchedule()).status,204);
    const seoRow=(await (await productionRequest('/v1/outcomes/seo-audit')).json()).rows[0];
-   assert.equal(seoRow.pass.value,5);assert.equal(seoRow.fail.value,1);assert.deepEqual(seoRow.failedChecks,['robots.txt']);
+   assert.equal(seoRow.pass.value,12);assert.equal(seoRow.fail.value,1);assert.deepEqual(seoRow.failedChecks,['canonical']);
 
    const inventoryBase='/_internal/fleet-collectors/sitemap-inventory';
    const inventoryWorkflow={workflow_ref:'sass-maker/app-health/.github/workflows/fleet-production-sitemap-inventory.yml@refs/heads/main'};

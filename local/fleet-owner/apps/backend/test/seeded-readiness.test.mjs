@@ -19,3 +19,12 @@ test('legacy unsupported and conflicting browser metrics do not enter readiness 
   const filtered=await httpReadinessObservations({getMetadata:()=>null},null,[],[invalid,{...row,id:'monthly-local-proxy'},historical,row,{...row,value:3}]);
   assert.deepEqual(filtered,[historical]);
 });
+
+
+test('strict browser seed rejects malformed counts and dates while legacy qualification retains valid history',async()=>{
+  const bad={...row,observedAt:'2026-12-18T00:01:00Z',value:-1};
+  const missing={...row,projectId:'unavailable',observedAt:null,value:null};
+  for(const invalid of [bad,{...row,value:1.5},{...row,observedAt:'2026-02-30T00:00:00Z'},{...row,observedAt:null}])assert.throws(()=>qualifiedSeededReadiness([row,invalid],{strict:true}),/runtime evidence/);
+  assert.deepEqual(qualifiedSeededReadiness([row,bad,missing]),[row,missing]);
+  assert.deepEqual(await httpReadinessObservations({getMetadata:()=>null},null,[],[row,bad,missing]),[row,missing]);
+});

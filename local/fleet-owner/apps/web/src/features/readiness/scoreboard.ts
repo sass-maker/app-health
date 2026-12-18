@@ -1110,14 +1110,13 @@ export function compareAssessments(
                 ? 'increased'
                 : delta < 0
                   ? 'decreased'
-                  : JSON.stringify([previous?.confidence, previous?.reason, previous?.evidence]) !==
-                      JSON.stringify([next?.confidence, next?.reason, next?.evidence])
+                  : JSON.stringify(previous&&readingKey(previous)) !== JSON.stringify(next&&readingKey(next))
                     ? 'evidence_updated'
                     : 'unchanged'
               : previous?.status === 'unknown' && next?.status === 'estimated'
                 ? 'newly_assessed'
                 : previous?.status === next?.status
-                  ? 'unchanged'
+                  ? JSON.stringify(previous&&readingKey(previous)) === JSON.stringify(next&&readingKey(next)) ? 'unchanged' : 'evidence_updated'
                   : 'unassessed';
       return {
         id: `${id}:${category}`,

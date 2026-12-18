@@ -74,6 +74,10 @@ export class WorkspaceStore {
   private async readRecovery(key:string):Promise<SavedWorkspace>{
     try{return await this.readLocal(key);}catch(error){if(error instanceof StoredDataError)throw error;return {revision:0,data:emptyWorkspace()};}
   }
+  private readRaw(key:string):Promise<unknown> {
+    const db=this.db;if(!db)return Promise.resolve(undefined);
+    return new Promise((resolve,reject)=>{const tx=db.transaction('workspace','readonly'),request=tx.objectStore('workspace').get(key);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+  }
   private readLocal(key='current'): Promise<SavedWorkspace> {
     const db = this.db;
     if (!db) return Promise.resolve({ revision: 0, data: emptyWorkspace() });
@@ -145,6 +149,8 @@ export class WorkspaceStore {
           &&!results.some(record=>record.data&&JSON.stringify(record.data)===JSON.stringify(value.data)))results.push({label,data:value.data});
       }catch(error){if(error instanceof StoredDataError)results.push({label,raw:error.raw});}
     }
+    const archived=await this.readRaw('cloud-recoveries-v2').catch(()=>undefined);
+    if(Array.isArray(archived))for(const raw of archived)results.push({label:'Earlier incompatible cloud cache',raw});
     return results;
   }
   private cache(next: SavedWorkspace): Promise<SavedWorkspace> {
@@ -157,8 +163,20 @@ export class WorkspaceStore {
       const current = store.get('cloud-current');
       current.onsuccess = () => {
         const previous = current.result;
-        if(previous&&Number.isSafeInteger(previous.revision)&&previous.revision>next.revision){
-          try{result={revision:previous.revision,data:validateWorkspace(previous.data)};return;}catch{/* Replace an invalid browser cache with validated cloud data. */}
+        if(previous){
+          try{
+            if(!Number.isSafeInteger(previous.revision)||previous.revision<0)throw new Error('Invalid cache revision');
+            const data=validateWorkspace(previous.data);
+            if(previous.revision>next.revision){result={revision:previous.revision,data};return;}
+          }catch{
+            if(Number.isSafeInteger(previous.revision)&&previous.revision>next.revision)return;
+            const archived=store.get('cloud-recoveries-v2');
+            archived.onsuccess=()=>{
+              const records=Array.isArray(archived.result)?archived.result:archived.result===undefined?[]:[archived.result];
+              store.put([...records,previous],'cloud-recoveries-v2');store.put(next,'cloud-current');
+            };
+            return;
+          }
         }
         store.put(next,'cloud-current');
       };

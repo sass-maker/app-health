@@ -267,10 +267,14 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
     } else if(family==='sitemap-inventory'){
       Object.assign(copy,inventorySummary(target,record));
     } else if(family==='seo-audit'){
-      if(record.url!==target.url||typeof record.reachable!=='boolean'||!['pass','fail','warn'].every(key=>Number.isSafeInteger(record[key])&&numeric(record[key],0,1000))
-        ||record.pass+record.fail+record.warn<1||record.pass+record.fail+record.warn>1000)throw new Error('Invalid SEO audit observations');
-      const checks=(rows,count)=>Array.isArray(rows)&&(count===0?rows.length===0:rows.length>0)&&rows.length<=Math.min(count,100)&&new Set(rows).size===rows.length&&rows.every(id=>typeof id==='string'&&/^[a-z][a-z0-9.:-]{0,99}$/i.test(id));
-      if(!checks(record.failedChecks,record.fail)||!checks(record.warningChecks,record.warn)||record.reachable===record.failedChecks.includes('fetch'))throw new Error('Invalid SEO audit checks');
+      if(record.url!==target.url||typeof record.reachable!=='boolean'||!['pass','fail','warn'].every(key=>Number.isSafeInteger(record[key])&&numeric(record[key],0,15)))throw new Error('Invalid SEO audit observations');
+      const failures=new Set(['title','meta-description','canonical','og:title','og:description','og:image','twitter:card','json-ld','h1','h2','img-alt','ssr-leak','broken-links']);
+      const warnings=new Set(['title','meta-description','hreflang','json-ld','h1','h2','word-count']);
+      const checks=(rows,count,allowed)=>Array.isArray(rows)&&rows.length===count&&new Set(rows).size===rows.length&&rows.every(id=>allowed.has(id));
+      if(record.reachable){
+        if(record.pass+record.fail+record.warn!==15||!checks(record.failedChecks,record.fail,failures)||!checks(record.warningChecks,record.warn,warnings)
+          ||record.failedChecks.some(id=>record.warningChecks.includes(id)))throw new Error('Invalid SEO audit checks');
+      }else if(record.pass!==0||record.fail!==1||record.warn!==0||!checks(record.failedChecks,1,new Set(['fetch']))||!checks(record.warningChecks,0,warnings))throw new Error('Invalid SEO audit checks');
       Object.assign(copy,{pass:record.pass,fail:record.fail,warn:record.warn,reachable:record.reachable,failedChecks:record.failedChecks,warningChecks:record.warningChecks});
     } else {
       if (record.url !== target.url) throw new Error('Invalid Lighthouse URL attribution');

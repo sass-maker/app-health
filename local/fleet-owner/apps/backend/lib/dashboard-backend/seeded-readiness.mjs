@@ -1,10 +1,11 @@
+import { canonicalTimestamp,CLOCK_TOLERANCE_MS } from './measurement-contract.mjs';
 import { canonicalJson } from '../store-snapshot.mjs';
 
 const browserSource='app-health.browser-report';
 const browserMetrics=new Set(['monthly-browser-proxy','high-intent-events']);
 const text=value=>typeof value==='string'&&value.trim().length>0;
 const identity=row=>`${row.projectId}\0${row.source}\0${row.id}`;
-const time=row=>Number.isFinite(Date.parse(row.observedAt))?Date.parse(row.observedAt):null;
+const time=row=>canonicalTimestamp(row.observedAt)?Date.parse(row.observedAt):null;
 
 // Keep the source artifact intact; only qualified latest readings enter the live projection.
 export function qualifiedSeededReadiness(rows,{strict=false}={}){
@@ -15,7 +16,10 @@ export function qualifiedSeededReadiness(rows,{strict=false}={}){
       if(strict)throw new Error('Invalid hosted runtime evidence payload');continue;
     }
     if(row.source!==browserSource){other.push(row);continue;}
-    const key=`${identity(row)}\0${time(row)??'unknown'}`;
+    const observedAt=time(row);
+    const valid=row.value===null&&row.observedAt===null||Number.isSafeInteger(row.value)&&row.value>=0&&observedAt!==null&&observedAt<=Date.now()+CLOCK_TOLERANCE_MS;
+    if(!valid){if(strict)throw new Error('Invalid hosted runtime evidence payload');continue;}
+    const key=`${identity(row)}\0${observedAt??'unknown'}`;
     if(browser.has(key)&&canonicalJson(browser.get(key))!==canonicalJson(row)){
       if(strict)throw new Error('Conflicting seeded browser metric identity');conflicts.add(key);
     }else browser.set(key,row);
