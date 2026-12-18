@@ -962,13 +962,20 @@ function validateAssessment(input: unknown): asserts input is Assessment {
 
 // Stable across object-key order and lever follow-ups. Only an assessment import
 // creates a new score version; ordinary cadence actions never manufacture one.
+function canonicalAudit(value:unknown):unknown{
+  if(Array.isArray(value))return value.map(canonicalAudit);
+  if(isObject(value))return Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonicalAudit(value[key])]));
+  return value;
+}
 function readingKey(s: ScoreReading) {
   return [
     s.status,
     s.value,
     s.confidence,
     s.reason,
-    s.evidence.map((e) => [e.source, e.date, e.note]),
+    s.evidence.map((e) => [e.source, e.date, e.note,e.sha256??null]),
+    s.originalValue??null,
+    canonicalAudit(s.confidenceAudit??null),
   ];
 }
 function assessmentKey(a: Assessment) {

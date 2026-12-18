@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   emptyWorkspace,
   collectionDue,
+  captureRecovery,
+  backupText,
+  readBackup,
   appleSearchUrl,
   removeProject,
   importSummary,
@@ -18,7 +21,7 @@ import {
   SaveError,
   withDraftGuard,
 } from '../../src/features/app-store/persistence.ts';
-import { ConflictError, StoredDataError, CloudWorkspaceUnavailable, WorkspaceStore } from '../../src/features/app-store/storage.ts';
+import { ConflictError, StoredDataError, CloudWorkspaceUnavailable, WorkspaceStore, type SavedWorkspace } from '../../src/features/app-store/storage.ts';
 const now = '2026-10-25T10:00:00.000Z';
 const app: App = {
   id: '1',
@@ -301,7 +304,8 @@ test('empty production workspace exposes browser migration without claiming a cl
     await assert.rejects(client.read(),(error:unknown)=>error instanceof CloudWorkspaceUnavailable&&error.recovery?.drafts[0].name==='Original');
     unavailable=false;
     stub.readLocal=async()=>{throw new StoredDataError('unsupported',{revision:3,data:{version:99}});};
-    await assert.rejects(client.read(),(error:unknown)=>error instanceof StoredDataError&&JSON.stringify(error.raw).includes('99'));
+    const invalid=await client.read();assert.equal(invalid.invalidBrowser,true);assert.equal(invalid.revision,0);
+    assert.ok((await client.recoveryVersions()).some(copy=>JSON.stringify(copy.raw).includes('99')));
   }finally{client.close();}
 });
 
@@ -319,4 +323,41 @@ test('newer evidence and changed cadence prevent unnecessary automatic refresh',
   assert.equal(collectionDue(data,current,Date.parse(fetchedAt)),true);
   assert.equal(collectionDue(withCapture,current,Date.parse(fetchedAt)+3600000),false);
   assert.equal(collectionDue(withCapture,{...current,cadenceHours:0},Date.parse(fetchedAt)+100*3600000),false);
+});
+
+
+test('a completed capture has an importable recovery after concurrent project deletion',()=>{
+  const observation={id:'obs',key,sourceUrl:appleSearchUrl(key),fetchedAt:now,apps:[app]};
+  const attempt={id:'attempt',projectId:project.id,key,at:now,status:'success' as const,observationId:'obs',cache:'miss' as const};
+  const recovered=captureRecovery(emptyWorkspace(),project,observation,attempt);
+  const imported=readBackup(backupText(recovered));assert.equal(imported.projects[0].id,project.id);assert.equal(imported.attempts[0].projectId,project.id);assert.equal(imported.observations[0].id,observation.id);
+});
+
+
+test('a delayed cloud read returns the newest validated cached App Store revision',async t=>{
+  const records=new Map<string,unknown>();
+  const db={close(){},transaction(){const tx:any={error:null};tx.objectStore=()=>({get(key:string){const req:any={};queueMicrotask(()=>{req.result=records.get(key);req.onsuccess?.();queueMicrotask(()=>tx.oncomplete?.());});return req;},put(value:unknown,key:string){records.set(key,value);return {};}});return tx;}};
+  const store=new WorkspaceStore(db as unknown as IDBDatabase,true);
+  const previous=base(),latest={...base(),drafts:[{...draft,name:'newer'}]};let release!:(response:Response)=>void;let calls=0;
+  const delayed=new Promise<Response>(resolve=>{release=resolve;});
+  t.mock.method(globalThis,'fetch',async()=>++calls===1?delayed:Response.json({revision:2,raw:JSON.stringify(latest)}));
+  try{
+    const pending=store.read();while(calls===0)await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal((await store.read()).revision,2);
+    release(Response.json({revision:1,raw:JSON.stringify(previous)}));
+    assert.equal((await pending).data.drafts[0].name,'newer');
+  }finally{store.close();}
+});
+
+test('invalid original App Store copy remains recoverable while explicit cloud initialization succeeds',async t=>{
+  const store=new WorkspaceStore(null,true);
+  const invalid={revision:7,data:{version:99}};
+  (store as unknown as {readLocal:(key?:string)=>Promise<SavedWorkspace>}).readLocal=async key=>{if(key==='current')throw new StoredDataError('invalid',invalid);return {revision:0,data:emptyWorkspace()};};
+  let writes=0;t.mock.method(globalThis,'fetch',async(_url,init)=>{if(init?.method==='PUT'){writes++;return Response.json({revision:1});}return Response.json({revision:0,raw:null});});
+  try{
+    const opened=await store.read();assert.equal(opened.invalidBrowser,true);assert.equal(opened.revision,0);
+    await assert.rejects(store.write(base(),0),StoredDataError);assert.equal(writes,0);
+    assert.equal((await store.write(base(),0,true)).revision,1);assert.equal(writes,1);
+    assert.ok((await store.recoveryVersions()).some(copy=>JSON.stringify(copy.raw)===JSON.stringify(invalid)));
+  }finally{store.close();}
 });

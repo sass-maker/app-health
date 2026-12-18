@@ -60,10 +60,10 @@ async function access(key: string, raw?: string, migrate = false): Promise<strin
 /** Migrate a validated legacy copy once. Keep the original as a recovery copy. */
 async function readLocalWorkspaceStore(
   key: string
-): Promise<{ raw: string | null; available: boolean }> {
+): Promise<{ raw: string | null; available: boolean; localRevision?:string|null }> {
   try {
     const saved = await access(key);
-    if (saved !== null) return { raw: saved, available: true };
+    if (saved !== null) return { raw: saved, available: true,localRevision:saved };
     let legacy: string | null = null;
     try {
       legacy = localStorage.getItem(key);
@@ -72,10 +72,10 @@ async function readLocalWorkspaceStore(
     }
     if (legacy) {
       let normalized:string;
-      try{normalized=JSON.stringify(parseWorkspace(legacy));}catch{return {raw:legacy,available:true};}
-      return { raw: await access(key, normalized, true), available: true };
+      try{normalized=JSON.stringify(parseWorkspace(legacy));}catch{return {raw:legacy,available:true,localRevision:null};}
+      const migrated=await access(key,normalized,true);return {raw:migrated,available:true,localRevision:migrated};
     }
-    return { raw: null, available: true };
+    return { raw:null,available:true,localRevision:null };
   } catch (error) {
     // Do not silently replace a primary history store with an older legacy copy.
     // A readable legacy copy can still be inspected/exported if storage is denied.
@@ -89,7 +89,7 @@ async function readLocalWorkspaceStore(
   }
 }
 
-export type ScoreboardStored={raw:string|null;available:boolean;revision?:number;cloudPending?:boolean;recoveries?:string[];invalidRaw?:string};
+export type ScoreboardStored={raw:string|null;available:boolean;revision?:number;localRevision?:string|null;cloudPending?:boolean;recoveries?:string[];invalidRaw?:string;browserRecoveryOnly?:boolean};
 async function cloudCache(key:string,next?:OwnerWorkspace):Promise<OwnerWorkspace|null>{
   const db=await database();
   try{return await new Promise((resolve,reject)=>{
@@ -111,9 +111,10 @@ async function cloudCache(key:string,next?:OwnerWorkspace):Promise<OwnerWorkspac
 export async function readWorkspaceStore(key:string):Promise<ScoreboardStored>{
   const local=await readLocalWorkspaceStore(key);
   const prior=await access(`${key}:recovery`).catch(()=>null);
-  if(!ownerWorkspaceHosted())return {...local,recoveries:prior?[prior]:[]};
+  let originalLegacy:string|null=null;try{originalLegacy=localStorage.getItem(key);}catch{/* Legacy storage may be unavailable. */}
+  if(!ownerWorkspaceHosted())return {...local,recoveries:[...new Set([prior,originalLegacy].filter((raw):raw is string=>raw!==null&&raw!==local.raw))]};
   const legacyCache=await access(`${key}:cloud-cache`).catch(()=>null);
-  const copies=[...new Set([local.raw,prior,legacyCache].filter((value):value is string=>value!==null))];
+  const copies=[...new Set([local.raw,prior,legacyCache,originalLegacy].filter((value):value is string=>value!==null))];
   let remote:OwnerWorkspace;
   try{remote=await readOwnerWorkspace('scoreboard');}
   catch{
@@ -125,15 +126,16 @@ export async function readWorkspaceStore(key:string):Promise<ScoreboardStored>{
   if(cache&&cache.revision>remote.revision)remote=cache;
   if(remote.raw!==null){
     try{parseCloudWorkspace(remote.raw,true);}
-    catch{return {raw:null,available:true,revision:remote.revision,invalidRaw:remote.raw,recoveries:[...new Set([...copies,remote.raw])]};}
+    catch{return {raw:null,available:true,revision:remote.revision,invalidRaw:remote.raw,recoveries:[...new Set([...copies,remote.raw,...(cache?.raw?[cache.raw]:[])])]};}
     const latest=await cloudCache(key,remote).catch(()=>null);
     if(latest&&latest.revision>remote.revision)remote=latest;
   }
+  if(remote.revision===0&&local.raw!==null){try{parseCloudWorkspace(local.raw);}catch{return {raw:null,available:true,revision:0,browserRecoveryOnly:true,invalidRaw:local.raw,recoveries:copies};}}
   return {raw:remote.raw??local.raw,available:true,revision:remote.revision,cloudPending:remote.revision===0&&local.raw!==null,
     recoveries:copies.filter(raw=>raw!==remote.raw)};
 }
 
-export async function writeWorkspaceStore(key:string,workspace:ScoreWorkspace,revision?:number,allowMigration=false){
+export async function writeWorkspaceStore(key:string,workspace:ScoreWorkspace,revision?:number,allowMigration=false,expectedLocalRevision?:string|null){
   const raw=JSON.stringify(workspace);
   if(ownerWorkspaceHosted()){
     if(revision===undefined)throw new Error('Read the private cloud workspace before saving.');
@@ -142,9 +144,20 @@ export async function writeWorkspaceStore(key:string,workspace:ScoreWorkspace,re
     const confirmed=await writeOwnerWorkspace('scoreboard',raw,revision);
     try{await cloudCache(key,{revision:confirmed,raw});}catch{/* Confirmed cloud save remains durable. */}
   }else{
-    const existing=await access(key);
-    if(existing!==null){try{parseWorkspace(existing);}catch{await access(`${key}:recovery`,existing,true);}}
-    await access(key,raw);
+    const db=await database();
+    try{await new Promise<void>((resolve,reject)=>{
+      const transaction=db.transaction(STORE,'readwrite'),store=transaction.objectStore(STORE),request=store.get(key);
+      let conflict=false;
+      request.onsuccess=()=>{
+        const previous=typeof request.result==='string'?request.result:null;
+        if(expectedLocalRevision!==undefined&&previous!==expectedLocalRevision){conflict=true;transaction.abort();return;}
+        if(previous!==null){try{parseWorkspace(previous);}catch{store.put(previous,`${key}:recovery`);}}
+        store.put(raw,key);
+      };
+      transaction.oncomplete=()=>resolve();
+      transaction.onerror=()=>reject(transaction.error??new Error('Browser workspace save failed'));
+      transaction.onabort=()=>reject(conflict?new Error('Another tab saved changes. Preview again before replacing history.'):transaction.error??new Error('Browser restore interrupted'));
+    });}finally{db.close();}
   }
   // Only a non-sensitive invalidation token goes into localStorage. Private
   // assessments live in IndexedDB, avoiding localStorage's small history quota.

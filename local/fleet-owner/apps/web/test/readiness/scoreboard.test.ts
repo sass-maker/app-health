@@ -977,3 +977,42 @@ it('ordered cloud cache cannot regress on a delayed GET and exposes incompatible
     offline=false;invalid=true;const broken=await readWorkspaceStore('fixture');expect(broken.revision).toBe(3);expect(broken.invalidRaw).toBe('{"schemaVersion":999}');expect(broken.recoveries).toContain(broken.invalidRaw);
   }finally{vi.unstubAllGlobals();}
 });
+
+
+it('assessment history retains distinct confidence audit and SHA metadata',()=>{
+  const baseline=createWorkspace(fixture());
+  const enriched=structuredClone(baseline.snapshot);
+  enriched.projects[0].scores.product.confidenceAudit={assessedAt:'2026-10-22',remainingHighConfidenceGates:{effort:['new gate']}};
+  enriched.projects[0].scores.product.evidence[0].sha256='b'.repeat(64);
+  const history=assessmentHistory(addAssessmentHistory(baseline,createWorkspace(enriched)));
+  expect(history).toHaveLength(2);
+  expect(history.some(record=>record.projects[0].scores.product.evidence[0].sha256==='b'.repeat(64))).toBe(true);
+});
+
+it('invalid browser copy remains raw recovery while empty cloud can be explicitly initialized',async()=>{
+  const invalid='{"schemaVersion":999,"unrecognized":true}',workspace=createWorkspace(fixture());
+  vi.stubGlobal('document',{querySelector:()=>({getAttribute:()=> 'production'})});
+  vi.stubGlobal('localStorage',{getItem:()=>invalid,setItem:()=>{}});
+  const network=vi.fn(async(_url,init)=>init?.method==='PUT'?Response.json({revision:1}):Response.json({revision:0,raw:null}));
+  vi.stubGlobal('fetch',network);
+  try{
+    const read=await readWorkspaceStore('fixture');expect(read.browserRecoveryOnly).toBe(true);expect(read.cloudPending).toBeUndefined();expect(read.recoveries).toContain(invalid);
+    await expect(writeWorkspaceStore('fixture',workspace,0)).rejects.toThrow(/existing browser copy/);
+    await writeWorkspaceStore('fixture',workspace,0,true);
+    expect(network.mock.calls.filter(([,init])=>init?.method==='PUT')).toHaveLength(1);
+  }finally{vi.unstubAllGlobals();}
+});
+
+it('local destructive writes compare the exact persisted source inside a transaction',async()=>{
+  const workspace=createWorkspace(fixture()),original=JSON.stringify(workspace),records=new Map<string,unknown>([['fixture',original]]);
+  const db={close(){},transaction(){let aborted=false;const tx:any={error:null,abort(){aborted=true;queueMicrotask(()=>tx.onabort?.());}};
+    tx.objectStore=()=>({get(key:string){const request:any={};queueMicrotask(()=>{request.result=records.get(key);request.onsuccess?.();queueMicrotask(()=>{if(!aborted)tx.oncomplete?.();});});return request;},put(value:unknown,key:string){records.set(key,value);return {};}});return tx;}};
+  vi.stubGlobal('indexedDB',{open(){const request:any={result:db};queueMicrotask(()=>request.onsuccess?.());return request;}});
+  vi.stubGlobal('document',{querySelector:()=>null});vi.stubGlobal('localStorage',{getItem:()=>null,setItem:()=>{}});
+  try{
+    const opened=await readWorkspaceStore('fixture');expect(opened.localRevision).toBe(original);
+    const newer=JSON.stringify({...workspace,updatedAt:'2026-10-25T00:00:00.000Z'});records.set('fixture',newer);
+    await expect(writeWorkspaceStore('fixture',workspace,undefined,false,opened.localRevision)).rejects.toThrow(/Another tab/);
+    expect(records.get('fixture')).toBe(newer);
+  }finally{vi.unstubAllGlobals();}
+});

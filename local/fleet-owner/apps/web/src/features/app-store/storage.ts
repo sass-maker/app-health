@@ -14,7 +14,7 @@ export class CloudWorkspaceUnavailable extends Error {
   readonly recovery:Workspace|null;
   constructor(recovery: Workspace|null){super('Private cloud workspace is unavailable. A browser recovery copy may be older.');this.recovery=recovery;}
 }
-export type SavedWorkspace = { revision: number; data: Workspace; cloudPending?:boolean };
+export type SavedWorkspace = { revision: number; data: Workspace; cloudPending?:boolean; invalidBrowser?:boolean };
 export type BrowserRecovery = { label:string; data?:Workspace; raw?:unknown };
 const DB = 'site-health-app-store-seo';
 export class WorkspaceStore {
@@ -55,14 +55,15 @@ export class WorkspaceStore {
     try {
       const remote = await readOwnerWorkspace('app-store');
       if (remote.raw === null) {
-        const local = await this.readRecovery('current');
-        return { revision: 0, data: local.data,cloudPending:local.revision>0 };
+        const confirmed=await this.readRecovery('cloud-current').catch(()=>({revision:0,data:emptyWorkspace()}));
+        if(confirmed.revision>0)return confirmed;
+        try{const local=await this.readRecovery('current');return {revision:0,data:local.data,cloudPending:local.revision>0};}
+        catch(error){if(error instanceof StoredDataError)return {revision:0,data:emptyWorkspace(),invalidBrowser:true};throw error;}
       }
       let data:Workspace;
       try{data=validateWorkspace(JSON.parse(remote.raw));}catch(error){throw new StoredDataError(error,remote.raw);}
       const current={revision:remote.revision,data};
-      await this.cache(current).catch(() => { /* Private cloud remains available. */ });
-      return current;
+      return await this.cache(current).catch(()=>current);
     } catch (error) {
       if(error instanceof StoredDataError)throw error;
       const cached=await this.readRecovery('cloud-current');
@@ -81,6 +82,7 @@ export class WorkspaceStore {
       const r = tx.objectStore('workspace').get(key);
       r.onsuccess = () => {
         try {
+          if(r.result&&(!Number.isSafeInteger(r.result.revision)||r.result.revision<0))throw new Error('Invalid saved revision');
           resolve(
             r.result
               ? { revision: r.result.revision, data: validateWorkspace(r.result.data) }
@@ -98,9 +100,9 @@ export class WorkspaceStore {
     if (this.hosted) {
       if(revision===0&&!allowMigration&&(await this.readRecovery('current')).revision>0)throw new Error('Explicitly upload the existing browser workspace before making changes.');
       const next = { revision: await writeOwnerWorkspace('app-store', JSON.stringify(valid), revision), data: valid };
-      await this.cache(next).catch(() => { /* The confirmed cloud save is durable. */ });
-      this.channel?.postMessage(next.revision);
-      return next;
+      const latest=await this.cache(next).catch(()=>next);
+      this.channel?.postMessage(latest.revision);
+      return latest;
     }
     const db = this.db;
     if (!db) throw new Error('Browser storage unavailable');
@@ -145,19 +147,22 @@ export class WorkspaceStore {
     }
     return results;
   }
-  private cache(next: SavedWorkspace): Promise<void> {
+  private cache(next: SavedWorkspace): Promise<SavedWorkspace> {
     const db = this.db;
-    if (!db) return Promise.resolve();
+    if (!db) return Promise.resolve(next);
     return new Promise((resolve, reject) => {
+      let result=next;
       const transaction = db.transaction('workspace', 'readwrite');
       const store = transaction.objectStore('workspace');
       const current = store.get('cloud-current');
       current.onsuccess = () => {
         const previous = current.result;
-        if(previous&&previous.revision>next.revision)return;
+        if(previous&&Number.isSafeInteger(previous.revision)&&previous.revision>next.revision){
+          try{result={revision:previous.revision,data:validateWorkspace(previous.data)};return;}catch{/* Replace an invalid browser cache with validated cloud data. */}
+        }
         store.put(next,'cloud-current');
       };
-      transaction.oncomplete = () => resolve();
+      transaction.oncomplete = () => resolve(result);
       transaction.onabort = () => reject(transaction.error ?? new Error('Cache write interrupted'));
       transaction.onerror = () => reject(transaction.error ?? new Error('Cache write failed'));
     });

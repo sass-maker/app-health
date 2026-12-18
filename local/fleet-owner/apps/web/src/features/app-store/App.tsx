@@ -10,8 +10,10 @@ import {
   auditDraft,
   backupText,
   cell,
+  captureRecovery,
   latestSuccessfulCapture,
   collectionDue,
+  validateWorkspace,
   COUNTRIES,
   emptyWorkspace,
   estimates,
@@ -104,6 +106,8 @@ export default function ResearchApp() {
   const [cloudRecovery,setCloudRecovery]=useState<Workspace|null>(null);
   const [browserRecoveries,setBrowserRecoveries]=useState<BrowserRecovery[]>([]);
   const [cloudPending,setCloudPending]=useState(false);
+  const [invalidBrowser,setInvalidBrowser]=useState(false);
+  const [extraRecovery,setExtraRecovery]=useState<Workspace|null>(null);
   const importRevision=useRef<number|null>(null);
   const backupSelection=useRef(0);
   const deleteDialog = useRef<HTMLDialogElement | null>(null);
@@ -163,10 +167,11 @@ export default function ResearchApp() {
         setWorkspace(current.data);
         setProjectId(current.data.projects[0]?.id ?? '');
         setCloudPending(current.cloudPending===true);
-        setStorageState(current.cloudPending?'Browser copy · upload pending':ownerWorkspaceHosted()?(current.revision>0?'Saved in private cloud':'Private cloud ready · no workspace yet'):'Saved on this browser');
+        setInvalidBrowser(current.invalidBrowser===true);
+        setStorageState(current.invalidBrowser?'Invalid browser copy · restore backup':current.cloudPending?'Browser copy · upload pending':ownerWorkspaceHosted()?(current.revision>0?'Saved in private cloud':'Private cloud ready · no workspace yet'):'Saved on this browser');
         const copies=await s.recoveryVersions(current.data);
         if(alive)setBrowserRecoveries(copies);
-        unsubscribe = s.subscribe(() => {
+        const refreshSaved=()=>{
           void saving.current.then(async () => {
             try {
               const latest = await s.read();
@@ -174,6 +179,7 @@ export default function ResearchApp() {
                 saved.current = latest;
                 setWorkspace(latest.data);
                 setCloudPending(latest.cloudPending===true);
+                setInvalidBrowser(latest.invalidBrowser===true);
                 if(ownerWorkspaceHosted())setStorageState('Saved in private cloud');
                 setNotice('Workspace updated from another tab or device.');
               }
@@ -181,7 +187,9 @@ export default function ResearchApp() {
               setError(message(e));
             }
           });
-        });
+        };
+        unsubscribe=s.subscribe(refreshSaved);
+        if(s.hosted)refreshSaved();
       })
       .catch((e) => {
         if (alive) {
@@ -226,7 +234,7 @@ export default function ResearchApp() {
       if(saveRecoveryRef.current)throw new Error('Export unsaved recovery and reload before making further changes.');
       if(options.expectedRevision!==undefined&&saved.current.revision!==options.expectedRevision)throw new Error('Workspace changed after preview. Review the updated workspace before retrying.');
       if(ownerWorkspaceHosted()&&!store.current)throw new Error('Private cloud workspace unavailable. Reload before editing or deleting data.');
-      if(saved.current.cloudPending&&!options.allowMigration)throw new Error('Explicitly upload the existing browser workspace before making changes.');
+      if((saved.current.cloudPending||saved.current.invalidBrowser)&&!options.allowMigration)throw new Error('Explicitly upload the existing browser workspace before making changes.');
       if (store.current) {
         setStorageState('Saving…');
         try {
@@ -239,7 +247,7 @@ export default function ResearchApp() {
           if (requestedCaptures > result.data.observations.length) setRetentionNotice(`${requestedCaptures - result.data.observations.length} oldest captures were trimmed to keep this workspace within 120 captures / 12 MB. Export a backup to keep a separate archive.`);
           saved.current = result;
           setWorkspace(result.data);
-          setCloudPending(false);
+          setCloudPending(false);setInvalidBrowser(false);
           setStorageState(ownerWorkspaceHosted() ? 'Saved in private cloud' : 'Saved on this browser');
         } catch (error) {
           setStorageState('Save failed · recovery available');
@@ -340,13 +348,17 @@ export default function ResearchApp() {
       setError(message(e));
     }
   }
-  function addKeywords(text = keywords) {
+  async function addKeywords(text = keywords) {
     try {
       const added = parseKeywords(text);
       const joined = [...new Set([...(active?.keywords ?? []), ...added])];
       if (joined.length > 60) throw new Error('Keep at most 60 keywords per project.');
-      updateProject({ keywords: joined });
-      setKeywords('');
+      if(!active)throw new Error('Choose a project first.');
+      const projectId=active.id;
+      await change(data=>{const current=data.projects.find(project=>project.id===projectId);if(!current)throw new Error('Project was deleted.');
+        const next=[...new Set([...current.keywords,...added])];if(next.length>60)throw new Error('Keep at most 60 keywords per project.');
+        return {...data,projects:data.projects.map(project=>project.id===projectId?{...project,keywords:next,updatedAt:new Date().toISOString()}:project)};});
+      setKeywords(current=>current===text?'':current);
       setNotice(
         `${added.length} keyword ideas added. They have no observations until you collect them.`,
       );
@@ -356,7 +368,7 @@ export default function ResearchApp() {
   }
   async function collect(only?: SearchKey[],latestProject?:Project) {
     const p=latestProject??active;
-    if (!p || busy) return;
+    if (!p || busy || saveRecoveryRef.current || extraRecovery || invalidBrowser || cloudPending) return;
     setError('');
     setNotice('');
     const keys =
@@ -463,28 +475,23 @@ export default function ResearchApp() {
         cache: capture.cache,
       };
       try {
-        await change((data) => ({
-          ...data,
+        await change((data) => {
+          if(!data.projects.some(project=>project.id===p.id))throw new Error('Project was deleted during collection. Capture preserved for recovery.');
+          return {...data,
           observations: data.observations.some((o) => o.id === observation.id)
             ? data.observations
             : [...data.observations, observation],
           attempts: [...data.attempts, success],
-        }));
+        };});
         if (capture.cacheNotice) setNotice(capture.cacheNotice);
       } catch (saveError) {
-        const data=saveRecoveryRef.current??saved.current.data;
-        if (!(saveError instanceof SaveError)){
-          const recovery=retain({
-              ...data,
-              projects: data.projects.some((item) => item.id === p.id)
-                ? data.projects
-                : [...data.projects, p],
-              observations: data.observations.some((o) => o.id === observation.id)
-                ? data.observations
-                : [...data.observations, observation],
-              attempts: data.attempts.some(attempt=>attempt.id===success.id)?data.attempts:[...data.attempts, success],
-            });
-          saveRecoveryRef.current=recovery;setSaveRecovery(recovery);
+        const data=saveRecoveryRef.current??(saveError instanceof SaveError?saveError.recovery:saved.current.data);
+        try{
+          const recovery=captureRecovery(data,p,observation,success);saveRecoveryRef.current=recovery;setSaveRecovery(recovery);
+        }catch{
+          const separate=captureRecovery(emptyWorkspace(),p,observation,success);
+          setExtraRecovery(separate);
+          if(saveRecoveryRef.current){try{validateWorkspace(saveRecoveryRef.current);}catch{setRawRecovery(saveRecoveryRef.current);saveRecoveryRef.current=null;setSaveRecovery(null);}}
         }
         setError(
           `Apple returned a valid capture, but workspace storage could not save it. Download the unsaved recovery below. ${message(saveError)}`,
@@ -530,7 +537,7 @@ export default function ResearchApp() {
     if (!imported || !(await draftGuard.current())) return;
     try {
       if(ownerWorkspaceHosted()&&importRevision.current!==saved.current.revision)throw new Error('Workspace changed after preview. Preview again before importing.');
-      await change(data=>importSummary(data,imported,importMode).workspace,{expectedRevision:importRevision.current??undefined,destructive:importMode==='replace'});
+      await change(data=>importSummary(data,imported,importMode).workspace,{expectedRevision:importRevision.current??undefined,destructive:importMode==='replace'||saved.current.invalidBrowser===true,allowMigration:saved.current.invalidBrowser===true});
       setProjectId(imported.projects[0]?.id ?? '');
       setChoosing(false);
       setSelection(null);
@@ -567,7 +574,7 @@ export default function ResearchApp() {
   const due=collectionDue(workspace,active);
   useEffect(() => {
     if (
-      !ready || saveRecovery!==null || cloudPending ||
+      !ready || saveRecovery!==null || cloudPending || invalidBrowser || extraRecovery!==null ||
       !active?.autoRefresh ||
       !active.cadenceHours ||
       !store.current ||
@@ -602,7 +609,7 @@ export default function ResearchApp() {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [ready, active?.id, active?.autoRefresh, active?.cadenceHours, active?.lastRunAt, busy, due, saveRecovery, cloudPending]);
+  }, [ready, active?.id, active?.autoRefresh, active?.cadenceHours, active?.lastRunAt, busy, due, saveRecovery, cloudPending, invalidBrowser,extraRecovery]);
   return (
     <div className="app-store-seo">
       <header className="feature-toolbar">
@@ -612,6 +619,8 @@ export default function ResearchApp() {
         })}>＋ New research</Button>
       </header>
       <div className="research-content">
+        {invalidBrowser&&<div className="alert error"><span>The original browser data could not be validated. It remains available for recovery; import a validated backup to initialize the empty cloud workspace.</span></div>}
+        {extraRecovery&&<div className="alert error"><span>A completed capture is available in its own recovery backup.</span><Button variant="outline" onClick={()=>download('app-store-capture-recovery.json',backupText(extraRecovery))}>Download capture recovery</Button></div>}
         {cloudPending&&<div className="alert"><span>This browser workspace has not yet been uploaded.</span><Button variant="outline" onClick={()=>void change(data=>data,{allowMigration:true})}>Save browser copy to private cloud</Button></div>}
         {cloudRecovery&&<div className="alert error"><span>The private cloud is unavailable. This validated browser copy may be older.</span><Button variant="outline" onClick={()=>download('app-store-cloud-recovery.json',backupText(cloudRecovery))}>Download recovery backup</Button></div>}
         {browserRecoveries.map((copy,index)=><div className="alert" key={index}><span>{copy.label} differs from the cloud workspace.</span><Button variant="outline" onClick={()=>download(`app-store-browser-recovery-${index+1}.json`,copy.data?backupText(copy.data):JSON.stringify(copy.raw,null,2))}>Download recovery</Button></div>)}
