@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_from": "site-health/catalog/projects.json projects[].systems.probe (pnpm catalog:sync)",
+  "generated_from": "app-health/local/fleet-owner/catalog/projects.json projects[].systems.probe (pnpm catalog:sync)",
   "purpose": "Complete-response, read-only public GET journeys that App Health probes from scheduled vantages. Each journey is attributed to its catalog project.",
   "source_issue": "https://github.com/sass-maker/app-health/issues/175",
   "journeys": [
@@ -231,19 +231,6 @@
         "content_type": "text/html",
         "body_includes": [
           "<title>Calorie"
-        ],
-        "first_party_asset": false
-      }
-    },
-    {
-      "project": "setline",
-      "journey": "home",
-      "url": "https://setline.significanthobbies.com/",
-      "budget_ms": 3000,
-      "expect": {
-        "content_type": "text/html",
-        "body_includes": [
-          "<title>Setline"
         ],
         "first_party_asset": false
       }
