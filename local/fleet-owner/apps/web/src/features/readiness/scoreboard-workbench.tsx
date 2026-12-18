@@ -100,6 +100,7 @@ export function ScoreboardWorkbench({
   saved,
   hosted = false,
   cloudPending = false,
+  readOnly = false,
 }: {
   workspace: ScoreWorkspace;
   onChange: (fn: (current: ScoreWorkspace) => ScoreWorkspace) => void;
@@ -108,6 +109,7 @@ export function ScoreboardWorkbench({
   saved: boolean;
   hosted?: boolean;
   cloudPending?: boolean;
+  readOnly?: boolean;
 }) {
   const { snapshot } = workspace;
   const router = useRouter();
@@ -909,7 +911,7 @@ export function ScoreboardWorkbench({
           </NativeDisclosure>
           <footer className={styles.workspaceFooter}>
             <UiButton variant="outline" onClick={() => setSheet('review')}>
-              {saved ? (cloudPending?'Browser copy · upload pending':hosted ? 'Saved in private cloud' : 'Saved on this device') : 'Unsaved · export now'} · review & backup
+              {readOnly?(cloudPending?'Browser recovery copy · read-only preview':'Read-only production preview'):saved ? (cloudPending?'Browser copy · upload pending':hosted ? 'Saved in private cloud' : 'Saved on this device') : 'Unsaved · export now'} · review & backup
             </UiButton>
             <UiButton variant="outline" onClick={() => void copyFocus()}>
               <Link size={12} />

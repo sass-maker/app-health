@@ -1,4 +1,4 @@
-import { ownerWorkspaceHosted } from '../../lib/owner-workspace';
+import { ownerWorkspaceHosted,ownerWorkspaceReadOnly } from '../../lib/owner-workspace';
 import { NativeSelect, NativeDisclosure, NativeSummary, NativeProgress, NativeDialog } from '@saas-maker/ui/components/native-controls';
 import { Textarea as UiTextarea } from '@saas-maker/ui/components/textarea';
 import { Table as UiTable, TableHeader as UiTableHeader, TableRow as UiTableRow, TableHead as UiTableHead, TableBody as UiTableBody, TableCell as UiTableCell } from '@saas-maker/ui/components/table';
@@ -168,7 +168,7 @@ export default function ResearchApp() {
         setProjectId(current.data.projects[0]?.id ?? '');
         setCloudPending(current.cloudPending===true);
         setInvalidBrowser(current.invalidBrowser===true);
-        setStorageState(current.invalidBrowser?'Invalid browser copy · restore backup':current.cloudPending?'Browser copy · upload pending':ownerWorkspaceHosted()?(current.revision>0?'Saved in private cloud':'Private cloud ready · no workspace yet'):'Saved on this browser');
+        setStorageState(current.invalidBrowser?'Invalid browser recovery copy':current.cloudPending?(ownerWorkspaceReadOnly()?'Browser copy · read-only preview':'Browser copy · upload pending'):ownerWorkspaceReadOnly()?(current.revision>0?'Private cloud · read-only preview':'Private cloud preview · no saved workspace'):ownerWorkspaceHosted()?(current.revision>0?'Saved in private cloud':'Private cloud ready · no workspace yet'):'Saved on this browser');
         const copies=await s.recoveryVersions(current.data);
         if(alive)setBrowserRecoveries(copies);
         const refreshSaved=()=>{
@@ -180,7 +180,7 @@ export default function ResearchApp() {
                 setWorkspace(latest.data);
                 setCloudPending(latest.cloudPending===true);
                 setInvalidBrowser(latest.invalidBrowser===true);
-                if(ownerWorkspaceHosted())setStorageState('Saved in private cloud');
+                if(ownerWorkspaceHosted())setStorageState(ownerWorkspaceReadOnly()?'Private cloud · read-only preview':'Saved in private cloud');
                 setNotice('Workspace updated from another tab or device.');
               }
             } catch (e) {
@@ -231,6 +231,7 @@ export default function ResearchApp() {
   useEffect(refreshStatus, []);
   const change = (update:(data:Workspace)=>Workspace,options:{expectedRevision?:number;allowMigration?:boolean;destructive?:boolean}={}):Promise<void> => {
     const task = saving.current.then(async () => {
+      if(ownerWorkspaceReadOnly())throw new Error('Production preview is read-only until activation.');
       if(saveRecoveryRef.current)throw new Error('Export unsaved recovery and reload before making further changes.');
       if(options.expectedRevision!==undefined&&saved.current.revision!==options.expectedRevision)throw new Error('Workspace changed after preview. Review the updated workspace before retrying.');
       if(ownerWorkspaceHosted()&&!store.current)throw new Error('Private cloud workspace unavailable. Reload before editing or deleting data.');
@@ -276,6 +277,7 @@ export default function ResearchApp() {
   };
   async function findApp(event: React.FormEvent) {
     event.preventDefault();
+    if(ownerWorkspaceReadOnly()){setError('Production preview is read-only until activation.');return;}
     setError('');
     setResults(null);
     setSearched(false);
@@ -367,6 +369,7 @@ export default function ResearchApp() {
     }
   }
   async function collect(only?: SearchKey[],latestProject?:Project) {
+    if(ownerWorkspaceReadOnly()){setError('Production preview is read-only until activation.');return;}
     const p=latestProject??active;
     if (!p || busy || saveRecoveryRef.current || extraRecovery || invalidBrowser || cloudPending) return;
     setError('');
@@ -574,7 +577,7 @@ export default function ResearchApp() {
   const due=collectionDue(workspace,active);
   useEffect(() => {
     if (
-      !ready || saveRecovery!==null || cloudPending || invalidBrowser || extraRecovery!==null ||
+      ownerWorkspaceReadOnly() || !ready || saveRecovery!==null || cloudPending || invalidBrowser || extraRecovery!==null ||
       !active?.autoRefresh ||
       !active.cadenceHours ||
       !store.current ||
@@ -614,14 +617,15 @@ export default function ResearchApp() {
     <div className="app-store-seo">
       <header className="feature-toolbar">
         <span className="save-status" role="status"><i />{storageState}</span>
-        <Button variant="ghost" className="quiet" disabled={busy} onClick={() => void go(() => {
+        <Button variant="ghost" className="quiet" disabled={busy||ownerWorkspaceReadOnly()} onClick={() => void go(() => {
           setChoosing(true); setResults(null); setSearched(false);
         })}>＋ New research</Button>
       </header>
       <div className="research-content">
         {invalidBrowser&&<div className="alert error"><span>The original browser data could not be validated. It remains available for recovery; import a validated backup to initialize the empty cloud workspace.</span></div>}
         {extraRecovery&&<div className="alert error"><span>A completed capture is available in its own recovery backup.</span><Button variant="outline" onClick={()=>download('app-store-capture-recovery.json',backupText(extraRecovery))}>Download capture recovery</Button></div>}
-        {cloudPending&&<div className="alert"><span>This browser workspace has not yet been uploaded.</span><Button variant="outline" onClick={()=>void change(data=>data,{allowMigration:true})}>Save browser copy to private cloud</Button></div>}
+        {ownerWorkspaceReadOnly()&&<div className="alert" role="status">Production preview · read-only. Saved research and exports are available; editing and automatic collection become available after activation.</div>}
+        {cloudPending&&!ownerWorkspaceReadOnly()&&<div className="alert"><span>This browser workspace has not yet been uploaded.</span><Button variant="outline" onClick={()=>void change(data=>data,{allowMigration:true})}>Save browser copy to private cloud</Button></div>}
         {cloudRecovery&&<div className="alert error"><span>The private cloud is unavailable. This validated browser copy may be older.</span><Button variant="outline" onClick={()=>download('app-store-cloud-recovery.json',backupText(cloudRecovery))}>Download recovery backup</Button></div>}
         {browserRecoveries.map((copy,index)=><div className="alert" key={index}><span>{copy.label} differs from the cloud workspace.</span><Button variant="outline" onClick={()=>download(`app-store-browser-recovery-${index+1}.json`,copy.data?backupText(copy.data):JSON.stringify(copy.raw,null,2))}>Download recovery</Button></div>)}
         {rawRecovery !== null && (
@@ -675,7 +679,7 @@ export default function ResearchApp() {
           <div className="empty">
             <span className="eyebrow">{ownerWorkspaceHosted()?"PRIVATE CLOUD WORKSPACE":"LOCAL WORKSPACE"}</span>
             <h2>Opening your research…</h2>
-            <p>{ownerWorkspaceHosted()?"Saved observations sync to your private owner workspace.":"Your saved observations stay on this device."}</p>
+            <p>{ownerWorkspaceReadOnly()?"Browse your saved private cloud observations in the read-only preview.":ownerWorkspaceHosted()?"Saved observations sync to your private owner workspace.":"Your saved observations stay on this device."}</p>
           </div>
         ) : !active ? (
           <>

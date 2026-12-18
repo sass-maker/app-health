@@ -265,10 +265,11 @@ even if a token has the same audience. No R2 S3 credentials enter these jobs.
 
 ## Private browser workspace synchronization
 
-The active production owner origin provides exact same-origin GET and PUT routes
+The production owner origin provides exact same-origin GET and PUT routes
 at `/v1/owner-workspaces/scoreboard` and `/v1/owner-workspaces/app-store` (also under
-`/api/dashboard`). Both require the owner Access assertion and verified active
-production identity; PUT additionally requires the ordinary exact Origin and JSON
+`/api/dashboard`). Both require the owner Access assertion and verified production
+seed identity. The standby preview can read and export saved documents. PUT
+requires an activated writer in addition to the ordinary exact Origin and JSON
 checks. Documents use the existing client workspace validators, a 16 MiB encoded
 bound, revision-based conditional R2 writes and private identity-specific keys.
 Conflicts keep the current saved cloud document and expose the unsaved change for

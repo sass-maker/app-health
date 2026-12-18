@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ownerWorkspaceHosted,ownerWorkspaceReadOnly,readOwnerWorkspace,writeOwnerWorkspace } from '../../src/lib/owner-workspace';
 import { readWorkspaceStore, writeWorkspaceStore, workspacePin, localPinMatches } from '../../src/features/readiness/scoreboard-storage';
 import { isReadyLever, productQueueLever } from '../../src/features/readiness/portfolio-presentation';
 import {
@@ -1054,4 +1055,16 @@ it('local backup parsing rejects malformed optional evidence hashes before rende
   const workspace=createWorkspace(fixture());
   (workspace.snapshot.projects[0].scores.product.evidence[0] as {sha256?:unknown}).sha256={unexpected:true};
   expect(()=>parseWorkspace(JSON.stringify(workspace))).toThrow(/dated evidence/);
+});
+
+
+it('verified production preview uses cloud reads while client mutations fail before network requests',async()=>{
+  vi.stubGlobal('document',{querySelector:()=>({getAttribute:()=> 'production-read-only'})});
+  const fetcher=vi.fn(async()=>Response.json({revision:1,raw:'saved fixture'}));vi.stubGlobal('fetch',fetcher);
+  try{
+    expect(ownerWorkspaceHosted()).toBe(true);expect(ownerWorkspaceReadOnly()).toBe(true);
+    expect(await readOwnerWorkspace('scoreboard')).toEqual({revision:1,raw:'saved fixture'});
+    await expect(writeOwnerWorkspace('scoreboard','replacement',1)).rejects.toThrow(/read-only/);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  }finally{vi.unstubAllGlobals();}
 });

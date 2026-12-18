@@ -23,7 +23,7 @@ import {
   type ScoreWorkspace,
 } from './scoreboard';
 import { readWorkspaceStore, writeWorkspaceStore, workspacePin, localPinMatches, type WorkspacePin, type ScoreboardStored } from './scoreboard-storage';
-import { ownerWorkspaceHosted } from '../../lib/owner-workspace';
+import { ownerWorkspaceHosted,ownerWorkspaceReadOnly } from '../../lib/owner-workspace';
 
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : 'The workspace could not be updated.';
@@ -158,6 +158,7 @@ export function ProductScoreboard() {
       generation.current++;
       try {
         const hosted=ownerWorkspaceHosted();
+        if(ownerWorkspaceReadOnly())throw new Error('Production preview is read-only until activation.');
         if(hosted&&!savedRef.current)throw new Error('Export unsaved changes and reload before another cloud save.');
         const stored:ScoreboardStored=savedRef.current?await readWorkspaceStore(storageKey):{raw:null,available:false};
         if(hosted&&!stored.available){markSaved(false);throw new Error('Private cloud unavailable. Export the current workspace before retrying.');}
@@ -197,6 +198,7 @@ export function ProductScoreboard() {
     if(!file)return;
     const selection=++importSequence.current;
     try{
+      if(ownerWorkspaceReadOnly())throw new Error('Production preview is read-only until activation.');
       if(file.size>MAX_WORKSPACE_BYTES)throw new Error('Import is too large (maximum 64 MB).');
       const text=await file.text(),parsed:unknown=JSON.parse(text),hosted=ownerWorkspaceHosted();
       let stored=await readWorkspaceStore(storageKey);
@@ -246,7 +248,8 @@ export function ProductScoreboard() {
           {error}
         </p>
       )}
-      {cloudPending&&workspace&&<section className="mb-4 space-y-2 rounded-lg border p-3" role="status">
+      {ownerWorkspaceReadOnly()&&<p role="status" className="mb-4 rounded-lg border p-3 text-sm">Production preview · read-only. Saved data and exports are available; editing becomes available after activation.</p>}
+      {cloudPending&&workspace&&!ownerWorkspaceReadOnly()&&<section className="mb-4 space-y-2 rounded-lg border p-3" role="status">
         <p>This browser copy has not yet been uploaded to the private cloud workspace.</p>
         <Button onClick={()=>void updateWorkspace(()=>workspace,{pin:{revision:0,raw:null},allowMigration:true})}>Save browser copy to private cloud</Button>
       </section>}
@@ -333,6 +336,7 @@ export function ProductScoreboard() {
           }
           saved={saved}
           hosted={ownerWorkspaceHosted()}
+          readOnly={ownerWorkspaceReadOnly()}
           cloudPending={cloudPending}
         />
         </>
@@ -351,7 +355,7 @@ export function ProductScoreboard() {
               Import an earlier review to compare its original scores, inspect the evidence and pick
               the next lever. Your progress and outcomes stay with the review on this device.
             </p>
-            <Button className="mt-6" onClick={() => input.current?.click()}>
+            <Button className="mt-6" disabled={ownerWorkspaceReadOnly()} onClick={() => input.current?.click()}>
               <Upload />
               Import review or usage
             </Button>

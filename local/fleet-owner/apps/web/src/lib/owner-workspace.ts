@@ -1,8 +1,9 @@
 export type OwnerWorkspaceKind = 'scoreboard' | 'app-store';
 export type OwnerWorkspace = { revision: number; raw: string | null };
 
-export const ownerWorkspaceHosted = () => typeof document !== 'undefined'
-  && document.querySelector('meta[name="app-health-owner-workspaces"]')?.getAttribute('content') === 'production';
+const workspaceMode=()=>typeof document==='undefined'?null:document.querySelector('meta[name="app-health-owner-workspaces"]')?.getAttribute('content');
+export const ownerWorkspaceReadOnly=()=>workspaceMode()==='production-read-only';
+export const ownerWorkspaceHosted=()=>['production','production-read-only'].includes(workspaceMode()??'');
 
 function path(kind: OwnerWorkspaceKind) {
   return `/api/dashboard/v1/owner-workspaces/${kind}`;
@@ -20,6 +21,7 @@ export async function readOwnerWorkspace(kind: OwnerWorkspaceKind): Promise<Owne
 }
 
 export async function writeOwnerWorkspace(kind: OwnerWorkspaceKind, raw: string, expectedRevision: number): Promise<number> {
+  if(ownerWorkspaceReadOnly())throw new Error('Production preview is read-only until activation.');
   const response = await fetch(path(kind), { method: 'PUT', credentials: 'same-origin', cache: 'no-store',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision, raw }) });
   if (response.status === 409) throw new Error('Another device or tab saved changes. Export your unsaved changes, reload and reconcile before retrying.');

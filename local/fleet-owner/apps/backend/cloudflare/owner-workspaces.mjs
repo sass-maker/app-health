@@ -1,6 +1,6 @@
 import { parseCloudWorkspace } from '../../web/src/features/readiness/scoreboard.ts';
 import { validateWorkspace } from '../../web/src/features/app-store/domain.ts';
-import { ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
+import { ownerEnvironment,productionSeedMatches } from '../lib/hosted-owner-identity.mjs';
 import { jsonResponse, readJson } from './http.mjs';
 
 export const workspaceLimit = 16 * 1024 * 1024;
@@ -27,12 +27,14 @@ async function currentWorkspace(bucket, key, identity, kind) {
   return { revision: record.revision, raw: record.raw, object };
 }
 
-export async function ownerWorkspaceRoute(request, env, kind) {
+export async function ownerWorkspaceRoute(request, env, kind, runtime) {
   if (ownerEnvironment(env.OWNER_STORE_ID) !== 'production') return jsonResponse(404, { error: 'route not found' });
-  if (!await env.DASHBOARD.getByName(env.OWNER_STORE_ID).writerAvailable()) {
+  if (!['GET', 'PUT'].includes(request.method)) return jsonResponse(405, { error: 'method not allowed' });
+  // The outer owner route already verified the production seed identity. Only
+  // its explicitly read-only standby may read before the writer is activated.
+  if (!(request.method==='GET'&&env.SITE_HEALTH_WRITER_ROLE==='production-standby'&&productionSeedMatches(env,runtime))&&!await env.DASHBOARD.getByName(env.OWNER_STORE_ID).writerAvailable()) {
     return jsonResponse(503, { error: 'Production workspace is not activated' });
   }
-  if (!['GET', 'PUT'].includes(request.method)) return jsonResponse(405, { error: 'method not allowed' });
   const key = `owner-workspaces/${env.OWNER_STORE_ID}/${kind}.json`;
   const bucket = env.EVIDENCE;
   if (request.method === 'GET') {
