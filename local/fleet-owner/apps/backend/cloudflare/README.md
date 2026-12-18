@@ -358,7 +358,8 @@ Google inspection follow-up requires its own qualified provider collector.
 ## Production committed UI source evidence
 
 The weekly `fleet-production-ui-source.yml` workflow is enabled by
-`FLEET_PRODUCTION_UI_SOURCE=enabled` in the protected production environment.
+`FLEET_PRODUCTION_UI_SOURCE=enabled` as a repository-level variable. The job runs
+in the protected production environment.
 Its exact GitHub OIDC identity can access only the GET `ui-source/targets` and
 POST `ui-source/observations` suffixes of `/_internal/fleet-collectors`. Configure
 those exact machine paths independently of owner browser authentication. The
@@ -380,7 +381,8 @@ consumer repositories. It uses four concurrent scans, a 512 MiB per repository
 and 3 GiB aggregate metadata size budget, bounded subprocess time and output, and
 one weekly run. The exact App Health workflow commit is measured using the
 existing page-source audit and pinned parser. No provider keys or metered models
-are required. The 512 KiB exchange keeps the latest attempt and latest qualified
+are required. Uploads are limited to 512 KiB, and merged exchange and durable state to
+1,100,000 bytes. The exchange keeps the latest attempt and latest qualified
 per-project evidence, with an independent retained page audit. Failures retain
 previous values and their dates with explicit stale status. Measurements describe
 source call sites; runtime visual coverage remains a separate observation.

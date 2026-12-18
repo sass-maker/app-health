@@ -889,6 +889,9 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal(liveUi.hostedSource.resultCount,1);assert.equal(liveUi.projects[0].coverage.percent,50);
    const liveUiReadiness=await (await productionRequest('/v1/readiness')).json();
    assert.equal(liveUiReadiness.projects.find(row=>row.id==='fixture').uiLibrary.percent,50);
+   // The private exchange may be removed or damaged independently of the DO.
+   const uiExchange=await production.getR2Bucket('COLLECTOR_EXCHANGE');
+   await uiExchange.delete(`collectors/${productionId}/${productionSeed.digest}/ui-source-${uiManifestDigest}.json`);
    const failedAt=new Date().toISOString();
    assert.equal((await sendUi({...uiBatch,finishedAt:failedAt,rows:[{projectId:'fixture',observedAt:failedAt,status:'unavailable',reason:'public-source-unavailable'}]})).status,200);
    assert.equal((await productionSchedule()).status,204);

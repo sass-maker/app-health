@@ -6,6 +6,7 @@ import { readEvidence } from './evidence.mjs';
 import { readJson, jsonResponse } from './http.mjs';
 
 export const uiSourceLimit=512*1024;
+export const uiSourceStoredLimit=1_100_000;
 export const uiSourceManifestFormat='app-health.production-ui-source-targets.v1';
 export const uiSourceBatchFormat='app-health.production-ui-source-observations.v1';
 const feedFormat='app-health.production-ui-source-feed.v1';
@@ -22,7 +23,7 @@ const scope=value=>typeof value==='string'&&value.length<=240&&(value===''||valu
 const pagePath=value=>typeof value==='string'&&value.length<=280&&value.split('/').every(part=>/^[A-Za-z0-9_.,@+\-\[\] ()]+$/.test(part)&&part!=='.'&&part!=='..');
 const active=project=>['active','primary'].includes(project?.lifecycle?.status);
 const percent=(shared,eligible)=>eligible?Math.round(1000*shared/eligible)/10:null;
-const encode=value=>{const body=JSON.stringify(value);if(new TextEncoder().encode(body).length>uiSourceLimit)throw Error('UI source evidence exceeds limit');return body;};
+const encode=value=>{const body=JSON.stringify(value);if(new TextEncoder().encode(body).length>uiSourceStoredLimit)throw Error('UI source evidence exceeds limit');return body;};
 const unavailable=message=>{throw Object.assign(Error(message),{statusCode:503});};
 const reasons=new Set(['public-source-unavailable','source-size-limit','scan-limit','scan-failed']);
 const surfaceKinds=new Set(['web','native','landing']);
@@ -64,10 +65,12 @@ export function qualifyUiSourceReading(row,target,{finishedAt,now}){
   }
   if(!revision(row.revision)||!count(row.shared)||!count(row.eligible)||row.shared>row.eligible||!count(row.scannedFiles)||!count(row.omittedFiles)||row.omittedFiles>row.scannedFiles||!count(row.documents)||!Array.isArray(row.surfaces)||row.surfaces.length>3||new Set(row.surfaces.map(s=>s.kind)).size!==row.surfaces.length)throw Error('Invalid UI source counts');
   const surfaces=row.surfaces.map(s=>{
-    if(!surfaceKinds.has(s.kind)||!count(s.shared)||!count(s.eligible)||s.shared>s.eligible||!count(s.files)||!count(s.tokenFiles)||s.tokenFiles>s.files||!count(s.sharedBlocks))throw Error('Invalid UI source surface');
+    if(!surfaceKinds.has(s.kind)||!count(s.shared)||!count(s.eligible)||s.shared>s.eligible||!count(s.files)||!s.files&&(s.eligible||s.sharedBlocks)||!count(s.tokenFiles)||s.tokenFiles>s.files||!count(s.sharedBlocks))throw Error('Invalid UI source surface');
     return {kind:s.kind,shared:s.shared,eligible:s.eligible,files:s.files,tokenFiles:s.tokenFiles,sharedBlocks:s.sharedBlocks};
   });
-  if(surfaces.reduce((n,s)=>n+s.shared,0)!==row.shared||surfaces.reduce((n,s)=>n+s.eligible,0)!==row.eligible||surfaces.reduce((n,s)=>n+s.files,0)>row.scannedFiles-row.omittedFiles)throw Error('Invalid UI source aggregate');
+  const inspectedFiles=surfaces.reduce((n,s)=>n+s.files,0);
+  if(row.documents&&!inspectedFiles)throw Error('UI source document evidence has no inspected files');
+  if(surfaces.reduce((n,s)=>n+s.shared,0)!==row.shared||surfaces.reduce((n,s)=>n+s.eligible,0)!==row.eligible||inspectedFiles>row.scannedFiles-row.omittedFiles)throw Error('Invalid UI source aggregate');
   const status=row.eligible?'source-estimate':row.documents&&!row.omittedFiles?'no-eligible-controls':'not-measured';
   if(row.status!==status)throw Error('Invalid UI source state');
   return {...base,status,externalSourceOmitted:target.externalSourceOmitted,revision:row.revision,shared:row.shared,eligible:row.eligible,scannedFiles:row.scannedFiles,omittedFiles:row.omittedFiles,documents:row.documents,surfaces};
@@ -86,7 +89,7 @@ export function qualifyUiSourcePages(input,manifest,finishedAt,now,sourceRevisio
   const pageRows=pages.map(([id,label,route])=>{const page=input.pages.find(row=>row.id===id);if(!page||page.label!==label||page.route!==route||!Array.isArray(page.files)||!page.files.length||page.files.length>512)throw Error('Invalid hosted UI page registration');return {id,label,route,files:page.files};});
   return {...qualifyUiPages(validateUiPages({schemaVersion:input.schemaVersion,sourceRevision:input.sourceRevision,collectorRevision:input.collectorRevision,method:input.method,observedAt:input.observedAt,files,pages:pageRows,runtimeSamples:[],limits:['Committed App Health source call sites; rendered coverage and deployed appearance are not measured.','Source import closure includes reachable branches. Ordinary content and product-specific canvases are excluded.']}),{revision:input.sourceRevision,dirty:false}),stale:false};
 }
-const isReading=row=>!['unavailable','scan-failed'].includes(row.status);
+export const isQualifiedUiReading=row=>['source-estimate','no-eligible-controls'].includes(row.status);
 export function qualifyUiSourceBatch(input,manifest,now,sourceRevision){
   const manifestDigest=snapshotDigest(manifest);
   if(input?.format!==uiSourceBatchFormat||input.stageId!==manifest.stageId||input.seedDigest!==manifest.seedDigest||input.manifestDigest!==manifestDigest||!revision(input.sourceRevision)||sourceRevision&&input.sourceRevision!==sourceRevision||!time(input.finishedAt)||Date.parse(input.finishedAt)>Date.parse(now)+60_000||!Array.isArray(input.rows)||input.rows.length!==manifest.targets.length)throw Error('Invalid UI source batch');
@@ -102,17 +105,27 @@ export function qualifyUiSourceFeed(input,manifest,now){
   if(input?.format!==feedFormat||!Array.isArray(input.retained)||input.retained.length>manifest.targets.length)throw Error('Invalid UI source feed');
   const attempt=qualifyUiSourceBatch(input.attempt,manifest,now),targets=new Map(manifest.targets.map(row=>[row.projectId,row]));
   const seen=new Set();
-  const retained=input.retained.map(row=>{const target=targets.get(row?.projectId);if(!target||seen.has(row.projectId))throw Error('Invalid retained UI source target');seen.add(row.projectId);const value=qualifyUiSourceReading(row,target,{finishedAt:attempt.finishedAt,now});if(!isReading(value))throw Error('Invalid retained UI source outcome');return value;});
+  const retained=input.retained.map(row=>{const target=targets.get(row?.projectId);if(!target||seen.has(row.projectId))throw Error('Invalid retained UI source target');seen.add(row.projectId);const value=qualifyUiSourceReading(row,target,{finishedAt:attempt.finishedAt,now});if(!isQualifiedUiReading(value))throw Error('Invalid retained UI source outcome');return value;});
   const pageAudit=qualifyUiSourcePages(input.pageAudit,manifest,attempt.finishedAt,now);
-  for(const row of attempt.rows){const good=retained.find(item=>item.projectId===row.projectId);if(isReading(row)&&(!good||snapshotDigest(good)!==snapshotDigest(row)))throw Error('UI source feed lost qualified attempt');if(good&&Date.parse(good.observedAt)>Date.parse(row.observedAt))throw Error('UI source attempt regressed');}
+  for(const row of attempt.rows){const good=retained.find(item=>item.projectId===row.projectId);if(isQualifiedUiReading(row)&&(!good||snapshotDigest(good)!==snapshotDigest(row)))throw Error('UI source feed lost qualified attempt');if(good&&Date.parse(good.observedAt)>Date.parse(row.observedAt))throw Error('UI source attempt regressed');}
   if(attempt.pageAudit&&snapshotDigest(attempt.pageAudit)!==snapshotDigest(pageAudit))throw Error('UI source feed lost page audit');
   return {format:feedFormat,attempt,retained,pageAudit};
 }
 export function mergeUiSourceFeed(previous,attempt){
   const retained=new Map((previous?.retained??[]).map(row=>[row.projectId,row]));
-  for(const row of attempt.rows){const before=retained.get(row.projectId);if(before&&Date.parse(before.observedAt)>=Date.parse(row.observedAt))throw Error('UI source observation is older or conflicting');if(isReading(row))retained.set(row.projectId,row);}
+  for(const row of attempt.rows){const before=retained.get(row.projectId);if(before&&Date.parse(before.observedAt)>=Date.parse(row.observedAt))throw Error('UI source observation is older or conflicting');if(isQualifiedUiReading(row))retained.set(row.projectId,row);}
   if(attempt.pageAudit&&previous?.pageAudit&&Date.parse(previous.pageAudit.observedAt)>=Date.parse(attempt.pageAudit.observedAt))throw Error('UI page audit is older or conflicting');
   return {format:feedFormat,attempt,retained:[...retained.values()],pageAudit:attempt.pageAudit??previous?.pageAudit??null};
+}
+export function reconcileUiSourceFeed(previous,incoming){
+  if(!previous||previous.attempt.manifestDigest!==incoming.attempt.manifestDigest)return incoming;
+  const retained=new Map(previous.retained.map(row=>[row.projectId,row]));
+  for(const row of incoming.attempt.rows){const before=retained.get(row.projectId);if(before&&Date.parse(before.observedAt)>Date.parse(row.observedAt))throw Error('UI source attempt regressed');}
+  for(const row of incoming.retained){const before=retained.get(row.projectId);if(!before||Date.parse(row.observedAt)>Date.parse(before.observedAt))retained.set(row.projectId,row);else if(Date.parse(row.observedAt)===Date.parse(before.observedAt)&&snapshotDigest(row)!==snapshotDigest(before))throw Error('Conflicting UI source reading');}
+  if(previous.pageAudit&&incoming.pageAudit&&Date.parse(previous.pageAudit.observedAt)===Date.parse(incoming.pageAudit.observedAt)&&snapshotDigest(previous.pageAudit)!==snapshotDigest(incoming.pageAudit))throw Error('Conflicting UI source page audit');
+  const pageAudit=!previous.pageAudit||incoming.pageAudit&&Date.parse(incoming.pageAudit.observedAt)>=Date.parse(previous.pageAudit.observedAt)?incoming.pageAudit:previous.pageAudit;
+  if(incoming.attempt.pageAudit&&snapshotDigest(pageAudit)!==snapshotDigest(incoming.attempt.pageAudit))throw Error('UI source page audit regressed');
+  const result={format:feedFormat,attempt:incoming.attempt,retained:[...retained.values()],pageAudit:pageAudit??null};encode(result);return result;
 }
 export async function uiSourceExchange(request,env,runtime,sourceRevision){
   const manifest=await loadUiSourceManifest(env,runtime);
@@ -121,9 +134,10 @@ export async function uiSourceExchange(request,env,runtime,sourceRevision){
   if(request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return jsonResponse(415,{error:'UI source observations require application/json'});
   const raw=await readJson(request,uiSourceLimit),now=new Date().toISOString();
   let attempt;try{attempt=qualifyUiSourceBatch(raw,manifest,now,sourceRevision);}catch{return jsonResponse(400,{error:'Invalid UI source observations'});}
+  if(Date.parse(now)-Date.parse(attempt.finishedAt)>15*60_000)return jsonResponse(400,{error:'UI source attempt is too old'});
   const key=feedKey(manifest),bucket=env.COLLECTOR_EXCHANGE,current=await bucket.get(key);
   let previous=null;
-  if(current&&current.size<=uiSourceLimit){
+  if(current&&current.size<=uiSourceStoredLimit){
     let raw;try{raw=await current.json();}catch(error){if(!(error instanceof SyntaxError))throw error;}
     if(raw&&snapshotDigest(raw)===current.customMetadata?.qualifiedDigest){try{previous=qualifyUiSourceFeed(raw,manifest,now);}catch{/* Damaged prior feed can be replaced under its current ETag. */}}
   }
@@ -139,7 +153,7 @@ export async function syncUiSourceFeed(env,dashboard,runtime,catalog){
   try{
     const manifest=await loadUiSourceManifest(env,runtime,catalog);if(!manifest)return;
     const object=await env.COLLECTOR_EXCHANGE.get(feedKey(manifest));if(!object)return;
-    if(object.size>uiSourceLimit)throw Error('UI source exchange exceeds limit');
+    if(object.size>uiSourceStoredLimit)throw Error('UI source exchange exceeds limit');
     const raw=await object.json();if(snapshotDigest(raw)!==object.customMetadata?.qualifiedDigest)throw Error('UI source feed integrity failed');
     const feed=qualifyUiSourceFeed(raw,manifest,new Date().toISOString());
     await dashboard.applyUiSourceFeed(snapshotDigest(manifest),feed);
@@ -149,22 +163,37 @@ function compactCoverage(row,now){
   const gap=row.status==='source-estimate'?'Committed source call sites only. Dynamic controls and runtime appearance are outside the denominator.':row.status==='no-eligible-controls'?'Complete inline HTML documents inspected; no identified reusable controls.':'No eligible reusable controls could be assessed.';
   return {status:row.status,percent:row.status==='source-estimate'?percent(row.shared,row.eligible):null,shared:row.shared,eligible:row.eligible,observedAt:row.observedAt,stale:Date.parse(now)-Date.parse(row.observedAt)>7*86400000,revision:row.revision,dirty:false,surfaces:row.surfaces.map(s=>({...s,percent:percent(s.shared,s.eligible)})),gap:`${gap}${row.omittedFiles?` ${row.omittedFiles} source files omitted by the bounded scanner.`:''}${row.externalSourceOmitted?' Separate source checkout omitted.':''}`,evidencePath:null};
 }
+function qualifyCompactCoverage(value,now){
+  if(!value||!['source-estimate','no-eligible-controls','not-measured','unavailable','scan-failed'].includes(value.status)||!time(value.observedAt)||Date.parse(value.observedAt)>now+60_000||!count(value.shared)||!count(value.eligible)||value.shared>value.eligible||!Array.isArray(value.surfaces)||value.surfaces.length>3||new Set(value.surfaces.map(row=>row?.kind)).size!==value.surfaces.length)return null;
+  if(value.status==='source-estimate'&&(!value.eligible||!revision(value.revision))||value.status==='no-eligible-controls'&&(value.eligible||!revision(value.revision))||value.revision!=null&&!revision(value.revision))return null;
+  const surfaces=[];
+  for(const row of value.surfaces){
+    if(!surfaceKinds.has(row?.kind)||!count(row.shared)||!count(row.eligible)||row.shared>row.eligible||!count(row.files)||!row.files&&(row.eligible||row.sharedBlocks)||!count(row.tokenFiles)||row.tokenFiles>row.files||!count(row.sharedBlocks))return null;
+    surfaces.push({kind:row.kind,shared:row.shared,eligible:row.eligible,percent:percent(row.shared,row.eligible),files:row.files,tokenFiles:row.tokenFiles,sharedBlocks:row.sharedBlocks});
+  }
+  if(surfaces.reduce((n,row)=>n+row.shared,0)!==value.shared||surfaces.reduce((n,row)=>n+row.eligible,0)!==value.eligible||value.status==='no-eligible-controls'&&!surfaces.some(row=>row.files>0))return null;
+  return {status:value.status,shared:value.shared,eligible:value.eligible,percent:value.status==='source-estimate'?percent(value.shared,value.eligible):null,observedAt:value.observedAt,stale:value.stale===true||now-Date.parse(value.observedAt)>7*86400000,revision:value.revision??null,dirty:value.dirty===true,surfaces,gap:typeof value.gap==='string'?value.gap.slice(0,1200):'',evidencePath:typeof value.evidencePath==='string'?value.evidencePath.slice(0,1024):null};
+}
+function priorCoverage(baseline,projectId,now){return qualifyCompactCoverage(baseline?.projects?.find(row=>row.id===projectId)?.coverage,now)??uiLibraryCoverage(baseline?.coverage,projectId,now);}
+function fullPageAudit(value){
+  if(!value||!Array.isArray(value.pages)||!Array.isArray(value.files)||!time(value.observedAt))return null;
+  try{return validateUiPages(value);}catch{return null;}
+}
 export function overlayUiSource(baseline,state,manifestDigest,now){
-  const baselineRows=(baseline.projects??[]).map(row=>({...row,coverage:row.coverage?{...row.coverage,stale:row.coverage.stale||Date.parse(now)-Date.parse(row.coverage.observedAt)>7*86400000}:null}));
-  if(!state||state.attempt?.manifestDigest!==manifestDigest)return {...baseline,projects:baselineRows,siteHealth:baseline.siteHealth?{...baseline.siteHealth,stale:baseline.siteHealth.stale||Date.parse(now)-Date.parse(baseline.siteHealth.observedAt)>7*86400000}:null};
+  const at=Date.parse(now);
+  const baselineRows=(baseline.projects??[]).map(row=>({...row,coverage:priorCoverage(baseline,row.id,at)}));
+  if(!state||state.attempt?.manifestDigest!==manifestDigest)return {...baseline,projects:baselineRows,siteHealth:baseline.siteHealth?{...baseline.siteHealth,stale:baseline.siteHealth.stale||time(baseline.siteHealth.observedAt)&&at-Date.parse(baseline.siteHealth.observedAt)>7*86400000}:null};
   const attempts=new Map(state.attempt.rows.map(row=>[row.projectId,row])),retained=new Map(state.retained.map(row=>[row.projectId,row]));
   const rows=new Map(baselineRows.map(row=>[row.id,row]));
   for(const [projectId,attempt] of attempts){
-    const prior=rows.get(projectId),good=retained.get(projectId);
-    const latest=good&&(!prior?.coverage||Date.parse(good.observedAt)>=Date.parse(prior.coverage.observedAt))?compactCoverage(good,now):prior?.coverage??null;
-    const failure=!isReading(attempt);
-    const coverage=failure?(latest?{...latest,stale:true,gap:`Latest hosted source scan unavailable (${attempt.reason}); retained previous evidence.`}:{status:attempt.status,percent:null,shared:0,eligible:0,observedAt:attempt.observedAt,stale:true,revision:null,dirty:false,surfaces:[],gap:`Latest hosted source scan unavailable (${attempt.reason}).`,evidencePath:null}):latest;
+    const prior=rows.get(projectId),before=prior?.coverage??priorCoverage(baseline,projectId,at),good=retained.get(projectId);
+    const latest=good&&(!before||Date.parse(good.observedAt)>=Date.parse(before.observedAt))?compactCoverage(good,now):before;
+    const failure=!isQualifiedUiReading(attempt),reason=attempt.status==='not-measured'?'no qualified source controls observed':attempt.reason;
+    const coverage=failure?(latest?{...latest,stale:true,gap:`Latest hosted source scan unavailable (${reason}); retained previous evidence.`}:{status:attempt.status,percent:null,shared:0,eligible:0,observedAt:attempt.observedAt,stale:true,revision:attempt.revision??null,dirty:false,surfaces:[],gap:`Latest hosted source scan unavailable (${reason}).`,evidencePath:null}):latest;
     rows.set(projectId,{...(prior??{id:projectId,name:projectId}),coverage});
   }
-  const pageAudit=state.pageAudit&&(!baseline.siteHealth||Date.parse(state.pageAudit.observedAt)>=Date.parse(baseline.siteHealth.observedAt))?state.pageAudit:baseline.siteHealth;
-  return {...baseline,projects:[...rows.values()],siteHealth:pageAudit?{...qualifyUiPages(pageAudit,{revision:state.attempt.sourceRevision,dirty:false}),recordedPercent:pageAudit.recordedPercent??pageAudit.total.percent,stale:!state.attempt.pageAudit||Date.parse(now)-Date.parse(pageAudit.observedAt)>7*86400000}:null,hostedSource:{finishedAt:state.attempt.finishedAt,resultCount:state.attempt.rows.filter(isReading).length,targetCount:state.attempt.rows.length,pageAudit:!!state.attempt.pageAudit}};
+  const priorPage=fullPageAudit(baseline.siteHealth),pageAudit=state.pageAudit&&(!priorPage||Date.parse(state.pageAudit.observedAt)>=Date.parse(priorPage.observedAt))?state.pageAudit:priorPage;
+  const siteHealth=pageAudit?{...qualifyUiPages(pageAudit,{revision:state.attempt.sourceRevision,dirty:false}),recordedPercent:pageAudit.recordedPercent??pageAudit.total.percent,stale:!state.attempt.pageAudit||at-Date.parse(pageAudit.observedAt)>7*86400000}:baseline.siteHealth?{...baseline.siteHealth,stale:true}:null;
+  return {...baseline,projects:[...rows.values()],siteHealth,hostedSource:{finishedAt:state.attempt.finishedAt,resultCount:state.attempt.rows.filter(isQualifiedUiReading).length,targetCount:state.attempt.rows.length,pageAudit:!!state.attempt.pageAudit}};
 }
-export function hostedUiCoverage(payload,projectId,now){
-  const compact=payload?.projects?.find(row=>row.id===projectId)?.coverage;
-  return compact?{...compact,stale:compact.stale||now-Date.parse(compact.observedAt)>7*86400000}:uiLibraryCoverage(payload?.coverage,projectId,now);
-}
+export function hostedUiCoverage(payload,projectId,now){return priorCoverage(payload,projectId,now);}

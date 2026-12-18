@@ -1,4 +1,4 @@
-import { uiSourceMetadataKey,overlayUiSource,hostedUiCoverage } from './ui-source-feed.mjs';
+import { uiSourceMetadataKey,overlayUiSource,hostedUiCoverage,reconcileUiSourceFeed } from './ui-source-feed.mjs';
 import { DurableObject } from 'cloudflare:workers';
 import dashboardSchema from '../lib/dashboard-backend/migrations/001-initial.sql';
 import brandSchema from '../lib/brand-evidence/schema.sql';
@@ -143,7 +143,7 @@ export class DashboardState extends StoreState {
       if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!seedDigest||manifestDigest!==this.env.SITE_HEALTH_PRODUCTION_UI_TARGETS_DIGEST||feed.attempt?.seedDigest!==seedDigest||feed.attempt?.stageId!==this.env.OWNER_STORE_ID||feed.attempt?.manifestDigest!==manifestDigest)fail('UI source publication unavailable',403);
       const current=this.store.getMetadata(uiSourceMetadataKey)?.value;
       if(current?.attempt?.manifestDigest===manifestDigest&&Date.parse(current.attempt.finishedAt)>=Date.parse(feed.attempt.finishedAt))return false;
-      this.store.setMetadata(uiSourceMetadataKey,feed,{now:feed.attempt.finishedAt});return true;
+      this.store.setMetadata(uiSourceMetadataKey,reconcileUiSourceFeed(current,feed),{now:feed.attempt.finishedAt});return true;
     });
   }
   async uiSourceProjection(runtime){
