@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { HostedBrandEvidenceStore } from '../cloudflare/brand-cadence.mjs';
+import { exportStoreSnapshot,importStoreSnapshot } from '../lib/store-snapshot.mjs';
+import { runApiModelCheck } from '../lib/brand-evidence/runner.mjs';
 import { HostedBrandAiBudget,hostedBrandAsk } from '../cloudflare/brand-ai.mjs';
 import { Miniflare } from 'miniflare';
 import { evidenceReference,writeEvidence } from '../cloudflare/evidence.mjs';
@@ -97,10 +101,16 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
    assert.equal(await control('publishAggregate',publication.revision-1,[{...aggregate,value:0}]),false);assert.equal((await control('projectedReadings')).rows.find(row=>row.id==='api-model:category'&&row.projectId==='fixture').value,100);
    assert.equal((await (await call()).json()).readiness.api.ready,true);
    assert.equal((await call('/profile','PUT',{...profile,brandName:'Renamed Product',schedule:null})).status,200);
-   assert.equal((await control('projectedReadings')).rows.find(row=>row.projectId==='fixture'&&row.id==='api-model:category').status,'retained');
+   const renamed=(await control('projectedReadings')).rows.find(row=>row.projectId==='fixture'&&row.id==='api-model:category');assert.equal(renamed.status,'retained');assert.equal(renamed.value,null);assert.equal(renamed.context.configured,1);
    assert.equal((await call('/profile','PUT',{...profile,schedule:null})).status,200);
    redirectWebsite=false;briefMode=true;
+   const extra=[];for(let i=0;i<16;i++){const created=await (await call('/prompts','POST',{promptText:`Extra independent prompt ${i}`})).json();extra.push(created.id);}
+   const oversized=await (await call()).json();assert.equal(oversized.readiness.api.ready,false);assert.match(oversized.readiness.api.reason,/hosted limit/);
    const brief=await (await call('/community-brief','POST',{url:project.websiteUrl+'#synthetic-private-fragment'})).json();assert.doesNotMatch(JSON.stringify(brief),/synthetic-private-fragment/);assert.equal(brief.status,'completed');assert.equal(brief.drafts.length,2);assert.equal(brief.provider,'free-ai');assert.equal(gatewayCalls,4);
+   for(const id of extra)assert.equal((await call(`/prompts/${id}/remove`,'POST',{})).status,200);
+   const existing=(await (await call()).json()).prompts.find(row=>row.category==='panel-v1:category');assert.equal((await call(`/prompts/${existing.id}/remove`,'POST',{})).status,200);
+   const removed=(await control('projectedReadings')).rows.find(row=>row.projectId==='fixture'&&row.id==='api-model:category');assert.equal(removed.value,null);assert.equal(removed.context.configured,0);assert.equal(removed.window,'Panel not configured');
+   assert.equal((await call('/prompts','POST',{promptText:'Which monitoring product is useful?',category:'panel-v1:category'})).status,201);
    assert.equal((await call('/prompts','POST',{promptText:'What is another use?'})).status,201);
    rateLimited=true;const quota=await (await call('/checks','POST',{})).json();assert.equal(quota.attempted,1);assert.equal(quota.failed,1);assert.equal(gatewayCalls,5);
    assert.equal((await (await call('/checks','POST',{})).json()).status,'skipped');assert.equal(gatewayCalls,5);
@@ -124,4 +134,19 @@ test('hosted model abort propagates and prevents further admissions on the inter
  const pending=ask({},'Fixture prompt',null,{signal:controller.signal});
  await new Promise(resolve=>setImmediate(resolve));assert.ok(requested);assert.equal(requested.signal.aborted,false);controller.abort();
  await assert.rejects(pending,error=>error.code==='HOSTED_AI_UNAVAILABLE');assert.equal(requested.signal.aborted,true);assert.equal(reservations,1);
+});
+
+
+test('hosted brand check identity and profile fence survive exact full-store snapshot replay',async()=>{
+ const schemaSql=readFileSync(new URL('../lib/brand-evidence/schema.sql',import.meta.url),'utf8');
+ const make=()=>{const database=new DatabaseSync(':memory:');const transaction=fn=>{database.exec('BEGIN');try{const result=fn();database.exec('COMMIT');return result;}catch(error){database.exec('ROLLBACK');throw error;}};return {database,transaction,store:new HostedBrandEvidenceStore({database,transaction,schemaSql})};};
+ const original=make(),restored=make(),now=()=> '2026-12-18T00:00:00.000Z';
+ try{
+  original.store.saveProfile('fixture',profile,{now:now()});original.store.addPrompt('fixture','Which monitoring product?',{category:'panel-v1:category',now:now()});
+  const run=store=>runApiModelCheck({store,projectId:'fixture',now,sourceResolver:()=>({ready:true,provider:'fixture',model:'fixture'}),ask:async()=>({answer:'Example Product is useful.',model:'fixture',latencyMs:1})});
+  assert.equal((await run(original.store)).status,'completed');assert.equal(original.store.apiModelPanelObservations('fixture').length,1);
+  original.store.saveProfile('fixture',{...profile,brandName:'Renamed Product'},{now:now()});assert.equal(original.store.apiModelPanelObservations('fixture').length,0);
+  const snapshot=exportStoreSnapshot(original.database,'brand',{now:now()});importStoreSnapshot(restored.database,restored.transaction,snapshot,'brand');
+  assert.equal(restored.store.apiModelPanelObservations('fixture').length,0);assert.equal(restored.store.listObservations('fixture').length,1);assert.equal(exportStoreSnapshot(restored.database,'brand',{now:now()}).digest,snapshot.digest);
+ }finally{original.database.close();restored.database.close();}
 });

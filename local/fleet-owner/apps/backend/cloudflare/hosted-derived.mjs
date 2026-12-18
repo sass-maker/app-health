@@ -142,6 +142,8 @@ export async function refreshWeekly({env,runtime,store,now,projection,authorized
   if(previous?.week>week)throw unavailable();
   const report=qualifyReport(buildWeeklyReview({projection:await projection(),previous,now}),week),body=new TextEncoder().encode(JSON.stringify(report));
   if(body.byteLength>reportLimit||!authorized())throw unavailable();
+  if(previousMeta?.week&&previousMeta.week!==week&&!store.getMetadata(weeklyPublishedKey(previousMeta.week)))store.setMetadata(weeklyPublishedKey(previousMeta.week),{generatedAt:previousMeta.generatedAt},{now});
+  if(prior&&!store.getMetadata(weeklyPublishedKey(priorWeek)))store.setMetadata(weeklyPublishedKey(priorWeek),{generatedAt:prior.document.generatedAt},{now});
   const key=`${weeklyPrefix(env,runtime)}/current/${week}.json`,digest=await sha256(body);
   if(!authorized())throw unavailable();
   const written=await env.EVIDENCE.put(key,body,{onlyIf:current?{etagMatches:current.object.etag}:{etagDoesNotMatch:'*'},customMetadata:{sha256:digest},httpMetadata:{contentType:'application/json'}});

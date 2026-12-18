@@ -304,6 +304,16 @@ export class DashboardState extends StoreState {
     });
     await this.scheduleJobs();return configured;
   }
+  reserveHostedBrandPublication(seedDigest){
+    return this.transaction(()=>{
+      const runtime=this.runtime();
+      if(!this.activeWriter()||runtime.productionSeedDigest!==seedDigest||this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS!=='1')unavailable('Hosted brand readings unavailable');
+      const store=this.dashboardStore(),sequenceKey='cloud:brand-api-publication-seq';
+      const revision=Math.max(store.getMetadata(sequenceKey)?.value??0,store.getMetadata('cloud:brand-api-readiness')?.value?.revision??0)+1;
+      if(!Number.isSafeInteger(revision))unavailable('Hosted brand publication limit');
+      store.setMetadata(sequenceKey,revision);return revision;
+    });
+  }
   async publishHostedBrandReadings(seedDigest,revision,rows){
     const runtime=this.runtime();
     if(!this.activeWriter()||runtime.productionSeedDigest!==seedDigest||this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS!=='1'||!Number.isSafeInteger(revision)||revision<1||!Array.isArray(rows)||rows.length>1280)unavailable('Hosted brand readings unavailable');
@@ -314,9 +324,9 @@ export class DashboardState extends StoreState {
     if(!this.activeWriter()||this.runtime().productionSeedDigest!==seedDigest)unavailable('Hosted brand readings unavailable');
     return this.transaction(()=>{
       const store=this.dashboardStore(),key='cloud:brand-api-readiness',previous=store.getMetadata(key)?.value;
-      if(previous?.revision>=revision)return false;
+      if(previous?.revision>=revision||store.getMetadata('cloud:brand-api-publication-seq')?.value!==revision)return false;
       const previousRows=Array.isArray(previous)?previous:previous?.rows??[],prior=new Map(previousRows.map(row=>[JSON.stringify([row.projectId,row.id]),row]));
-      const merged=rows.map(row=>{const retained=prior.get(JSON.stringify([row.projectId,row.id]));return row.value==null&&retained?.value!=null?{...retained,status:'retained'}:row;});
+      const merged=rows.map(row=>{const retained=prior.get(JSON.stringify([row.projectId,row.id]));return row.value==null&&retained?.value!=null?{...row,status:'retained',gap:`${row.gap??''} Last-known ${retained.value} ${retained.unit??''} observed ${retained.observedAt??'at an unknown date'}.`.slice(0,1600)}:row.value==null&&retained?.status==='retained'?{...row,status:'retained',gap:retained.gap}:row;});
       store.setMetadata(key,{revision,rows:merged});return true;
     });
   }
@@ -326,7 +336,8 @@ export class DashboardState extends StoreState {
     const allowed=new Set(projects.map(project=>project.id)),key=row=>JSON.stringify([row.projectId,row.source,row.id]);
     const rows=new Map(seeded.map(row=>[key(row),row]));
     for(const fresh of stored.filter(row=>allowed.has(row.projectId))){const identity=key(fresh),prior=rows.get(identity);
-      if(prior?.value!=null&&(fresh.value==null||Date.parse(prior.observedAt)>Date.parse(fresh.observedAt)))rows.set(identity,{...prior,status:'retained'});
+      if(prior?.value!=null&&fresh.value==null&&fresh.status!=='retained')rows.set(identity,{...fresh,status:'retained',gap:`${fresh.gap??''} Last-known ${prior.value} ${prior.unit??''} observed ${prior.observedAt??'at an unknown date'}.`.slice(0,1600)});
+      else if(prior?.value!=null&&fresh.value!=null&&Date.parse(prior.observedAt)>Date.parse(fresh.observedAt))rows.set(identity,{...prior,status:'retained'});
       else rows.set(identity,fresh);
     }
     return [...rows.values()];
@@ -568,6 +579,7 @@ export class DashboardState extends StoreState {
 }
 export class BrandState extends StoreState {
   #brandAlarmRunning=false;
+  #brandPublication=Promise.resolve();
   constructor(ctx, env) {
     super(ctx, env); this.kind='brand';
     this.store = new HostedBrandEvidenceStore({ database:this.database, transaction:this.transaction, schemaSql:brandSchema });
@@ -584,11 +596,16 @@ export class BrandState extends StoreState {
     if(!Array.isArray(catalog.projects))unavailable('Hosted brand catalog unavailable');
     return catalog.projects;
   }
-  async publishBrandReadings(){
+  publishBrandReadings(){
+    const operation=this.#brandPublication.catch(()=>{}).then(()=>this.#publishBrandReadings());
+    this.#brandPublication=operation;return operation;
+  }
+  async #publishBrandReadings(){
     try{
       if(!await this.hostedBrandAllowed())return;
       const dashboard=this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID),runtime=await dashboard.runtime(),projects=(await this.hostedBrandCatalog()).filter(isCurrentBrandProject);
-      const {rows,revision}=this.transaction(()=>({revision:this.store.nextPublication(),rows:apiModelObservations(projects,this.store).map(row=>{const last=this.store.lastCheck(row.projectId);return last&&['failed','partial','interrupted'].includes(last.status)&&row.value!=null&&Date.parse(row.observedAt)<Date.parse(last.startedAt)?{...row,status:'retained'}:row;})}));
+      const revision=await dashboard.reserveHostedBrandPublication(runtime.productionSeedDigest);
+      const rows=apiModelObservations(projects,this.store).map(row=>{const last=this.store.lastCheck(row.projectId);return last&&['failed','partial','interrupted'].includes(last.status)&&row.value!=null&&Date.parse(row.observedAt)<Date.parse(last.startedAt)?{...row,status:'retained'}:row;});
       await dashboard.publishHostedBrandReadings(runtime.productionSeedDigest,revision,rows);
     }catch{console.warn('Hosted brand readiness publication will retry');}
   }

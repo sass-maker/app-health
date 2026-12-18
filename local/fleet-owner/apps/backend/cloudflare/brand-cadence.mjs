@@ -21,11 +21,7 @@ const scheduleOpen=(profile,now)=>profile?.schedule==='daily'||profile?.schedule
 export class HostedBrandEvidenceStore extends SqlBrandEvidenceStore {
   constructor(options){
     super(options);
-    this.database.exec(`CREATE TABLE IF NOT EXISTS _cloud_brand_active(kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id));
-      CREATE TABLE IF NOT EXISTS _cloud_brand_check_identity(check_id TEXT PRIMARY KEY,brand_digest TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS _cloud_brand_identity_changed(project_id TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS _cloud_brand_publication(singleton INTEGER PRIMARY KEY,revision INTEGER NOT NULL);
-      INSERT OR IGNORE INTO _cloud_brand_publication VALUES(1,0);`);
+    this.database.exec('CREATE TABLE IF NOT EXISTS _cloud_brand_active(kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))');
     this.recovered=false;
   }
   journalStart(kind,start){
@@ -37,18 +33,17 @@ export class HostedBrandEvidenceStore extends SqlBrandEvidenceStore {
   finishCollection(id,...args){super.finishCollection(id,...args);this.database.prepare('DELETE FROM _cloud_brand_active WHERE kind=? AND id=?').run('collection',id);}
   saveProfile(projectId,input,options){return this.transaction(()=>{
     const before=brandIdentity(this.getProfile(projectId)),profile=super.saveProfile(projectId,input,options),after=brandIdentity(profile);
-    if(before&&before!==after)this.database.prepare('INSERT OR IGNORE INTO _cloud_brand_identity_changed VALUES(?)').run(projectId);
+    if(before&&before!==after)this.appendHistory({projectId,subjectKind:'profile',subjectId:projectId,action:'brand-identity-changed',source:'app-health-hosted',createdAt:profile.updatedAt});
     return profile;
   });}
   createCheck(input){return (input.status??'running')==='running'&&input.trigger!=='imported'&&!input.importBatchId?this.journalStart('check',()=>{
-    const id=super.createCheck(input),digest=brandIdentity(this.getProfile(input.projectId));
-    if(digest)this.database.prepare('INSERT INTO _cloud_brand_check_identity VALUES(?,?)').run(id,digest);return id;
+    const digest=brandIdentity(this.getProfile(input.projectId));
+    return super.createCheck({...input,source:'app-health-hosted',sourceStatus:digest?`brand-identity:${digest}`:null});
   }):super.createCheck(input);}
   apiModelPanelObservations(projectId){
     const digest=brandIdentity(this.getProfile(projectId));if(!digest)return [];
-    return super.apiModelPanelObservations(projectId,{brandDigest:digest,allowLegacy:!this.database.prepare('SELECT project_id FROM _cloud_brand_identity_changed WHERE project_id=?').get(projectId)});
+    return super.apiModelPanelObservations(projectId,{brandDigest:digest,allowLegacy:!this.database.prepare("SELECT id FROM evidence_history WHERE project_id=? AND source='app-health-hosted' AND action='brand-identity-changed' LIMIT 1").get(projectId)});
   }
-  nextPublication(){return this.database.prepare('UPDATE _cloud_brand_publication SET revision=revision+1 WHERE singleton=1 RETURNING revision').get().revision;}
   finishCheck(id,...args){super.finishCheck(id,...args);this.database.prepare('DELETE FROM _cloud_brand_active WHERE kind=? AND id=?').run('check',id);}
   recoverHostedRuns(now){
     if(this.recovered)return;
@@ -75,7 +70,7 @@ export class HostedBrandCadence {
   sourceOptions(project,projectId,scope,trigger,digest){
     const assertCurrent=()=>{const latest=this.store.getProfile(projectId);if(this.digest(projectId,scope)!==digest||trigger==='scheduled'&&!latest?.schedule)throw new BrandEvidenceError('Brand collection policy changed',409);};
     const now=()=>this.timestamp(),authorizeWebsite=value=>approvedBrandWebsite(value,project),collectorFactory=()=>hostedBrandCollector(project,{fetchImpl:this.fetchImpl,assertCurrent,now,allowed:this.allowed});
-    return {now,collectorFactory,assertCurrent,authorizeWebsite,sourceResolver:profile=>this.checkSource(profile),ask:hostedBrandAsk(this.env,this.aiBudget,{allowed:this.allowed,assertCurrent})};
+    return {now,collectorFactory,assertCurrent,authorizeWebsite,sourceResolver:profile=>scope==='brief'?hostedBrandCheckSource(profile,this.env,this.aiBudget):this.checkSource(profile),ask:hostedBrandAsk(this.env,this.aiBudget,{allowed:this.allowed,assertCurrent})};
   }
   async acquire(projectId,scope,trigger,expectedDigest,work){
     if(!await this.allowed())throw new BrandEvidenceError('Hosted brand collection unavailable; previous evidence retained',503);

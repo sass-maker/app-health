@@ -13,6 +13,7 @@ export class BrandState extends Brand {
   projectedReadings(){return this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID).projectedBrandReadings();}
   step(){return this.brandCadence.step(async()=>{});}
   async parkedAlarm(){const at=await this.ctx.storage.getAlarm();await this.ctx.storage.deleteAlarm();return at;}
+  reserveAggregate(){return this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID).reserveHostedBrandPublication('a'.repeat(64));}
   async publishAggregate(revision,rows){return this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID).publishHostedBrandReadings('a'.repeat(64),revision,rows);}
   interrupted(){
     const id=this.store.startCollection('fixture','hackernews','interrupted fixture',new Date(this.brandNow()).toISOString());
