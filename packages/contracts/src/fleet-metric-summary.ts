@@ -54,23 +54,31 @@ const projectSchema = z
       row.observations.length,
   );
 
-export const FleetMetricSummaryV1 = z
-  .object({
-    schema_version: z.literal(1),
-    source: z.literal('fleet-local'),
-    generated_at: timestamp,
-    projects: z.array(projectSchema).max(60),
-  })
-  .strict()
-  .refine((snapshot) => {
-    const allowedDate = snapshot.generated_at + FLEET_METRIC_CLOCK_TOLERANCE_MS;
-    return (
-      new Set(snapshot.projects.map((project) => project.catalog_id)).size ===
-        snapshot.projects.length &&
-      snapshot.projects.every((project) =>
-        project.observations.every((observation) => observation.observed_at <= allowedDate),
-      )
-    );
-  });
+const summaryFields = {
+  schema_version: z.literal(1),
+  generated_at: timestamp,
+  projects: z.array(projectSchema).max(60),
+};
+function qualifySnapshot(snapshot: {
+  generated_at: number;
+  projects: z.infer<typeof projectSchema>[];
+}) {
+  const allowedDate = snapshot.generated_at + FLEET_METRIC_CLOCK_TOLERANCE_MS;
+  return (
+    new Set(snapshot.projects.map((project) => project.catalog_id)).size ===
+      snapshot.projects.length &&
+    snapshot.projects.every((project) =>
+      project.observations.every((observation) => observation.observed_at <= allowedDate),
+    )
+  );
+}
 
-export type FleetMetricSummary = z.infer<typeof FleetMetricSummaryV1>;
+export const FleetMetricSummaryV1 = z
+  .object({ ...summaryFields, source: z.literal('fleet-local') })
+  .strict()
+  .refine(qualifySnapshot);
+export const FleetMetricReadSummaryV1 = z
+  .object({ ...summaryFields, source: z.enum(['fleet-local', 'fleet-cloud']) })
+  .strict()
+  .refine(qualifySnapshot);
+export type FleetMetricSummary = z.infer<typeof FleetMetricReadSummaryV1>;

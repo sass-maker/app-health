@@ -1,4 +1,5 @@
-import { handleFleetMetricSummary } from './fleet-metric-summary.js';
+import { handleFleetOperations } from './operations.js';
+import { handleFleetMetricSummary, type FleetProductionMetricBindings } from './fleet-metric-summary.js';
 import { withOwnerBuildAttestation } from './build-attestation.js';
 import {
   catalogManualWriteResponse,
@@ -122,7 +123,7 @@ const MAX_BODY_BYTES = 256 * 1024;
 const MAX_OTLP_BODY_BYTES = 1024 * 1024;
 
 export interface Env
-  extends AccountBindings, BrowserEnvironment, SelfAnalyticsBindings, SelfBackendBindings {
+  extends AccountBindings, BrowserEnvironment, SelfAnalyticsBindings, SelfBackendBindings, FleetProductionMetricBindings {
   APP_HEALTH_MODE?: string;
   APP_HEALTH_DASHBOARD_HOST?: string;
   APP_HEALTH_INGEST_HOST?: string;
@@ -1112,7 +1113,12 @@ async function handleOwnerRoutes(
     return new Response(integrationSkill(owner, url.origin), {
       headers: { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store' },
     });
-  const fleetMetrics = await handleFleetMetricSummary(request, env.DB, owner);
+  const fleetOperations=await handleFleetOperations(request,env.DB,owner,env,{runtime:()=>bundle.service.queryWorkspaceHealth(Date.now()),monitoring:async()=>{
+    const response=await handleMonitoringRoute(new Request(`${url.origin}/v1/workspace/monitoring`),env.DB,owner,env);
+    if(!response?.ok)throw Error('Monitoring unavailable');return response.json();
+  }});
+  if(fleetOperations)return fleetOperations;
+  const fleetMetrics = await handleFleetMetricSummary(request, env.DB, owner, Date.now(), env);
   if (fleetMetrics) return fleetMetrics;
   const manualCatalogResponse = await catalogManualWriteResponse(request, env.DB, owner);
   if (manualCatalogResponse) return manualCatalogResponse;

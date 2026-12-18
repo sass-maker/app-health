@@ -1,0 +1,333 @@
+import {
+  MonitoringReportV1,
+  WorkspaceHealthSummaryV1,
+  readOperationsSnapshot,
+  type MonitoringReport,
+  type WorkspaceHealthSummaryV1 as WorkspaceHealth,
+  type OperationsSnapshot,
+  type OperationsFeed,
+} from '@app-health/contracts';
+import type { D1DatabaseLike } from './d1-adapter.js';
+import type { OwnerIdentity } from './identity.js';
+import {
+  assertFleetWorkspaceOwner,
+  type FleetProductionMetricBindings,
+} from './fleet-metric-summary.js';
+import { readPublicJson } from './public-body.js';
+
+interface CatalogMember {
+  catalog_id: string;
+  app_id: string;
+  kind: string;
+}
+const catalogSql = `SELECT catalog.catalog_id,catalog.app_id,catalog.kind FROM current_workspace_catalog catalog
+ JOIN workspace_apps membership ON membership.workspace_id=catalog.workspace_id AND membership.app_id=catalog.app_id
+ JOIN apps ON apps.id=catalog.app_id AND apps.archived_at IS NULL WHERE catalog.workspace_id=? ORDER BY catalog.catalog_id`;
+const json = (status: number, body: unknown) =>
+  Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+const iso = (value: number | null | undefined) =>
+  typeof value === 'number' && Number.isFinite(value) ? new Date(value).toISOString() : null;
+const age = (
+  observed: number | null | undefined,
+  now: number,
+  interval: number,
+): OperationsFeed['freshness'] =>
+  observed == null
+    ? 'missing'
+    : observed > now + 300_000 || now - observed > interval
+      ? 'stale'
+      : 'current';
+const clean = (value: string) =>
+  value.replace(/\/(?:Users|home|private|tmp)\/[^\s]+/g, '[private path]').slice(0, 160);
+function membersKey(rows: CatalogMember[]) {
+  return JSON.stringify(rows.map((row) => [row.catalog_id, row.app_id, row.kind]));
+}
+async function membership(db: D1DatabaseLike, workspaceId: string) {
+  const { results } = await db.prepare(catalogSql).bind(workspaceId).all<CatalogMember>();
+  if (
+    results.length > 60 ||
+    new Set(results.map((row) => row.catalog_id)).size !== results.length ||
+    results.some(
+      (row) =>
+        !/^[a-z0-9][a-z0-9-]{0,99}$/u.test(row.catalog_id) ||
+        !['product', 'experiment', 'platform'].includes(row.kind) ||
+        !row.app_id,
+    )
+  )
+    throw Error('Invalid active Fleet catalog');
+  return results;
+}
+function recordFeed(snapshot: OperationsSnapshot, feed: OperationsFeed, scope: string) {
+  snapshot.feeds.push(feed);
+  if (feed.health !== 'unavailable')
+    snapshot.families = snapshot.families.map((family) =>
+      family.id === feed.familyId ? { ...family, connected: true } : family,
+    );
+  if (feed.health !== 'healthy')
+    snapshot.observations.push({
+      id: `${feed.id}:finding`,
+      feedId: feed.id,
+      projectId: feed.projectIds.length === 1 ? feed.projectIds[0] : null,
+      scope,
+      severity:
+        feed.health === 'failing' ? 'error' : feed.health === 'degraded' ? 'warning' : 'info',
+      status: ['failing', 'degraded', 'attention'].includes(feed.health) ? 'open' : 'unknown',
+      title: feed.name,
+      detail: feed.summary,
+      observedAt: feed.observedAt,
+    });
+}
+function unavailableFeed(
+  snapshot: OperationsSnapshot,
+  familyId: string,
+  name: string,
+  now: number,
+) {
+  recordFeed(
+    snapshot,
+    {
+      id: `${familyId}:core-unavailable`,
+      familyId,
+      name,
+      producer: 'App Health',
+      collector: 'Production read APIs',
+      projectIds: [],
+      collectedAt: iso(now),
+      observedAt: null,
+      freshness: 'missing',
+      health: 'unavailable',
+      summary: 'Qualified production source unavailable.',
+      limitations: 'No current source observation could be verified.',
+    },
+    'collector',
+  );
+}
+export function appendOperationsSources(
+  snapshot: OperationsSnapshot,
+  members: CatalogMember[],
+  runtime: WorkspaceHealth | null,
+  monitoring: MonitoringReport | null,
+  now: number,
+): OperationsSnapshot {
+  const allowed = new Set(members.map((row) => row.catalog_id)),
+    idsByApp = new Map<string, string[]>();
+  for (const row of members)
+    idsByApp.set(row.app_id, [...(idsByApp.get(row.app_id) ?? []), row.catalog_id]);
+  snapshot.families = snapshot.families.map((family) =>
+    family.id === 'runtime-telemetry'
+      ? {
+          ...family,
+          collector: 'Production workspace health API',
+          limitations:
+            '24-hour request metrics and telemetry receipt freshness; no raw logs or credentials.',
+        }
+      : family.id === 'probes'
+        ? {
+            ...family,
+            producer: 'App Health scheduled journey pollers',
+            collector: 'Production monitoring report',
+            limitations: 'Recorded journey checks and locations. A missing receipt is unmeasured.',
+          }
+        : family,
+  );
+  if (!runtime) unavailableFeed(snapshot, 'runtime-telemetry', 'Production runtime telemetry', now);
+  else
+    for (const environment of runtime.environments) {
+      const projectIds = idsByApp.get(environment.app_id);
+      if (!projectIds?.length || environment.environment_name.toLowerCase() !== 'production')
+        continue;
+      const endpoints = environment.endpoints,
+        metrics = endpoints.metrics,
+        observed = endpoints.last_received_at,
+        freshness = age(observed, now, 15 * 60_000);
+      const health: OperationsFeed['health'] =
+        freshness === 'current' &&
+        endpoints.state === 'connected' &&
+        metrics &&
+        metrics.request_count > 0
+          ? metrics.health_state === 'healthy'
+            ? 'healthy'
+            : metrics.health_state === 'unhealthy'
+              ? 'failing'
+              : metrics.health_state === 'degraded'
+                ? 'degraded'
+                : 'unknown'
+          : 'unknown';
+      recordFeed(
+        snapshot,
+        {
+          id: `runtime:${environment.app_id}:${environment.environment_id}`,
+          familyId: 'runtime-telemetry',
+          name: `${clean(environment.app_name)} · endpoints`,
+          projectIds,
+          producer: 'App Health SDKs',
+          collector: 'Production workspace health API',
+          collectedAt: iso(runtime.refreshed_at),
+          observedAt: iso(observed),
+          maximumAgeMs: 15 * 60_000,
+          freshness,
+          health,
+          summary: `${endpoints.state}${metrics ? ` · ${metrics.request_count} requests · ${metrics.error_count} errors · p95 ${Math.round(metrics.p95_ms)} ms in 24h` : ''}`,
+          limitations: `24-hour measured request window.${metrics?.upstream_sampled ? ' Upstream sampled.' : ''}${metrics?.successes_at_edge ? ' Successes at edge.' : ''}`,
+        },
+        'production',
+      );
+      const analytics = environment.analytics;
+      recordFeed(
+        snapshot,
+        {
+          id: `analytics:${environment.app_id}:${environment.environment_id}`,
+          familyId: 'runtime-telemetry',
+          name: `${clean(environment.app_name)} · analytics ingest`,
+          projectIds,
+          producer: 'App Health analytics',
+          collector: 'Production workspace health API',
+          collectedAt: iso(runtime.refreshed_at),
+          observedAt: iso(analytics.last_received_at),
+          maximumAgeMs: 24 * 3_600_000,
+          freshness: age(analytics.last_received_at, now, 24 * 3_600_000),
+          health: 'unknown',
+          summary: analytics.enabled
+            ? 'Analytics enabled · last accepted receipt shown'
+            : 'Analytics not enabled',
+          limitations:
+            'Receipt freshness does not establish interactive product use or availability.',
+        },
+        'collector',
+      );
+    }
+  if (!monitoring) unavailableFeed(snapshot, 'probes', 'Production journey poller receipts', now);
+  else
+    for (const project of monitoring.projects) {
+      if (!allowed.has(project.catalog_id)) continue;
+      for (const check of project.checks) {
+        const observed = check.observations.map((row) => row.last_seen_at),
+          maximum = check.observations.length
+            ? Math.min(...check.observations.map((row) => row.interval_seconds * 3000))
+            : 3_600_000;
+        const freshness: OperationsFeed['freshness'] =
+          check.freshness === 'fresh' && observed.length
+            ? 'current'
+            : check.freshness === 'stale' || check.freshness === 'offline'
+              ? 'stale'
+              : 'missing';
+        const health: OperationsFeed['health'] =
+          freshness === 'current' ? (check.health ?? 'unknown') : 'unknown';
+        recordFeed(
+          snapshot,
+          {
+            id: `poller:${project.catalog_id}:${check.journey}`,
+            familyId: 'probes',
+            name: `${clean(project.name)} · ${clean(check.journey)}`,
+            projectIds: [project.catalog_id],
+            producer: 'App Health scheduled journey pollers',
+            collector: 'Production monitoring report',
+            collectedAt: iso(monitoring.generated_at),
+            observedAt: iso(observed.length ? Math.min(...observed) : null),
+            maximumAgeMs: maximum,
+            freshness,
+            health,
+            summary: `${check.freshness} · ${check.observations.filter((row) => row.freshness === 'fresh').length}/${check.observations.length} current locations${check.health ? ` · ${check.health}` : ''}`,
+            limitations:
+              'Observed scheduled journey results; failed or absent locations stay visible.',
+          },
+          'production',
+        );
+      }
+      if (!project.checks.length)
+        recordFeed(
+          snapshot,
+          {
+            id: `poller:${project.catalog_id}:coverage`,
+            familyId: 'probes',
+            name: `${clean(project.name)} · monitoring coverage`,
+            projectIds: [project.catalog_id],
+            producer: 'App Health scheduled journey pollers',
+            collector: 'Production monitoring report',
+            collectedAt: iso(monitoring.generated_at),
+            observedAt: null,
+            freshness: 'missing',
+            health: 'unknown',
+            summary: `${project.state} · no journey receipts`,
+            limitations: 'No measured journey availability for this project.',
+          },
+          'collector',
+        );
+    }
+  return readOperationsSnapshot(snapshot);
+}
+export async function handleFleetOperations(
+  request: Request,
+  db: D1DatabaseLike | undefined,
+  owner: OwnerIdentity,
+  env: FleetProductionMetricBindings,
+  reads: { runtime: () => Promise<unknown>; monitoring: () => Promise<unknown> },
+  now = Date.now(),
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (url.pathname !== '/v1/workspace/operations') return null;
+  if (
+    owner.authKind !== 'account' ||
+    owner.workspaceRole !== 'owner' ||
+    owner.appId ||
+    !owner.workspaceId ||
+    owner.id !== env.FLEET_PRODUCTION_ACCOUNT_USER_ID ||
+    owner.workspaceId !== env.FLEET_PRODUCTION_WORKSPACE_ID
+  )
+    return json(403, { error: 'Fleet owner workspace required' });
+  if (request.method !== 'GET' || url.search) return json(405, { error: 'Use GET' });
+  const service = env.FLEET_PRODUCTION_READ;
+  if (!db || typeof service?.fleetOperations !== 'function')
+    return json(503, { error: 'Production operations unavailable' });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await assertFleetWorkspaceOwner(db, owner);
+    const members = await membership(db, owner.workspaceId);
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(Error('Operations read deadline')), 9_000);
+    });
+    const result = await Promise.race([
+      Promise.all([
+        service
+          .fleetOperations(members.map((row) => ({ id: row.catalog_id, kind: row.kind })))
+          .then(async (response) => {
+            if (
+              response.status !== 200 ||
+              response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !==
+                'application/json'
+            ) {
+              void response.body?.cancel().catch(() => {});
+              throw Error('Production Fleet operations unavailable');
+            }
+            return readOperationsSnapshot(await readPublicJson(response, 512 * 1024));
+          }),
+        reads
+          .runtime()
+          .then((value) => WorkspaceHealthSummaryV1.parse(value))
+          .catch(() => null),
+        reads
+          .monitoring()
+          .then((value) => MonitoringReportV1.parse(value))
+          .catch(() => null),
+      ]),
+      timeout,
+    ]);
+    const [snapshot, runtime, monitoring] = result;
+    const active = new Set(members.map((row) => row.catalog_id));
+    if (
+      snapshot.projects.length !== active.size ||
+      snapshot.projects.some((project) => !active.has(project.id)) ||
+      Date.parse(snapshot.generatedAt) > now + 300_000 ||
+      Date.parse(snapshot.generatedAt) < now - 60_000
+    )
+      throw Error('Operations catalog mismatch');
+    await assertFleetWorkspaceOwner(db, owner);
+    if (membersKey(await membership(db, owner.workspaceId)) !== membersKey(members))
+      throw Error('Operations membership changed');
+    return json(200, appendOperationsSources(snapshot, members, runtime, monitoring, now));
+  } catch {
+    return json(503, { error: 'Production operations unavailable' });
+  } finally {
+    clearTimeout(timer);
+  }
+}

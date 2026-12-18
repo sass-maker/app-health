@@ -1,3 +1,4 @@
+import { handleFleetOperations } from '../src/operations.js';
 import { URL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -27,10 +28,10 @@ const projectionHash = 'c'.repeat(64);
 beforeAll(async () => {
   db = await mf.getD1Database('DB');
   const setup = [
-    'CREATE TABLE workspaces (id TEXT PRIMARY KEY)',
+    'CREATE TABLE workspaces (id TEXT PRIMARY KEY, owner_id TEXT)',
     'CREATE TABLE apps (id TEXT PRIMARY KEY, archived_at INTEGER)',
     'CREATE TABLE workspace_apps (workspace_id TEXT, app_id TEXT)',
-    'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT)',
+    'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT,kind TEXT)',
     'CREATE TABLE catalog_publishers (id TEXT, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER)',
     await readFile(
       new URL('../migrations/0050_catalog_publisher_fleet_metrics.sql', import.meta.url),
@@ -38,10 +39,10 @@ beforeAll(async () => {
     ),
     'CREATE TABLE workspace_portfolio_snapshots (workspace_id TEXT, projection_hash TEXT)',
     `INSERT INTO workspace_portfolio_snapshots VALUES ('fleet', '${projectionHash}')`,
-    "INSERT INTO workspaces VALUES ('fleet'), ('other')",
+    "INSERT INTO workspaces VALUES ('fleet','account'), ('other','other-account')",
     "INSERT INTO apps VALUES ('a', NULL), ('b', NULL)",
     "INSERT INTO workspace_apps VALUES ('fleet', 'a'), ('other', 'b')",
-    "INSERT INTO current_workspace_catalog VALUES ('fleet', 'one', 'a'), ('other', 'two', 'b')",
+    "INSERT INTO current_workspace_catalog VALUES ('fleet', 'one', 'a','product'), ('other', 'two', 'b','product')",
     await readFile(
       new URL('../migrations/0049_fleet_metric_summaries.sql', import.meta.url),
       'utf8',
@@ -185,4 +186,194 @@ test('only a publisher explicitly enabled by this workspace owner can publish ag
   );
   expect(revokedDuringUpload.status).toBe(409);
   expect(await (await request(owner)).json()).toEqual({ snapshot: snapshot(now + 1) });
+});
+
+test('production Fleet read is exact-account and workspace scoped, readonly and membership fenced', async () => {
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  const cloud = { ...snapshot(now), source: 'fleet-cloud' };
+  let calls = 0,
+    returned = cloud,
+    archiveDuringRead = false;
+  const env = {
+    FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
+    FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
+    FLEET_PRODUCTION_READ: {
+      fleetMetricSummary: async (ids: string[]) => {
+        calls++;
+        expect(ids).toEqual(['one']);
+        if (archiveDuringRead) await db.prepare("UPDATE apps SET archived_at=1 WHERE id='a'").run();
+        return Response.json(returned);
+      },
+    },
+  };
+  const get = (who: OwnerIdentity = owner, method = 'GET') =>
+    handleFleetMetricSummary(
+      new Request('https://app.example.com/v1/workspace/fleet-metrics', { method }),
+      db,
+      who,
+      now,
+      env,
+    );
+  expect(await (await get())?.json()).toEqual({ snapshot: cloud });
+  expect(calls).toBe(1);
+  const other = await get({ ...owner, id: 'other-account', workspaceId: 'other' });
+  expect(await other?.json()).toEqual({ snapshot: null });
+  expect(calls).toBe(1);
+  expect((await get({ ...owner, workspaceRole: 'viewer' }))?.status).toBe(403);
+  expect((await get(owner, 'PUT'))?.status).toBe(405);
+  expect(calls).toBe(1);
+  returned = { ...cloud, source: 'fleet-local' };
+  expect((await get())?.status).toBe(503);
+  returned = { ...cloud, projects: snapshot(now, 'two').projects };
+  expect((await get())?.status).toBe(503);
+  returned = cloud;
+  archiveDuringRead = true;
+  expect(await (await get())?.json()).toEqual({ snapshot: { ...cloud, projects: [] } });
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  const forged = await handleFleetMetricSummary(
+    new Request('https://app.example.com/v1/workspace/fleet-metrics', {
+      method: 'PUT',
+      headers: { origin: 'https://app.example.com' },
+      body: JSON.stringify(cloud),
+    }),
+    db,
+    owner,
+    now,
+  );
+  expect(forged?.status).toBe(400);
+});
+
+test('production Operations includes scoped runtime and latest actual journey receipts, and rejects cross-workspace binding access', async () => {
+  const generatedAt = new Date(now).toISOString();
+  let calls = 0;
+  const base = {
+    schemaVersion: 'operations.v1',
+    generatedAt,
+    projects: [{ id: 'one', name: 'One', audience: 'public', kind: 'product' }],
+    families: ['probes', 'runtime-telemetry', 'collectors'].map((id) => ({
+      id,
+      name: id,
+      producer: 'fixture',
+      collector: 'fixture',
+      connected: false,
+      limitations: 'Fixture',
+    })),
+    feeds: [],
+    observations: [],
+  };
+  const env = {
+    FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
+    FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
+    FLEET_PRODUCTION_READ: {
+      fleetMetricSummary: async () => Response.json({}),
+      fleetOperations: async (projects: unknown) => {
+        calls++;
+        expect(projects).toEqual([{ id: 'one', kind: 'product' }]);
+        return Response.json(base);
+      },
+    },
+  };
+  const runtime = {
+    refreshed_at: now,
+    window_end: now,
+    window: '24h',
+    environments: [
+      {
+        app_id: 'a',
+        app_name: 'One',
+        environment_id: 'prod',
+        environment_name: 'production',
+        analytics: { enabled: true, first_received_at: now - 100, last_received_at: now - 100 },
+        endpoints: {
+          state: 'connected',
+          runtime: 'node',
+          first_received_at: now - 100,
+          last_received_at: now - 100,
+          metrics: {
+            request_count: 5,
+            error_count: 2,
+            error_rate: 0.4,
+            p95_ms: 120,
+            last_seen: now - 100,
+            health_state: 'unhealthy',
+          },
+        },
+      },
+      {
+        app_id: 'b',
+        app_name: 'Hidden',
+        environment_id: 'prod',
+        environment_name: 'production',
+        analytics: { enabled: true, first_received_at: now - 100, last_received_at: now - 100 },
+        endpoints: {
+          state: 'waiting',
+          runtime: null,
+          first_received_at: null,
+          last_received_at: null,
+          metrics: null,
+        },
+      },
+    ],
+  };
+  const monitoring = {
+    schema_version: 1,
+    generated_at: now,
+    policy_updated_at: now - 1000,
+    projects: [
+      {
+        catalog_id: 'one',
+        name: 'One',
+        scope: 'public',
+        reason: null,
+        journeys: ['home'],
+        app_id: 'a',
+        environment_id: 'prod',
+        state: 'healthy',
+        checks: [
+          {
+            journey: 'home',
+            freshness: 'fresh',
+            health: 'healthy',
+            observations: [
+              {
+                location: 'fixture',
+                last_seen_at: now - 1000,
+                interval_seconds: 60,
+                freshness: 'fresh',
+                health: 'healthy',
+                failure: null,
+                total_ms: 100,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const reads = { runtime: async () => runtime, monitoring: async () => monitoring };
+  const get = (who = owner) =>
+    handleFleetOperations(
+      new Request('https://app.example.com/v1/workspace/operations'),
+      db,
+      who,
+      env,
+      reads,
+      now,
+    );
+  const response = await get();
+  expect(response?.status).toBe(200);
+  const report = (await response?.json()) as {
+    feeds: { id: string; health: string; observedAt: string }[];
+  };
+  expect(report.feeds.find((feed) => feed.id === 'runtime:a:prod')).toMatchObject({
+    health: 'failing',
+    observedAt: new Date(now - 100).toISOString(),
+  });
+  expect(report.feeds.find((feed) => feed.id === 'poller:one:home')).toMatchObject({
+    health: 'healthy',
+    observedAt: new Date(now - 1000).toISOString(),
+  });
+  expect(report.feeds.some((feed) => feed.id.includes(':b:'))).toBe(false);
+  expect((await get({ ...owner, id: 'other-account', workspaceId: 'other' }))?.status).toBe(403);
+  expect(calls).toBe(1);
 });

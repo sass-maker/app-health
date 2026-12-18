@@ -1,4 +1,8 @@
-import { FleetMetricSummaryV1, type FleetMetricSummary } from '@app-health/contracts';
+import {
+  FleetMetricSummaryV1,
+  FleetMetricReadSummaryV1,
+  type FleetMetricSummary,
+} from '@app-health/contracts';
 import { useState, type FormEvent } from 'react';
 import { Button } from '@saas-maker/ui/components/button';
 import { ownerFetch } from './lib/owner-fetch.js';
@@ -7,9 +11,9 @@ import { useWorkspaceScope, workspaceScope } from './lib/workspace-scope.js';
 const route = '/v1/workspace/fleet-metrics';
 const labels = {
   domain_rating: ['Domain rating', '/100'],
-  desktop_psi_score: ['Desktop PSI', '/100'],
+  desktop_psi_score: ['Desktop lab score', '/100'],
   desktop_lcp_ms: ['Desktop LCP', ' ms'],
-  mobile_psi_score: ['Mobile PSI', '/100'],
+  mobile_psi_score: ['Mobile lab score', '/100'],
   mobile_lcp_ms: ['Mobile LCP', ' ms'],
   search_clicks: ['Search clicks', ''],
   search_impressions: ['Search impressions', ''],
@@ -35,7 +39,12 @@ function parseUpload(source: string) {
 export function FleetMetrics({ ownerToken }: { ownerToken: string }) {
   const scope = useWorkspaceScope();
   if (scope.role !== 'owner') return null;
-  return <FleetMetricsPanel key={scope.sessionEpoch} ownerToken={ownerToken} />;
+  return (
+    <FleetMetricsPanel
+      key={`${scope.id}:${scope.epoch}:${scope.sessionEpoch}`}
+      ownerToken={ownerToken}
+    />
+  );
 }
 
 function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
@@ -45,13 +54,23 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [cloud, setCloud] = useState(false);
 
   async function read() {
-    setSnapshot(undefined);
     const response = await ownerFetch(route, ownerToken);
-    if (!response.ok) throw new Error('Could not load Fleet metrics.');
-    const result = (await response.json()) as { snapshot?: unknown };
-    setSnapshot(result.snapshot === null ? null : FleetMetricSummaryV1.parse(result.snapshot));
+    const result = (await response.json()) as {
+      snapshot?: unknown;
+      source?: string;
+      error?: string;
+    };
+    if (!response.ok) {
+      if (result.source === 'fleet-cloud') setCloud(true);
+      throw new Error(result.error ?? 'Could not load Fleet metrics.');
+    }
+    const parsed =
+      result.snapshot === null ? null : FleetMetricReadSummaryV1.parse(result.snapshot);
+    setCloud(parsed?.source === 'fleet-cloud');
+    setSnapshot(parsed);
   }
 
   async function run(action: () => Promise<void>) {
@@ -70,7 +89,7 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!file) return;
+    if (!file || cloud) return;
     if (file.size > 131_072) {
       setError('Select a Fleet metric summary under 128 KiB.');
       return;
@@ -101,17 +120,21 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
       {opened ? (
         <>
           <form onSubmit={submit} className="my-3 flex flex-wrap items-end gap-3">
-            <label className="grid gap-1 text-sm">
-              App Health Fleet summary
-              <input
-                type="file"
-                accept=".json,application/json"
-                onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-              />
-            </label>
-            <Button size="sm" type="submit" disabled={!file || pending}>
-              Import summary
-            </Button>
+            {!cloud && (
+              <>
+                <label className="grid gap-1 text-sm">
+                  App Health Fleet summary
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+                  />
+                </label>
+                <Button size="sm" type="submit" disabled={!file || pending}>
+                  Import summary
+                </Button>
+              </>
+            )}
             <Button
               size="sm"
               type="button"
@@ -131,7 +154,11 @@ function FleetMetricsPanel({ ownerToken }: { ownerToken: string }) {
             <FleetMetricTable snapshot={snapshot} />
           ) : snapshot === null || pending ? (
             <p className="text-sm text-muted-foreground">
-              {pending ? 'Reading Fleet metrics…' : 'No Fleet metric summary has been imported.'}
+              {pending
+                ? 'Reading Fleet metrics…'
+                : cloud
+                  ? 'Production Fleet metrics unavailable.'
+                  : 'No Fleet metric summary has been imported.'}
             </p>
           ) : null}
         </>
@@ -210,7 +237,8 @@ function FleetMetricTable({ snapshot }: { snapshot: FleetMetricSummary }) {
     >
       <table className="w-full min-w-[720px] border-collapse text-left text-sm">
         <caption className="mb-2 text-left text-muted-foreground">
-          {snapshot.projects.length} projects · {count} observations · Local summary from{' '}
+          {snapshot.projects.length} projects · {count} observations ·{' '}
+          {snapshot.source === 'fleet-cloud' ? 'Production evidence from' : 'Local summary from'}{' '}
           {new Date(snapshot.generated_at).toLocaleString()}
         </caption>
         <thead>

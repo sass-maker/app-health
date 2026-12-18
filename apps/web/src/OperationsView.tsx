@@ -1,3 +1,4 @@
+import { useWorkspaceScope } from './lib/workspace-scope.js';
 import { FleetMetrics } from './FleetMetrics.js';
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
@@ -31,8 +32,8 @@ function observationOrder(left: OperationsObservation, right: OperationsObservat
 }
 function snapshotReadError(status: number): string {
   return status === 401 || status === 403
-    ? `Operations preview returned ${status}. It is available only in the local owner's personal workspace. Return to that workspace and try again.`
-    : `Source snapshot returned ${status}. Collect the sources again, then reload.`;
+    ? `Operations returned ${status}. Open the authorized Fleet owner workspace and try again.`
+    : `Source snapshot returned ${status}. Refresh to retry the production source read.`;
 }
 function securityAccessGap(entry: OperationsObservation, feed?: OperationsFeed): boolean {
   return (
@@ -497,10 +498,21 @@ function useOperationsSnapshot(ownerToken: string) {
   return { state, refresh };
 }
 export function OperationsView({ ownerToken }: { ownerToken: string }): ReactElement {
+  const scope = useWorkspaceScope();
+  if (scope.role !== 'owner')
+    return (
+      <EmptyState
+        title="Fleet owner workspace required"
+        description="Open the owner workspace to read private production operations."
+      />
+    );
   return (
     <>
       <FleetMetrics ownerToken={ownerToken} />
-      <OperationsSourcesPanel ownerToken={ownerToken} />
+      <OperationsSourcesPanel
+        key={`${scope.id}:${scope.epoch}:${scope.sessionEpoch}`}
+        ownerToken={ownerToken}
+      />
     </>
   );
 }
@@ -525,7 +537,7 @@ function OperationsSourcesPanel({ ownerToken }: { ownerToken: string }): ReactEl
     return (
       <EmptyState
         title="Operations sources are not connected here."
-        description="This view reads an explicitly configured private snapshot in the local owner preview. Production sources have not been activated."
+        description="This workspace has no connected production Operations source."
       />
     );
   return (

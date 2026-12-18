@@ -41,3 +41,5 @@ export * from './catalog-publisher.js';
 export * from './fleet-metric-summary.js';
 
 export { probeDefinitionRevision } from './probe-revision.js';
+
+export * from './operations.js';

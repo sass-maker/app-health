@@ -5,6 +5,7 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "placement": { "mode": "smart" },
   "workers_dev": false,
+  "keep_vars": true,
   "routes": [
     {
       "pattern": "health.sassmaker.com",
@@ -84,6 +85,11 @@
       "binding": "SAASMAKER_METRICS",
       "service": "saasmaker-api",
       "entrypoint": "PrivateMetrics",
+    },
+    {
+      "binding": "FLEET_PRODUCTION_READ",
+      "service": "app-health-fleet-owner",
+      "entrypoint": "FleetProductionRead",
     },
   ],
   "triggers": {

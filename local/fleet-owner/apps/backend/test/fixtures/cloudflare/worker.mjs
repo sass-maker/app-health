@@ -7,7 +7,7 @@ import dashboardSchema from '../../../lib/dashboard-backend/migrations/001-initi
 import { emptyReadinessState } from '../../../lib/dashboard-backend/readiness-model.mjs';
 import { commitOwnerWorkspaceRecord } from '../../../cloudflare/owner-workspaces.mjs';
 import { DurableObject } from 'cloudflare:workers';
-export { FleetOwnerMcp } from '../../../cloudflare/worker.mjs';
+export { FleetOwnerMcp,FleetProductionRead } from '../../../cloudflare/worker.mjs';
 export class DashboardState extends Dashboard {
   activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
   now(){return this.readOnlyDashboardStore()?.getMetadata('test:clock')?.value??super.now();}
@@ -87,6 +87,8 @@ export class JobState extends DurableObject {
 export default {
   async fetch(request,env) {
     const path = new URL(request.url).pathname;
+    if(path==='/__test-fleet-metrics')return env.FLEET_PRODUCTION_READ.fleetMetricSummary(await request.json());
+    if(path==='/__test-fleet-operations')return env.FLEET_PRODUCTION_READ.fleetOperations(await request.json());
     if(path==='/__test-owner-mcp')return env.FLEET_OWNER_MCP.handle(new Request(request.headers.get('x-fixture-mcp-target')??'https://mcp.sassmaker.com/fleet-owner/mcp',request));
     if (path === '/__test-scheduled') {
       try {

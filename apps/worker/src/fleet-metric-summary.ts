@@ -1,4 +1,8 @@
-import { FLEET_METRIC_CLOCK_TOLERANCE_MS, FleetMetricSummaryV1 } from '@app-health/contracts';
+import {
+  FLEET_METRIC_CLOCK_TOLERANCE_MS,
+  FleetMetricSummaryV1,
+  FleetMetricReadSummaryV1,
+} from '@app-health/contracts';
 import type { D1DatabaseLike } from './d1-adapter.js';
 import type { OwnerIdentity } from './identity.js';
 import { readPublicJson } from './public-body.js';
@@ -7,7 +11,7 @@ const route = '/v1/workspace/fleet-metrics';
 const json = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
-const activeCatalog = `
+export const activeCatalog = `
   SELECT catalog.catalog_id
   FROM current_workspace_catalog catalog
   JOIN workspace_apps membership ON membership.workspace_id = catalog.workspace_id AND membership.app_id = catalog.app_id
@@ -19,11 +23,21 @@ const projectsAreActive = `NOT EXISTS (
   EXCEPT ${activeCatalog}
 )`;
 
+export interface FleetProductionMetricBindings {
+  FLEET_PRODUCTION_ACCOUNT_USER_ID?: string;
+  FLEET_PRODUCTION_WORKSPACE_ID?: string;
+  FLEET_PRODUCTION_READ?: {
+    fleetMetricSummary(catalogIds: string[]): Promise<Response>;
+    fleetOperations?(projects: { id: string; kind: string }[]): Promise<Response>;
+  };
+}
+
 export async function handleFleetMetricSummary(
   request: Request,
   db: D1DatabaseLike | undefined,
   owner: OwnerIdentity,
   now = Date.now(),
+  env: FleetProductionMetricBindings = {},
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (url.pathname !== route) return null;
@@ -36,6 +50,23 @@ export async function handleFleetMetricSummary(
   )
     return json(403, { error: 'Only the workspace account owner can access Fleet metrics' });
   if (!db) return json(503, { error: 'Fleet metrics storage is unavailable' });
+  const cloud =
+    !!env.FLEET_PRODUCTION_ACCOUNT_USER_ID &&
+    !!env.FLEET_PRODUCTION_WORKSPACE_ID &&
+    owner.id === env.FLEET_PRODUCTION_ACCOUNT_USER_ID &&
+    workspaceId === env.FLEET_PRODUCTION_WORKSPACE_ID;
+  if (cloud) {
+    if (request.method !== 'GET')
+      return json(405, {
+        error: 'Fleet metrics are read from the production owner workspace',
+        source: 'fleet-cloud',
+      });
+    try {
+      return await readCloudFleetMetrics(db, owner, env, now);
+    } catch {
+      return json(503, { error: 'Production Fleet metrics unavailable', source: 'fleet-cloud' });
+    }
+  }
   try {
     if (request.method === 'GET') return await readFleetMetrics(db, workspaceId);
     if (request.method !== 'PUT') return json(405, { error: 'Method not allowed' });
@@ -44,6 +75,71 @@ export async function handleFleetMetricSummary(
     return await writeFleetMetrics(request, db, workspaceId, now);
   } catch {
     return json(503, { error: 'Fleet metrics storage is unavailable' });
+  }
+}
+
+export async function assertFleetWorkspaceOwner(db: D1DatabaseLike, owner: OwnerIdentity) {
+  const row = await db
+    .prepare('SELECT owner_id FROM workspaces WHERE id = ?')
+    .bind(owner.workspaceId)
+    .first<{ owner_id: string }>();
+  if (row?.owner_id !== owner.id) throw new Error('Fleet workspace owner changed');
+}
+
+async function readCloudFleetMetrics(
+  db: D1DatabaseLike,
+  owner: OwnerIdentity,
+  env: FleetProductionMetricBindings,
+  now: number,
+) {
+  const workspaceId = owner.workspaceId!,
+    service = env.FLEET_PRODUCTION_READ;
+  await assertFleetWorkspaceOwner(db, owner);
+  if (typeof service?.fleetMetricSummary !== 'function')
+    throw new Error('Production Fleet metric binding unavailable');
+  const active = await db.prepare(activeCatalog).bind(workspaceId).all<{ catalog_id: string }>();
+  const ids = active.results.map((row) => row.catalog_id);
+  if (
+    ids.length > 60 ||
+    new Set(ids).size !== ids.length ||
+    ids.some((id) => !/^[a-z0-9][a-z0-9-]{0,99}$/u.test(id))
+  )
+    throw new Error('Invalid active catalog');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Production Fleet metric read timed out')), 10_000);
+  });
+  try {
+    const read = service.fleetMetricSummary(ids).then(async (response) => {
+      if (
+        response.status !== 200 ||
+        response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !==
+          'application/json'
+      ) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error('Production Fleet metric read failed');
+      }
+      return FleetMetricReadSummaryV1.parse(await readPublicJson(response, 131_072));
+    });
+    const snapshot = await Promise.race([read, timeout]);
+    if (
+      snapshot.source !== 'fleet-cloud' ||
+      snapshot.generated_at > now + FLEET_METRIC_CLOCK_TOLERANCE_MS ||
+      snapshot.generated_at < now - 60_000 ||
+      snapshot.projects.some((project) => !ids.includes(project.catalog_id))
+    )
+      throw new Error('Invalid production Fleet metric response');
+    await assertFleetWorkspaceOwner(db, owner);
+    const current = await db.prepare(activeCatalog).bind(workspaceId).all<{ catalog_id: string }>();
+    const allowed = new Set(current.results.map((row) => row.catalog_id));
+    return json(200, {
+      snapshot: {
+        ...snapshot,
+        projects: snapshot.projects.filter((project) => allowed.has(project.catalog_id)),
+      },
+    });
+  } finally {
+    clearTimeout(timer);
   }
 }
 

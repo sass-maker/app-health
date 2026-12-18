@@ -371,23 +371,41 @@ function normalizeSiteHealth(builder, siteHealth) {
   if (!siteHealth) return;
   for (const [id, source] of Object.entries(siteHealth.evidence?.sources ?? {})) {
     const state = source.state;
+    const refreshState = source.refreshState;
     const feed = builder.add('collectors', {
       id: `collector:${id}`,
       name: `Site Health · ${id}`,
       projectIds: [],
       collectedAt: iso(siteHealth.evidence.generatedAt),
-      observedAt: iso(source.observedAt),
-      maximumAgeMs: source.cadence === 'daily' ? 24 * HOUR : 7 * 24 * HOUR,
+      observedAt: iso(
+        Object.hasOwn(source, 'coverageObservedAt') ? source.coverageObservedAt : source.observedAt,
+      ),
+      maximumAgeMs:
+        source.cadence === 'hourly'
+          ? HOUR
+          : source.cadence === 'daily'
+            ? 24 * HOUR
+            : source.cadence === 'every-3-days'
+              ? 3 * 24 * HOUR
+              : 7 * 24 * HOUR,
       freshness: state === 'fresh' ? 'current' : source.observedAt ? 'stale' : 'missing',
       health:
-        state === 'fresh'
-          ? 'healthy'
-          : ['failed', 'unavailable'].includes(state)
+        refreshState === 'running'
+          ? 'running'
+          : refreshState === 'failed'
             ? 'failing'
-            : state === 'refreshing'
-              ? 'running'
-              : 'unknown',
-      summary: `${clean(state)} · ${source.resultCount ?? 'unknown'} readings · ${clean(source.cadence)} cadence. ${clean(source.failure?.message ?? '')}`,
+            : refreshState === 'unavailable'
+              ? 'unavailable'
+              : state === 'fresh'
+                ? 'healthy'
+                : state === 'unavailable'
+                  ? 'unavailable'
+                  : state === 'failed'
+                    ? 'failing'
+                    : state === 'refreshing'
+                      ? 'running'
+                      : 'unknown',
+      summary: `${clean(state)}${refreshState && refreshState !== 'idle' ? ` · latest refresh ${clean(refreshState)}` : ''} · ${source.resultCount ?? 'unknown'} readings · ${clean(source.cadence)} cadence. ${clean(source.failure?.message ?? '')}`,
       limitations: `${definitions.find(([key]) => key === 'collectors')[4]} ${source.period ? `Source window: ${clean(JSON.stringify(source.period), 200)}` : ''}`,
     });
     if (feed.health !== 'healthy')
