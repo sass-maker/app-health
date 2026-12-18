@@ -29,6 +29,7 @@ export class DashboardState extends Dashboard {
     return {status:result.status,body:await result.json(),otherProjects};
   }
   test(action, value) {
+    if (action === 'readMetadata') return this.store.getMetadata(value);
     if (action === 'metadata') return this.store.setMetadata(value.key,value.value);
     if (action === 'events') return this.store.listEvents();
     if (action === 'append') return this.store.append(value);

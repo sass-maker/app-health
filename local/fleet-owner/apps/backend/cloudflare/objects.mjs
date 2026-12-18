@@ -20,7 +20,7 @@ import { hostedCollectorSeed, ownerEnvironment, productionSeedMatches, productio
 import { verifyProductionActivation } from './production-activation.mjs';
 import { inventoryArtifactDigest,inventoryArtifactKey,writeInventoryArtifact,verifyInventoryReference } from './sitemap-inventory.mjs';
 import { reserveInventory,completeInventory,pinInventory,acceptInventory,inventoryPruneCandidates,beginInventoryPrune,finishInventoryPrune } from './inventory-registry.mjs';
-import { collectorFamilies,collectorFeedLimit, newerCollectorRecords, overlayStagingObservations } from './staging-collector-feed.mjs';
+import { collectorFamilies,collectorFeedLimit, newerCollectorRecords, overlayStagingObservations, recoveredPerformanceCoverage } from './staging-collector-feed.mjs';
 const unavailable = message => { throw Object.assign(new Error(message), { statusCode: 503 }); };
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
 class StoreState extends DurableObject {
@@ -114,7 +114,7 @@ export class DashboardState extends StoreState {
     if(hostedCollectorSeed(this.env,this.runtime())!==seedDigest||!collectorFamilies.includes(family))return null;
     return this.store.getMetadata(`cloud:staging-attempt:${family}`)?.value??null;
   }
-  applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt, resultCount=Object.keys(records).length }) {
+  applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt, resultCount=Object.keys(records).length,attemptProjectId,fullAttempt }) {
     return this.transaction(() => {
       const runtime = this.runtime();
       const expectedSeed = hostedCollectorSeed(this.env, runtime);
@@ -131,13 +131,56 @@ export class DashboardState extends StoreState {
       this.store.setMetadata(attempt, finishedAt, { now: finishedAt });
       const tier=ownerEnvironment(this.env.OWNER_STORE_ID);
       const label=tier==='production'?'Production':'Staging';
-      recordRefreshReceipt(this.store, {
-        family: family==='sitemap-inventory'?'sitemap-inventory':OUTCOME_SOURCES[family], scope: 'portfolio', runId: `${tier}-${family}-${Date.parse(finishedAt)}`,
-        state: !targetCount ? 'unavailable' : resultCount < targetCount ? 'failed' : 'succeeded',
-        startedAt: finishedAt, finishedAt, resultCount,
-        ...(resultCount < targetCount ? { code: `${tier.toUpperCase()}_COLLECTION_INCOMPLETE` } : {}),
-        summary: `${label} runner returned ${resultCount} of ${targetCount} targets`,
+      const source=family==='sitemap-inventory'?'sitemap-inventory':OUTCOME_SOURCES[family];
+      const fullKey='cloud:full-portfolio-attempt:performance';
+      const productionPerformance=tier==='production'&&family==='performance';
+      const fullRun=(at,count)=>({
+        family:source,scope:'portfolio',runId:`${tier}-${family}-${Date.parse(at)}`,
+        state: !targetCount?'unavailable':count<targetCount?'failed':'succeeded',
+        startedAt:at,finishedAt:at,resultCount:count,
+        ...(count<targetCount?{code:`${tier.toUpperCase()}_COLLECTION_INCOMPLETE`}:{}),
+        summary:`${label} runner returned ${count} of ${targetCount} targets`,
       });
+      if(productionPerformance&&attemptProjectId){
+        let original=this.store.getMetadata(fullKey)?.value;
+        // A full run can be imported for the first time in a merged retry
+        // feed. For an already imported legacy run preserve its exact receipt.
+        const portfolio=readRefreshReceipt(this.store,source);
+        if(!original&&portfolio?.runId===`production-performance-${Date.parse(portfolio.finishedAt)}`){
+          original=portfolio;this.store.setMetadata(fullKey,original,{now:finishedAt});
+        }
+        if(fullAttempt&&(!original||Date.parse(fullAttempt.finishedAt)>Date.parse(original.finishedAt))){
+          recordRefreshReceipt(this.store,fullRun(fullAttempt.finishedAt,fullAttempt.resultCount));
+          original=readRefreshReceipt(this.store,source);
+          this.store.setMetadata(fullKey,original,{now:finishedAt});
+        }
+        const succeeded=resultCount===1;
+        recordRefreshReceipt(this.store,{
+          family:source,scope:'project',projectId:attemptProjectId,runId:`production-performance-retry-${Date.parse(finishedAt)}`,
+          label:'Selective Lighthouse retry',state:succeeded?'succeeded':'failed',startedAt:finishedAt,finishedAt,resultCount,
+          code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`Production selective retry returned ${resultCount} of 1 target`,
+        });
+        if(recoveredPerformanceCoverage({records,targetCount,finishedAt,resultCount,attemptProjectId},original)){
+          recordRefreshReceipt(this.store,{
+            family:source,scope:'portfolio',runId:`production-performance-recovered-${Date.parse(finishedAt)}`,
+            label:`Recovered ${targetCount}/${targetCount} canonical targets via selective retry (1/1)`,
+            state:'succeeded',startedAt:finishedAt,finishedAt,resultCount,
+          });
+        }else if(readRefreshReceipt(this.store,source)?.state!=='succeeded'){
+          // A new successful row alone must not clear a portfolio failure via
+          // the freshness envelope. Preserve the original full receipt and
+          // describe the actual selective attempt in the current receipt.
+          const fullSummary=original?`Latest full runner returned ${original.resultCount} of ${targetCount} targets.`:'No qualified full production attempt.';
+          recordRefreshReceipt(this.store,{
+            family:source,scope:'portfolio',runId:`production-performance-partial-retry-${Date.parse(finishedAt)}`,
+            label:'Portfolio coverage remains incomplete',state:'failed',startedAt:finishedAt,finishedAt,resultCount,
+            code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`${fullSummary} Selective retry returned ${resultCount} of 1 target; complete same-window coverage is unverified.`,
+          });
+        }
+      }else{
+        recordRefreshReceipt(this.store,fullRun(finishedAt,resultCount));
+        if(productionPerformance)this.store.setMetadata(fullKey,readRefreshReceipt(this.store,source),{now:finishedAt});
+      }
       return true;
     });
   }

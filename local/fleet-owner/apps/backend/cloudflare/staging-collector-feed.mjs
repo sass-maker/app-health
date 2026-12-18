@@ -228,6 +228,11 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
     || readingTime(finishedAt) > Date.parse(now) + 5 * 60_000) throw new Error('Invalid staging collector feed');
   const { family } = feed;
   const targets = new Map((manifest.targets[family]??[]).map(row => [targetKey(family, row), row]));
+  const attemptProjectId=feed.attemptProjectId;
+  const selective=attemptProjectId!==undefined;
+  const productionPerformance=family==='performance'&&ownerEnvironment(manifest.stageId)==='production';
+  if(selective&&(!productionPerformance||typeof attemptProjectId!=='string'||!targets.has(attemptProjectId)))throw new Error('Invalid selective Lighthouse target');
+  if(feed.fullAttempt!==undefined&&(!productionPerformance||feed.attemptCount===undefined))throw new Error('Invalid full-attempt history');
   const seen = new Set();
   const results = {};
   for (const record of feed.rows) {
@@ -235,7 +240,8 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
     const target = targets.get(id);
     const { observedAt } = record ?? {};
     const observed = readingTime(observedAt);
-    if (!target || seen.has(id) || !Number.isFinite(observed) || observed > readingTime(finishedAt)) {
+    if (!target || seen.has(id) || !Number.isFinite(observed) || observed > readingTime(finishedAt)
+      || selective&&feed.attemptCount===undefined&&id!==attemptProjectId) {
       throw new Error('Invalid staging observation attribution');
     }
     seen.add(id);
@@ -298,7 +304,25 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
   }
   const resultCount=feed.attemptCount??Object.keys(results).length;
   if(feed.attemptCount!==undefined&&(!Number.isSafeInteger(resultCount)||resultCount<0||resultCount>Object.keys(results).length||!digestPattern.test(feed.attemptDigest??'')))throw new Error('Invalid collector attempt count');
-  return { family, records: results, targetCount: targets.size, finishedAt, resultCount };
+  if(selective&&(resultCount>1||resultCount===1&&!Object.hasOwn(results,attemptProjectId)))throw new Error('Invalid selective Lighthouse count');
+  let fullAttempt;
+  if(feed.fullAttempt!==undefined){
+    const prior=feed.fullAttempt,priorAt=canonicalTimestamp(prior?.finishedAt);
+    if(!priorAt||!Number.isSafeInteger(prior?.resultCount)||prior.resultCount<0||prior.resultCount>targets.size||typeof prior?.attemptDigest!=='string'||!digestPattern.test(prior.attemptDigest)
+      ||(selective?readingTime(priorAt)>=readingTime(finishedAt):priorAt!==finishedAt||prior.resultCount!==resultCount||prior.attemptDigest!==feed.attemptDigest))throw new Error('Invalid full Lighthouse attempt history');
+    fullAttempt={finishedAt:priorAt,resultCount:prior.resultCount,attemptDigest:prior.attemptDigest};
+  }
+  return { family, records: results, targetCount: targets.size, finishedAt, resultCount,...(selective?{attemptProjectId}:{}),...(fullAttempt?{fullAttempt}:{}) };
+}
+
+// A successful selective retry can repair coverage only against the most recent
+// full-run window and the complete current canonical production cohort.
+export function recoveredPerformanceCoverage({records,targetCount,finishedAt,resultCount,attemptProjectId},fullAttempt){
+  const fullAt=readingTime(fullAttempt?.finishedAt),retryAt=readingTime(finishedAt);
+  if(!attemptProjectId||resultCount!==1||!targetCount||!fullAttempt||fullAttempt.resultCount>=targetCount
+    ||!Number.isFinite(fullAt)||retryAt<=fullAt||retryAt-fullAt>dayMs||Object.keys(records).length!==targetCount
+    ||readingTime(records[attemptProjectId]?.observedAt)<=fullAt)return false;
+  return Object.values(records).every(row=>readingTime(row.observedAt)>=fullAt-PERFORMANCE_TARGET.portfolioTimeoutMs&&readingTime(row.observedAt)<=retryAt);
 }
 
 function ratingSeries(points, observedAt, value) {
