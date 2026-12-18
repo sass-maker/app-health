@@ -4,6 +4,7 @@ import { DurableJobs } from '../../../cloudflare/jobs.mjs';
 import { emptyReadinessState } from '../../../lib/dashboard-backend/readiness-model.mjs';
 import { commitOwnerWorkspaceRecord } from '../../../cloudflare/owner-workspaces.mjs';
 import { DurableObject } from 'cloudflare:workers';
+export { FleetOwnerMcp } from '../../../cloudflare/worker.mjs';
 export class DashboardState extends Dashboard {
   activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
   now(){return this.store?.getMetadata('test:clock')?.value??super.now();}
@@ -66,6 +67,7 @@ export class JobState extends DurableObject {
 export default {
   async fetch(request,env) {
     const path = new URL(request.url).pathname;
+    if(path==='/__test-owner-mcp')return env.FLEET_OWNER_MCP.handle(new Request(request.headers.get('x-fixture-mcp-target')??'https://mcp.sassmaker.com/fleet-owner/mcp',request));
     if (path === '/__test-scheduled') {
       try {
         await worker.scheduled(null,env);

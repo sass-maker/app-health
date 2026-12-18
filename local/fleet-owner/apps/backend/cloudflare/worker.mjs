@@ -9,6 +9,7 @@ import { collectorExchange } from './github-performance-exchange.mjs';
 import { ownerWorkspaceRoute } from './owner-workspaces.mjs';
 import { configuredArchives,ownerArchiveRoute } from './owner-archives.mjs';
 export { DashboardState, BrandState, AppStoreState } from './objects.mjs';
+export { FleetOwnerMcp } from './fleet-owner-mcp.mjs';
 
 // Cache only verified configuration and public JWKS state, never a principal
 // or an authorization decision from a request.

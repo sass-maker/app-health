@@ -9,6 +9,7 @@ import { createBrandEvidenceRoutes } from '../lib/brand-evidence/routes-core.mjs
 import { createAppStoreRoutes } from '../lib/app-store/routes.mjs';
 import { HostedAppStoreCadence } from './app-store-cadence.mjs';
 import { buildReadinessProjection, readinessObservations, saveReadiness } from '../lib/dashboard-backend/readiness.mjs';
+import { localMcpArgs,mcpReadinessResult,mcpCollectionsResult,mcpDomainResult } from '../lib/dashboard-backend/mcp-read-projection.mjs';
 import { outcomeProjection, OUTCOME_SOURCES } from '../lib/dashboard-backend/outcome-projection.mjs';
 import { readRefreshReceipt, recordRefreshReceipt, buildEvidenceEnvelope } from '../lib/dashboard-backend/evidence-freshness.mjs';
 import { exportStoreSnapshot, importStoreSnapshot,snapshotDigest } from '../lib/store-snapshot.mjs';
@@ -260,6 +261,34 @@ export class DashboardState extends StoreState {
       this.store.setMetadata('cloud:runtime', value); return value;
     });
     await this.scheduleJobs();return configured;
+  }
+  // Named owner MCP binding only. Inputs cannot select a store, a route, or
+  // persistence mode. This method never runs collectors or writes checkpoints.
+  async ownerMcpRead(tool,input){
+    const runtime=this.runtime();
+    if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!productionWriterActive(this.env,runtime))unavailable('Fleet owner MCP production runtime unavailable');
+    if(!input||typeof input!=='object'||Array.isArray(input)||Object.values(input).some(value=>!['string','number'].includes(typeof value)))fail('Invalid MCP read arguments');
+    const url=new URL('https://mcp.sassmaker.com/fleet-owner/mcp');
+    url.searchParams.set('tool',tool);
+    for(const [key,value] of Object.entries(input))url.searchParams.append(key,String(value));
+    const args=localMcpArgs(url),at=this.now();
+    const catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload;
+    if(!Array.isArray(catalog.projects)||!Array.isArray(catalog.collections))unavailable('Fleet owner catalog unavailable');
+    if(args.tool==='list_project_collections')return mcpCollectionsResult(catalog.collections,args);
+    const baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
+    const payload=overlayStagingObservations(this.store,baseline,at);
+    if(args.tool==='list_domain_outcomes'){
+      const receipt=readRefreshReceipt(this.store,'drank');
+      return mcpDomainResult(outcomeProjection(payload,'domains',{receipt,now:at}),receipt,args,at);
+    }
+    const projections=this.store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    let clarityByProject=payload.clarityByProject??{};
+    if(runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.store,this.env.EVIDENCE,projections.projects,runtime,at)};}catch{/* Retained seed remains available. */}}
+    const httpEvidence=await httpReadinessObservations(this.store,this.env.EVIDENCE,projections.projects,payload.readinessObservations??[],false);
+    const full=buildReadinessProjection({...projections,
+      uiCoverage:runtime.uiLibrary?(await readEvidence(this.env.EVIDENCE,runtime.uiLibrary,'ui-library')).payload.coverage:null,
+      generatedAt:at,observations:[...readinessObservations(projections.projects,payload,clarityByProject),...httpEvidence]});
+    return mcpReadinessResult(full,args);
   }
   async handleRoute(request, runtime, projects, collections = []) {
     const url = new URL(request.url), method = request.method;
