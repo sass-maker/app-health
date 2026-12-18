@@ -5,6 +5,7 @@ import { seedStaging, seedProduction } from './staging-seed.mjs';
 import { activateProduction } from './production-activation.mjs';
 import { ownerEnvironment, productionSeedMatches } from '../lib/hosted-owner-identity.mjs';
 import { syncStagingCollectorFeed } from './staging-collector-feed.mjs';
+import { performanceExchange } from './github-performance-exchange.mjs';
 export { DashboardState, BrandState, AppStoreState } from './objects.mjs';
 
 // Cache only verified configuration and public JWKS state, never a principal
@@ -28,6 +29,7 @@ export default {
       if (!config || !env.OWNER_STORE_ID) return jsonResponse(503,{error:'Hosted owner configuration unavailable'});
       const url = new URL(request.url);
       if (url.origin !== config.origin) return jsonResponse(403,{error:'Unknown dashboard host'});
+      if (/^\/_internal(?:\/|$)/.test(url.pathname)) return await performanceExchange(request, env, config.origin);
       const authorize = authorizer(config);
       const principal = await authorize({headers:{host:url.host,'cf-access-jwt-assertion':request.headers.get('cf-access-jwt-assertion')}});
       if (!principal) return jsonResponse(401,{error:'owner authentication required'});

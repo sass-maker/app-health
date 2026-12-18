@@ -48,6 +48,7 @@ jobs:
         with:
           node-version: '24.20.0'
       - name: Fetch the staging target manifest
+        if: matrix.family != 'performance'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.FLEET_STAGING_TARGETS_R2_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.FLEET_STAGING_TARGETS_R2_KEY_SECRET }}
@@ -60,6 +61,11 @@ jobs:
           [[ "$size" =~ ^[0-9]+$ && "$size" -le 262144 ]]
           umask 077
           aws s3api get-object --endpoint-url "$endpoint" --bucket "$TARGETS_BUCKET" --key "$key" "$RUNNER_TEMP/fleet-staging-targets.json" >/dev/null 2>&1
+      - name: Fetch Lighthouse targets with GitHub OIDC
+        if: matrix.family == 'performance'
+        env:
+          FLEET_COLLECTOR_ORIGIN: ${{ vars.FLEET_STAGING_COLLECTOR_ORIGIN }}
+        run: node local/fleet-owner/scripts/github-performance-exchange.mjs targets "$RUNNER_TEMP/fleet-staging-targets.json"
       - uses: actions/checkout@v4
         if: matrix.family == 'performance'
         with:
@@ -104,7 +110,7 @@ jobs:
           fi
           node local/fleet-owner/scripts/run-staging-collector.mjs "$COLLECTOR_FAMILY" "$RUNNER_TEMP/fleet-staging-targets.json" "$RUNNER_TEMP/fleet-staging-observations.json"
       - name: Publish observations to the private staging exchange
-        if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        if: ${{ matrix.family != 'performance' && !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.FLEET_STAGING_R2_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.FLEET_STAGING_R2_KEY_SECRET }}
@@ -117,6 +123,16 @@ jobs:
           [[ "$digest" =~ ^[a-f0-9]{64}$ && "$COLLECTOR_FAMILY" =~ ^(domains|search|performance)$ ]]
           key="collectors/${FLEET_STAGE_ID}/${digest}/${COLLECTOR_FAMILY}.json"
           aws s3api put-object --endpoint-url "https://${EXCHANGE_ACCOUNT}.r2.cloudflarestorage.com" --bucket "$EXCHANGE_BUCKET" --key "$key" --body "$file" >/dev/null 2>&1
+
+      - name: Publish Lighthouse observations with GitHub OIDC
+        if: ${{ matrix.family == 'performance' && !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        env:
+          FLEET_COLLECTOR_ORIGIN: ${{ vars.FLEET_STAGING_COLLECTOR_ORIGIN }}
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/fleet-staging-observations.json"
+          [[ -f "$file" ]] || exit 0
+          node local/fleet-owner/scripts/github-performance-exchange.mjs observations "$file"
 
   lighthouse-canary:
     if: github.event_name == 'pull_request'

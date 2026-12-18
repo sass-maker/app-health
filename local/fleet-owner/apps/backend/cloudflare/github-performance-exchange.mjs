@@ -1,0 +1,121 @@
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { hostedCollectorSeed, ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
+import { collectorFeedLimit, collectorManifestLimit, qualifiedCollectorFeed, validateCollectorManifest } from './staging-collector-feed.mjs';
+import { jsonResponse, readJson } from './http.mjs';
+import { canonicalJson } from '../lib/store-snapshot.mjs';
+
+const issuer = 'https://token.actions.githubusercontent.com';
+const jwks = createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks`), {
+  timeoutDuration: 5000, cooldownDuration: 30_000, cacheMaxAge: 10 * 60_000,
+});
+const repository = 'sass-maker/app-health';
+const repoId = '1306418865';
+const ownerId = '305889503';
+const ref = 'refs/heads/main';
+const clockTolerance = 60;
+const tokenLifetime = 600;
+const prefix = '/_internal/fleet-collectors/performance';
+export const performanceTargetsPath = `${prefix}/targets`;
+export const performanceObservationsPath = `${prefix}/observations`;
+export const collectorAudience = (origin, method, pathname) => `${origin}${pathname}#${method}`;
+
+function lane(identity) {
+  const tier = ownerEnvironment(identity);
+  if (!tier) return null;
+  return { environment: `fleet-${tier}`,
+    workflow: `${repository}/.github/workflows/${tier === 'staging' ? 'fleet-staging-collectors.yml' : 'fleet-production-performance.yml'}@${ref}` };
+}
+
+export async function verifyPerformanceToken(token, { origin, method, pathname, identity }, keyResolver = jwks) {
+  const expected = lane(identity);
+  if (!expected || typeof token !== 'string' || token.length > 16 * 1024) return false;
+  const audience = collectorAudience(origin, method, pathname);
+  try {
+    const { payload } = await jwtVerify(token, keyResolver, { issuer, audience,
+      algorithms: ['RS256'], requiredClaims: ['sub', 'iat', 'nbf', 'exp', 'jti'], clockTolerance,
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const subjects = [`repo:${repository}:environment:${expected.environment}`,
+      `repo:sass-maker@${ownerId}/app-health@${repoId}:environment:${expected.environment}`];
+    return payload.aud === audience && subjects.includes(payload.sub)
+      && payload.repository === repository && payload.repository_id === repoId
+      && payload.repository_owner === 'sass-maker' && payload.repository_owner_id === ownerId
+      && payload.ref === ref && payload.ref_type === 'branch' && payload.environment === expected.environment
+      && payload.workflow_ref === expected.workflow && ['schedule', 'workflow_dispatch'].includes(payload.event_name)
+      && payload.runner_environment === 'github-hosted'
+      && typeof payload.jti === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(payload.jti)
+      && Number.isSafeInteger(payload.iat) && Number.isSafeInteger(payload.nbf) && Number.isSafeInteger(payload.exp)
+      && payload.iat >= now - tokenLifetime - clockTolerance && payload.iat <= now + clockTolerance
+      && payload.nbf >= payload.iat - clockTolerance && payload.nbf <= payload.exp && payload.exp > payload.iat && payload.exp - payload.iat <= tokenLifetime;
+  } catch (error) {
+    if (error instanceof TypeError || ['ERR_JWKS_TIMEOUT', 'ERR_JWKS_INVALID', 'ERR_JOSE_GENERIC'].includes(error?.code)) {
+      throw Object.assign(new Error('Collector authentication unavailable'), { statusCode: 503 });
+    }
+    return false;
+  }
+}
+
+function authorizedRoute(pathname, method) {
+  return (pathname === performanceTargetsPath && method === 'GET')
+    || (pathname === performanceObservationsPath && method === 'POST');
+}
+
+export async function performanceExchange(request, env, origin) {
+  const { pathname, search } = new URL(request.url);
+  if (!authorizedRoute(pathname, request.method) || search) return jsonResponse(404, { error: 'route not found' });
+  const identity = env.OWNER_STORE_ID;
+  const tier = ownerEnvironment(identity);
+  if ((tier === 'staging' && (env.SITE_HEALTH_WRITER_ROLE !== 'staging' || env.SITE_HEALTH_STAGING_COLLECTIONS !== '1'))
+    || (tier === 'production' && (env.SITE_HEALTH_WRITER_ROLE !== 'active' || env.SITE_HEALTH_PRODUCTION_COLLECTIONS !== '1')) || !tier) {
+    return jsonResponse(503, { error: 'Collector exchange unavailable' });
+  }
+  const authorization = request.headers.get('authorization');
+  const token = authorization?.length <= 16 * 1024 + 7 ? authorization.match(/^Bearer ([A-Za-z0-9._-]+)$/)?.[1] : null;
+  if (!await verifyPerformanceToken(token, { origin, method: request.method, pathname, identity })) return jsonResponse(401, { error: 'Collector authentication required' });
+  const runtime = await env.DASHBOARD.getByName(identity).runtime();
+  const digest = hostedCollectorSeed(env, runtime);
+  if (!digest || !env.COLLECTOR_TARGETS || !env.COLLECTOR_EXCHANGE) return jsonResponse(503, { error: 'Collector exchange unavailable' });
+  const targetObject = await env.COLLECTOR_TARGETS.get(`collectors/${identity}/targets.json`);
+  if (!targetObject || targetObject.size > collectorManifestLimit) return jsonResponse(503, { error: 'Collector targets unavailable' });
+  const stored = validateCollectorManifest(await targetObject.json());
+  if (stored.stageId !== identity || stored.seedDigest !== digest) return jsonResponse(503, { error: 'Collector targets unavailable' });
+  const manifest = { format: stored.format, stageId: identity, seedDigest: digest,
+    targets: { domains: [], search: [], performance: stored.targets.performance.map(({ projectId, url }) => ({ projectId, url })) } };
+  if (request.method === 'GET') return jsonResponse(200, manifest);
+  if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    return jsonResponse(415, { error: 'Collector observations require application/json' });
+  }
+  const document = await readJson(request, collectorFeedLimit);
+  const now = new Date().toISOString();
+  let qualified;
+  try {
+    if (document?.family !== 'performance') throw new Error('Wrong family');
+    qualified = qualifiedCollectorFeed(document, manifest, now);
+  } catch { return jsonResponse(400, { error: 'Invalid performance observations' }); }
+  const feed = { format: document.format, stageId: identity, seedDigest: digest,
+    family: 'performance', finishedAt: qualified.finishedAt, rows: Object.values(qualified.records) };
+  const key = `collectors/${identity}/${digest}/performance.json`;
+  const bucket = env.COLLECTOR_EXCHANGE;
+  const current = await bucket.get(key);
+  if (current) {
+    if (current.size > collectorFeedLimit) return jsonResponse(503, { error: 'Collector exchange unavailable' });
+    const previousDocument = await current.json();
+    const previous = qualifiedCollectorFeed(previousDocument, manifest, now);
+    if (canonicalJson(previousDocument) === canonicalJson(feed)) return jsonResponse(200, { accepted: true });
+    if (previous.family !== 'performance' || Date.parse(previous.finishedAt) >= Date.parse(qualified.finishedAt)) {
+      return jsonResponse(409, { error: 'Observation batch is older or conflicts' });
+    }
+    // An older per-target observation must not displace a fresh one in the exchange
+    // before the next cron has an opportunity to import it.
+    for (const [id, row] of Object.entries(qualified.records)) {
+      if (previous.records[id] && Date.parse(previous.records[id].observedAt) >= Date.parse(row.observedAt)) {
+        return jsonResponse(409, { error: 'Observation batch is older or conflicts' });
+      }
+    }
+  }
+  const written = await bucket.put(key, JSON.stringify(feed), {
+    onlyIf: current ? { etagMatches: current.etag } : { etagDoesNotMatch: '*' },
+  });
+  if (!written) return jsonResponse(409, { error: 'Observation batch changed; retry' });
+  return jsonResponse(200, { accepted: true });
+}

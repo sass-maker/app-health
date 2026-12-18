@@ -18,6 +18,7 @@ import { BrandEvidenceStore } from '../lib/brand-evidence/store.mjs';
 import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
 import { AppStoreStore } from '../lib/app-store/store.mjs';
 import { collectorFeedLimit, overlayStagingObservations, qualifiedCollectorFeed } from '../cloudflare/staging-collector-feed.mjs';
+import { collectorAudience, performanceObservationsPath, performanceTargetsPath } from '../cloudflare/github-performance-exchange.mjs';
 import { prepareProductionSeed } from '../cloudflare/staging-seed.mjs';
 import { prepareProductionActivation } from '../cloudflare/production-activation.mjs';
 import { migrationBundle } from '../lib/store-snapshot.mjs';
@@ -81,6 +82,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  bindings:{SITE_HEALTH_WRITER_ROLE:'active',SITE_HEALTH_PUBLIC_ORIGIN:origin,ACCESS_TEAM_DOMAIN:issuer,ACCESS_AUD:'fixture-audience',ACCESS_OWNER_EMAIL:owner,OWNER_STORE_ID:'fixture',AI_GATEWAY_API_KEY:'synthetic-test-key'},
  serviceBindings:{ASSETS:async request=>{assetReads++;if(!['/','/_astro/private.js'].includes(new URL(request.url).pathname))return new Response('Not found',{status:404});return new Response('<html>Private fixture</html>',{headers:{'content-type':'text/html'}});}},
  outboundService:async request=>{
+   if(request.url==='https://token.actions.githubusercontent.com/.well-known/jwks')return Response.json({keys:[jwk]});
    if(request.url===issuer+'/cdn-cgi/access/certs')return keysUnavailable ? new Response('Unavailable',{status:503}) : Response.json({keys:[jwk]});
    if(new URL(request.url).hostname==='www.clarity.ms')return Response.json([{metricName:'Traffic',information:[{totalSessionCount:9,distinctUserCount:4}]}]);
    if(new URL(request.url).hostname==='itunes.apple.com') {appleCalls++;return Response.json({resultCount:1,results:[{wrapperType:'software',kind:'software',trackId:123,trackName:'Synthetic Notes',artistName:'Fixture',trackViewUrl:'https://apps.apple.com/us/app/id123',description:'A synthetic note app.',userRatingCount:0,averageUserRating:0}]});}
@@ -93,6 +95,17 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const mf=new Miniflare(options);
  const token=async(claims={})=>new SignJWT({email:owner,...claims}).setProtectedHeader({alg:'RS256',kid:'fixture'}).setSubject('owner-fixture').setIssuer(issuer).setAudience('fixture-audience').setIssuedAt().setExpirationTime('5m').sign(keys.privateKey);
  const auth=await token();
+ const githubToken=async(tier,method,path,claims={})=>{
+   const now=Math.floor(Date.now()/1000);
+   return new SignJWT({iss:'https://token.actions.githubusercontent.com',aud:collectorAudience(origin,method,path),
+     sub:`repo:sass-maker@305889503/app-health@1306418865:environment:fleet-${tier}`,
+     repository:'sass-maker/app-health',repository_id:'1306418865',repository_owner:'sass-maker',repository_owner_id:'305889503',
+     ref:'refs/heads/main',ref_type:'branch',environment:`fleet-${tier}`,event_name:'schedule',runner_environment:'github-hosted',
+     workflow_ref:`sass-maker/app-health/.github/workflows/${tier==='staging'?'fleet-staging-collectors.yml':'fleet-production-performance.yml'}@refs/heads/main`,
+     iat:now,nbf:now,exp:now+300,jti:'synthetic-fixture-jti',...claims}).setProtectedHeader({alg:'RS256',kid:'fixture'}).sign(keys.privateKey);
+ };
+ const machineRequest=(mf,path,assertion,init={})=>mf.dispatchFetch(origin+path,{...init,
+   headers:{authorization:`Bearer ${assertion}`,...init.headers}});
  const request=(path,options={})=>mf.dispatchFetch(origin+path,{...options,headers:{'cf-access-jwt-assertion':auth,...options.headers}});
  try{
    for(const path of ['/','/_astro/private.js','/v1/projects','/health','/r2/evidence/catalog/private'])assert.equal((await mf.dispatchFetch(origin+path)).status,401);
@@ -278,6 +291,50 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const alarm=await stage.dispatchFetch('http://localhost/__test',{method:'POST',
      body:JSON.stringify({name:'staging-fixture',method:'runAlarm'})});
    assert.equal(alarm.status,200);
+   const lighthouseGet=await githubToken('staging','GET',performanceTargetsPath);
+   const lighthousePost=await githubToken('staging','POST',performanceObservationsPath);
+   const machineTargets=await machineRequest(stage,performanceTargetsPath,lighthouseGet);
+   assert.equal(machineTargets.status,200);
+   assert.deepEqual((await machineTargets.json()).targets,{domains:[],search:[],performance:targets.targets.performance});
+   assert.equal((await stageRequest(performanceTargetsPath)).status,401);
+   assert.equal((await machineRequest(stage,performanceTargetsPath+'/extra',lighthouseGet)).status,404);
+   assert.equal((await machineRequest(stage,performanceTargetsPath+'?other=1',lighthouseGet)).status,404);
+   assert.equal((await machineRequest(stage,performanceTargetsPath,lighthousePost)).status,401);
+   assert.equal((await machineRequest(stage,performanceTargetsPath,await githubToken('production','GET',performanceTargetsPath))).status,401);
+   for(const claims of [
+     {repository_id:'123'},{repository_owner_id:'123'},{repository:'other/app-health'},
+     {ref:'refs/pull/1/merge'},{ref_type:'tag'},{event_name:'pull_request'},
+     {runner_environment:'self-hosted'},{environment:'fleet-production'},
+     {workflow_ref:'sass-maker/app-health/.github/workflows/unrelated.yml@refs/heads/main'},
+     {sub:'repo:other/app-health:environment:fleet-staging'},{jti:''},{aud:['wrong',collectorAudience(origin,'GET',performanceTargetsPath)]},
+     {iat:Math.floor(Date.now()/1000)-900},{exp:Math.floor(Date.now()/1000)-120},
+   ]) {
+     const wrong=await githubToken('staging','GET',performanceTargetsPath,claims);
+     assert.equal((await machineRequest(stage,performanceTargetsPath,wrong)).status,401,JSON.stringify(claims));
+   }
+   const machineFeed={format:'app-health.staging-observations.v1',stageId:'staging-fixture',seedDigest:digest,family:'performance',
+     finishedAt:new Date().toISOString(),rows:[{...performanceRow,observedAt:new Date(Date.now()-10_000).toISOString(),desktop:{...performanceRow.desktop,score:97}}]};
+   const machinePost=(document,assertion=lighthousePost)=>machineRequest(stage,performanceObservationsPath,assertion,
+     {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(document)});
+   assert.equal((await machinePost(machineFeed,lighthouseGet)).status,401);
+   assert.equal((await machinePost({...machineFeed,seedDigest:'0'.repeat(64)})).status,400);
+   assert.equal((await machinePost({...machineFeed,family:'domains'})).status,400);
+   assert.equal((await machinePost({...machineFeed,rows:[{...machineFeed.rows[0],url:'https://other.example/'}]})).status,400);
+   assert.equal((await machinePost({...machineFeed,rows:[{...machineFeed.rows[0],mobile:{...machineFeed.rows[0].mobile,samples:4}}]})).status,400);
+   assert.equal((await machinePost({...machineFeed,untrusted:'x'.repeat(512*1024)})).status,413);
+   assert.equal((await machinePost(machineFeed)).status,200);
+   assert.equal((await machinePost(machineFeed)).status,200);
+   assert.equal((await machinePost({...machineFeed,finishedAt:new Date(Date.now()-500).toISOString()})).status,409);
+   assert.equal((await schedule()).status,204);
+   assert.equal((await stagedRows('performance'))[0].psi.value,97);
+   const concurrentFinishedAt=new Date(Date.now()+1000).toISOString();
+   const concurrentObservedAt=new Date(Date.now()-1000).toISOString();
+   const concurrentFeed=score=>({...machineFeed,finishedAt:concurrentFinishedAt,rows:[{...machineFeed.rows[0],
+     observedAt:concurrentObservedAt,desktop:{...machineFeed.rows[0].desktop,score}}]});
+   const competing=await Promise.all([machinePost(concurrentFeed(98)),machinePost(concurrentFeed(99))]);
+   assert.deepEqual(competing.map(result=>result.status).sort(),[200,409]);
+   assert.equal((await schedule()).status,204);
+   assert.ok([98,99].includes((await stagedRows('performance'))[0].psi.value));
    const clarity=await (await stageRequest('/v1/projects/fixture/clarity')).json();
    assert.equal(clarity.snapshot.metrics.sessions,9);
    const write=await stage.dispatchFetch(origin+'/v1/readiness/fixture',{method:'PUT',
@@ -335,6 +392,9 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await productionRequest('/')).status,200);
    assert.equal((await (await productionRequest('/v1/projects/fixture/brand-evidence')).json()).profile.brandName,'Staged name');
    assert.equal((await productionWrite()).status,503);
+   const productionGet=await githubToken('production','GET',performanceTargetsPath);
+   const productionPost=await githubToken('production','POST',performanceObservationsPath);
+   assert.equal((await machineRequest(production,performanceTargetsPath,productionGet)).status,503);
    await restart({SITE_HEALTH_WRITER_ROLE:'active'});
    assert.equal((await productionWrite()).status,503);
    assert.equal(await (await production.getR2Bucket('COLLECTOR_TARGETS')).head(`collectors/${productionId}/targets.json`),null);
@@ -361,6 +421,17 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const targets=await (await (await production.getR2Bucket('COLLECTOR_TARGETS')).get(`collectors/${productionId}/targets.json`)).json();
    assert.equal(targets.format,'app-health.production-targets.v1');
    assert.equal(targets.seedDigest,productionSeed.digest);
+   assert.equal((await machineRequest(production,performanceTargetsPath,await githubToken('staging','GET',performanceTargetsPath))).status,401);
+   const productionMachineTargets=await machineRequest(production,performanceTargetsPath,productionGet);
+   assert.equal(productionMachineTargets.status,200);
+   assert.deepEqual((await productionMachineTargets.json()).targets.performance,targets.targets.performance);
+   const perfFeed={format:'app-health.production-observations.v1',stageId:productionId,seedDigest:productionSeed.digest,
+     family:'performance',finishedAt:new Date().toISOString(),rows:[{...targets.targets.performance[0],observedAt:new Date(Date.now()-10_000).toISOString(),
+       chromeVersion:'148.0.0.0',runnerImage:'ubuntu24-fixture',desktop:{score:97,lcp:1200,samples:5,lighthouseVersion:'13.0.0'},
+       mobile:{score:90,lcp:2400,samples:5,lighthouseVersion:'13.0.0'}}]};
+   assert.equal((await machineRequest(production,performanceObservationsPath,productionPost,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(perfFeed)})).status,200);
+   assert.equal((await productionSchedule()).status,204);
+   assert.equal((await (await productionRequest('/v1/outcomes/performance')).json()).rows[0].psi.value,97);
    const exchange=await production.getR2Bucket('COLLECTOR_EXCHANGE');
    const feedKey=`collectors/${productionId}/${productionSeed.digest}/domains.json`;
    const observation={format:'app-health.production-observations.v1',stageId:productionId,seedDigest:productionSeed.digest,

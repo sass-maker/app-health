@@ -134,9 +134,9 @@ resource limits and a deployment with actual owner data require hosted verificat
 
 The staging Worker prepares a bounded target manifest after a seed has verified.
 Use the private `COLLECTOR_TARGETS` bucket for the manifest and
-`COLLECTOR_EXCHANGE` for fresh observations. The runner downloads targets with
-a read-only credential and uploads observations with a separate credential
-scoped to the exchange. SQLite snapshots and the original evidence stay in
+`COLLECTOR_EXCHANGE` for fresh observations. The domains and Search Console runners download targets with
+a read-only credential and upload observations with a separate credential
+scoped to the exchange. Lighthouse uses the GitHub OIDC exchange below. SQLite snapshots and the original evidence stay in
 the owner-only evidence bucket.
 
 Set `SITE_HEALTH_STAGING_COLLECTIONS=1` in staging and configure a staging cron.
@@ -199,8 +199,34 @@ For external collectors, configure `SITE_HEALTH_PRODUCTION_COLLECTIONS=1` as wel
 as `externalCollectors: true` in the activation policy. Production manifests
 and observations use distinct production formats, seed digest and identity.
 Use separate private targets and exchange buckets. The production importer
-rejects staging feeds. The existing GitHub staging workflow still targets staging;
-production acquisition workflows and live provider qualification are separate work.
+rejects staging feeds. Lighthouse has an isolated production workflow; other
+production acquisition workflows and live provider qualification remain separate work.
+
+## Lighthouse machine exchange
+
+The two exact endpoints are `GET /_internal/fleet-collectors/performance/targets`
+and `POST /_internal/fleet-collectors/performance/observations`. Configure Access
+path exemptions for precisely those two paths on the corresponding private owner
+hostname so the Worker receives GitHub's signed assertion. The rest of the private
+site retains its owner Access policy. Worker authentication verifies the exact
+hostname, configured collector role, GitHub issuer and signing keys, method-specific
+audience, immutable repository and owner IDs, main branch, environment, workflow,
+GitHub-hosted runner, event type and token times. The audience is the exact HTTPS
+origin plus endpoint path and `#GET` or `#POST`. Tokens cannot be used for owner
+routes, another hostname, stage, workflow or method.
+
+The staging `fleet-staging-collectors.yml` performance lane needs the environment
+variable `FLEET_STAGING_COLLECTOR_ORIGIN`. The production `fleet-production-performance.yml`
+workflow uses environment `fleet-production`, variables `FLEET_PRODUCTION_OWNER_ID`
+and `FLEET_PRODUCTION_COLLECTOR_ORIGIN`, and repository variable
+`FLEET_PRODUCTION_COLLECTIONS=enabled`. Each variable must target the corresponding
+verified environment. Configure environment branch restrictions for `main`.
+No long-lived R2 credential is needed for Lighthouse. Production remains gated by
+the activation policy and production collection opt-in. Returned targets contain
+only public Lighthouse URLs and project IDs; submitted documents are bounded,
+validated and written conditionally at the verified seed's performance key.
+The existing cron imports accepted measurements; retries preserve the last
+accepted dashboard readings.
 
 ## Cutover and recovery sequence
 

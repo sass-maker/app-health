@@ -1,0 +1,46 @@
+#!/usr/bin/env node
+import { readFile, writeFile } from 'node:fs/promises';
+
+const [mode, file] = process.argv.slice(2);
+const origin = process.env.FLEET_COLLECTOR_ORIGIN;
+let originUrl;
+try { originUrl = new URL(origin); } catch { throw new Error('Collector exchange requires an HTTPS origin'); }
+if (!['targets', 'observations'].includes(mode) || !file || originUrl.protocol !== 'https:' || originUrl.origin !== origin) {
+  throw new Error('Collector exchange needs an exact HTTPS origin, mode and private file');
+}
+const method = mode === 'targets' ? 'GET' : 'POST';
+const path = `/_internal/fleet-collectors/performance/${mode}`;
+const audience = `${origin}${path}#${method}`;
+let tokenUrl;
+try { tokenUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL); } catch { throw new Error('GitHub OIDC token endpoint is unavailable'); }
+if (tokenUrl.protocol !== 'https:' || !tokenUrl.hostname.endsWith('.actions.githubusercontent.com') || tokenUrl.username || tokenUrl.password) {
+  throw new Error('GitHub OIDC token endpoint is unavailable');
+}
+tokenUrl.searchParams.set('audience', audience);
+const tokenResponse = await fetch(tokenUrl, { redirect: 'error', headers: {
+  authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}`,
+}, signal: AbortSignal.timeout(30_000) });
+if (!tokenResponse.ok) throw new Error('GitHub OIDC token acquisition failed');
+const token = (await tokenResponse.json()).value;
+if (typeof token !== 'string' || token.length > 16 * 1024) throw new Error('Invalid OIDC assertion');
+const body = mode === 'observations' ? await readFile(file) : undefined;
+if (body && body.length > 512 * 1024) throw new Error('Collector observations exceed the upload limit');
+const response = await fetch(`${origin}${path}`, { method, body, redirect: 'error', signal: AbortSignal.timeout(30_000), headers: {
+  authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}),
+} });
+if (!response.ok) throw new Error(`Collector exchange failed (HTTP ${response.status})`);
+if (mode === 'targets') {
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 256 * 1024) { await reader.cancel(); throw new Error('Collector targets exceed the download limit'); }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  await writeFile(file, Buffer.concat(chunks), { mode: 0o600, flag: 'wx' });
+}
