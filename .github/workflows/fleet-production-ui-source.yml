@@ -1,0 +1,55 @@
+name: Fleet production UI source coverage
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '13 5 * * 0'
+
+jobs:
+  collect:
+    if: github.repository == 'sass-maker/app-health' && github.ref == 'refs/heads/main' && vars.FLEET_PRODUCTION_UI_SOURCE == 'enabled'
+    runs-on: ubuntu-24.04
+    environment: fleet-production
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: fleet-production-collector-ui-source
+      cancel-in-progress: false
+    env:
+      FLEET_STAGE_ID: ${{ vars.FLEET_PRODUCTION_OWNER_ID }}
+      FLEET_COLLECTOR_ORIGIN: ${{ vars.FLEET_PRODUCTION_COLLECTOR_ORIGIN }}
+      FLEET_COLLECTOR_FAMILY: ui-source
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.20.0'
+      - name: Fetch qualified UI source targets with GitHub OIDC
+        run: node local/fleet-owner/scripts/github-performance-exchange.mjs targets "$RUNNER_TEMP/fleet-ui-source-targets.json"
+      - uses: actions/checkout@v4
+        with:
+          repository: sass-maker/saas-maker
+          ref: 8b72e59c188e06f79c9e58f7057f6c149af1d1fe
+          path: .ui-source-ci
+          persist-credentials: false
+      - name: Install App Health's trusted page-source parser dependencies
+        run: pnpm --dir local/fleet-owner/apps/web install --frozen-lockfile --ignore-scripts
+      - name: Scan bounded public Git source and App Health page source
+        id: measure
+        env:
+          FLEET_UI_COLLECTOR_ROOT: ${{ github.workspace }}/.ui-source-ci
+          FLEET_UI_GITHUB_METADATA_TOKEN: ${{ github.token }}
+        run: node local/fleet-owner/scripts/run-hosted-ui-source.mjs collect "$RUNNER_TEMP/fleet-ui-source-targets.json" "$RUNNER_TEMP/fleet-ui-source-observations.json"
+      - name: Publish qualified observations with GitHub OIDC
+        if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        run: |
+          file="$RUNNER_TEMP/fleet-ui-source-observations.json"
+          [[ -f "$file" ]] || exit 0
+          node local/fleet-owner/scripts/github-performance-exchange.mjs observations "$file"

@@ -1,3 +1,4 @@
+import { syncUiSourceFeed } from './ui-source-feed.mjs';
 import { inventorySummary,qualifyStoredInventorySummary,verifyInventoryReference } from './sitemap-inventory.mjs';
 import { readEvidence } from './evidence.mjs';
 import { domainStrengthRoots, externalPerformanceTargets, isCurrentPortfolioProject, isPublicMetricProject, normalizedDomain } from '../lib/dashboard-backend/domain-scope.mjs';
@@ -548,6 +549,7 @@ export async function syncStagingCollectorFeed(env) {
       console.warn(`Staging collector feed rejected for ${family}`);
     }
   }
+  if(ownerEnvironment(stageId)==='production')await syncUiSourceFeed(env,dashboard,runtime,catalog);
   if(manifest.targets['sitemap-inventory'].length){
     try{await dashboard.pruneInventoryArtifacts(seedDigest);}catch{console.warn('Sitemap inventory retirement deferred');}
   }

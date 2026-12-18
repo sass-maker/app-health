@@ -24,11 +24,12 @@ import { createWorkspace, SCORE_CATEGORIES } from '../../web/src/features/readin
 import { emptyWorkspace } from '../../web/src/features/app-store/domain.ts';
 import { prepareProductionSeed, prepareStagingSeed } from '../cloudflare/staging-seed.mjs';
 import { prepareProductionActivation } from '../cloudflare/production-activation.mjs';
+import { uiSourceManifestFormat,uiSourceBatchFormat,uiSourceManifestKey } from '../cloudflare/ui-source-feed.mjs';
 import { inventoryArtifactKey } from '../cloudflare/sitemap-inventory.mjs';
 import { migrationBundle,snapshotDigest } from '../lib/store-snapshot.mjs';
 import { boundedStagingBatch } from '../../../scripts/run-staging-collector.mjs';
 const origin='https://dashboard.fixture.example',issuer='https://fixture.cloudflareaccess.com',owner='owner@fixture.example';
-const project={id:'fixture',name:'Fixture',lifecycle:{status:'active'},status:'active',audience:'public',purposeCategories:['personal-use'],publicListing:'maintained',domains:['fixture.example'],family:'fixture'};
+const project={id:'fixture',name:'Fixture',repositoryUrl:'https://github.com/synthetic-org/fixture',lifecycle:{status:'active'},status:'active',audience:'public',purposeCategories:['personal-use'],publicListing:'maintained',domains:['fixture.example'],family:'fixture'};
 const packageRoot=fileURLToPath(new URL('../../../',import.meta.url));
 const reportingPeriod=(observedAt,previous=false)=>{const day=Date.parse(`${observedAt.slice(0,10)}T00:00:00.000Z`);const end=day-(3+(previous?28:0))*86400000+86400000-1;return {start:new Date(end-28*86400000+1).toISOString(),end:new Date(end).toISOString()};};
 
@@ -444,8 +445,10 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  assert.throws(()=>prepareProductionActivation({...activation,collectors:{clarity:{enabled:false,schedule:true}}}),/collector policy/);
  const historicalArchive=Buffer.from('synthetic historical archive bytes'),inventoryArchive=Buffer.from('synthetic inventory archive bytes');
  const historicalDigest=createHash('sha256').update(historicalArchive).digest('hex'),inventoryDigest=createHash('sha256').update(inventoryArchive).digest('hex');
+ const uiManifest={format:uiSourceManifestFormat,stageId:productionId,seedDigest:productionSeed.digest,catalogRevision:'a'.repeat(64),collectorRevision:'8b72e59c188e06f79c9e58f7057f6c149af1d1fe',targets:[{projectId:'fixture',repository:'synthetic-org/fixture',repositoryId:123,visibility:'public',sourcePrefix:'',excludePrefixes:[],externalSourceOmitted:false}]};
+ const uiManifestDigest=snapshotDigest(uiManifest);
  const productionOptions={...options,name:'owner-fixture',serviceBindings:{...options.serviceBindings,FLEET_OWNER_MCP:{name:'owner-fixture',entrypoint:'FleetOwnerMcp'}},bindings:{...options.bindings,SITE_HEALTH_WRITER_ROLE:'production-standby',AUTH0_ISSUER:auth0Issuer,AUTH0_OWNER_USER_ID:auth0Owner,
-   OWNER_STORE_ID:productionId,SITE_HEALTH_PRODUCTION_SEED_DIGEST:productionSeed.digest,
+   OWNER_STORE_ID:productionId,SITE_HEALTH_PRODUCTION_SEED_DIGEST:productionSeed.digest,SITE_HEALTH_PRODUCTION_UI_TARGETS_DIGEST:uiManifestDigest,
    SITE_HEALTH_HISTORICAL_ARCHIVE_SHA256:historicalDigest,SITE_HEALTH_SITEMAP_ARCHIVE_SHA256:inventoryDigest,
    SITE_HEALTH_PRODUCTION_COLLECTIONS:'1',CLARITY_API_TOKEN_FIXTURE:'synthetic-clarity-token'},r2Buckets:['EVIDENCE','COLLECTOR_TARGETS','COLLECTOR_EXCHANGE'],
    durableObjectsPersist:join(root,'production-objects'),r2Persist:join(root,'production-evidence')};
@@ -863,6 +866,35 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const inspection=readiness.evidence.find(row=>row.id.startsWith('indexCoverage:inventory:'));
    assert.equal(inspection.measurement.state,'retained');assert.equal(inspection.context.denominator,5);assert.match(inspection.label,/Historical/);
    assert.ok(await (await production.getR2Bucket('EVIDENCE')).head(inventoryArtifactKey(productionId,productionSeed.digest,artifactDigest)));
+
+   const uiGetPath='/_internal/fleet-collectors/ui-source/targets',uiPostPath='/_internal/fleet-collectors/ui-source/observations';
+   const uiClaims={workflow_ref:'sass-maker/app-health/.github/workflows/fleet-production-ui-source.yml@refs/heads/main',sha:'7'.repeat(40)};
+   const uiGet=await githubToken('production','GET',uiGetPath,uiClaims),uiPost=await githubToken('production','POST',uiPostPath,uiClaims);
+   assert.equal((await machineRequest(production,uiGetPath,await githubToken('production','GET',uiGetPath))).status,401);
+   assert.equal((await machineRequest(production,uiGetPath,uiGet)).status,503);
+   const uiTargets=await production.getR2Bucket('COLLECTOR_TARGETS');
+   await uiTargets.put(uiSourceManifestKey(productionId,productionSeed.digest,uiManifestDigest),JSON.stringify(uiManifest));
+   assert.deepEqual(await (await machineRequest(production,uiGetPath,uiGet)).json(),uiManifest);
+   assert.equal((await production.dispatchFetch(origin+uiGetPath)).status,401);
+   const uiAt=new Date(Date.now()-2000).toISOString();
+   const uiRow={projectId:'fixture',observedAt:uiAt,status:'source-estimate',revision:'8'.repeat(40),scannedFiles:2,omittedFiles:0,documents:0,shared:1,eligible:2,surfaces:[{kind:'web',shared:1,eligible:2,files:2,tokenFiles:1,sharedBlocks:0}]};
+   const uiBatch={format:uiSourceBatchFormat,stageId:productionId,seedDigest:productionSeed.digest,manifestDigest:uiManifestDigest,finishedAt:uiAt,sourceRevision:uiClaims.sha,rows:[uiRow],pageAudit:null};
+   const sendUi=(batch,token=uiPost)=>machineRequest(production,uiPostPath,token,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(batch)});
+   assert.equal((await sendUi({...uiBatch,sourceRevision:'6'.repeat(40)})).status,400);
+   assert.equal((await sendUi({...uiBatch,rows:[{...uiRow,projectId:'foreign'}]})).status,400);
+   assert.equal((await sendUi(uiBatch)).status,200);
+   assert.equal((await sendUi(uiBatch)).status,200);
+   assert.equal((await productionSchedule()).status,204);
+   const liveUi=await (await productionRequest('/v1/ui-library')).json();
+   assert.equal(liveUi.hostedSource.resultCount,1);assert.equal(liveUi.projects[0].coverage.percent,50);
+   const liveUiReadiness=await (await productionRequest('/v1/readiness')).json();
+   assert.equal(liveUiReadiness.projects.find(row=>row.id==='fixture').uiLibrary.percent,50);
+   const failedAt=new Date().toISOString();
+   assert.equal((await sendUi({...uiBatch,finishedAt:failedAt,rows:[{projectId:'fixture',observedAt:failedAt,status:'unavailable',reason:'public-source-unavailable'}]})).status,200);
+   assert.equal((await productionSchedule()).status,204);
+   const failedUi=await (await productionRequest('/v1/ui-library')).json();
+   assert.equal(failedUi.hostedSource.resultCount,0);assert.equal(failedUi.projects[0].coverage.percent,50);assert.equal(failedUi.projects[0].coverage.stale,true);assert.equal(failedUi.projects[0].coverage.observedAt,uiAt);
+   assert.equal((await sendUi(uiBatch)).status,409);
 
    await restart(activeBindings);
    assert.equal((await productionSchedule()).status,204);

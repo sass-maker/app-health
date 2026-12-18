@@ -8,13 +8,13 @@ import { pathToFileURL } from 'node:url';
 import { uiPagesPath,validateUiPages } from '../lib/dashboard-backend/ui-library-pages.mjs';
 
 const args=process.argv.slice(2), option=name=>{const i=args.indexOf(name);return i<0?null:args[i+1];};
-if (args.length%2 || args.some((a,i)=>i%2===0&&!['--repo','--collector-repo','--revision','--output','--runtime-samples'].includes(a))) throw Error('Usage: ui-library-pages.mjs [--repo path] [--collector-repo path] [--revision ref] [--output private.json] [--runtime-samples private.json]');
+if (args.length%2 || args.some((a,i)=>i%2===0&&!['--repo','--collector-repo','--collector-revision','--revision','--output','--runtime-samples'].includes(a))) throw Error('Usage: ui-library-pages.mjs [--repo path] [--collector-repo path] [--collector-revision ref] [--revision ref] [--output private.json] [--runtime-samples private.json]');
 const repo=resolve(option('--repo')??resolve(import.meta.dirname,'../../..'));
 const { unresolvedUiCalls,inspectJsxControls }=await import(pathToFileURL(resolve(repo,'apps/web/scripts/ui-source-audit.mjs')).href);
 const git=(root,parameters)=>execFileSync('git',['-C',root,...parameters],{encoding:'utf8',maxBuffer:16*1024*1024,stdio:['ignore','pipe','pipe']});
 const revision=git(repo,['rev-parse',option('--revision')??'HEAD']).trim();
 const collectorRepo=resolve(option('--collector-repo')??resolve(resolveFleetWorkspace(repo),'saas-maker'));
-const collectorRevision=git(collectorRepo,['rev-parse','origin/main']).trim();
+const collectorRevision=git(collectorRepo,['rev-parse',option('--collector-revision')??'origin/main']).trim();
 const collector=git(collectorRepo,['show',`${collectorRevision}:tooling/scripts/ui-library-coverage.mjs`]);
 const { inspectSource }=await import(`data:text/javascript;base64,${Buffer.from(collector).toString('base64')}`);
 const tracked=git(repo,['ls-tree','-r','--name-only',revision,'--','apps/web/src']).trim().split('\n');
