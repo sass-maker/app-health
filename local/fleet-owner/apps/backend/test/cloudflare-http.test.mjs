@@ -323,6 +323,7 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await machineRequest(stage,performanceTargetsPath+'/extra',lighthouseGet)).status,404);
    assert.equal((await machineRequest(stage,performanceTargetsPath+'?other=1',lighthouseGet)).status,404);
    assert.equal((await machineRequest(stage,performanceTargetsPath,lighthousePost)).status,401);
+   assert.equal((await machineRequest(stage,'/_internal/fleet-collectors/domains/targets',lighthouseGet)).status,404);
    assert.equal((await machineRequest(stage,performanceTargetsPath,await githubToken('production','GET',performanceTargetsPath))).status,401);
    for(const claims of [
      {repository_id:'123'},{repository_owner_id:'123'},{repository:'other/app-health'},
@@ -538,11 +539,32 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    await exchange.put(feedKey,JSON.stringify(observation));
    assert.equal((await productionSchedule()).status,204);
    assert.equal(await rating(),0);
+   const dailyPath=(family,op)=>`/_internal/fleet-collectors/${family}/${op}`;
+   for(const family of ['domains','search']){
+     const dailyWorkflow={workflow_ref:`sass-maker/app-health/.github/workflows/${family==='domains'?'fleet-production-domain-rating.yml':'fleet-production-search-console.yml'}@refs/heads/main`};
+     const getPath=dailyPath(family,'targets'),postPath=dailyPath(family,'observations');
+     assert.equal((await machineRequest(production,getPath,await githubToken('production','GET',getPath))).status,401);
+     const getToken=await githubToken('production','GET',getPath,dailyWorkflow),postToken=await githubToken('production','POST',postPath,dailyWorkflow);
+     const response=await machineRequest(production,getPath,getToken);assert.equal(response.status,200);
+     const dailyTargets=(await response.json()).targets;
+     for(const other of ['domains','search','performance'])assert.deepEqual(dailyTargets[other],other===family?targets.targets[family]:[]);
+     const observedAt=new Date().toISOString();
+     const row=family==='domains'?{...dailyTargets.domains[0],rating:52,observedAt}:{...dailyTargets.search[0],property:'sc-domain:fixture.example',observedAt,
+       impressions:12,clicks:0,ctr:0,position:null,period:reportingPeriod(observedAt)};
+     const dailyFeed={format:'app-health.production-observations.v1',stageId:productionId,seedDigest:productionSeed.digest,family,finishedAt:observedAt,rows:[row]};
+     const post=(assertion,document)=>machineRequest(production,postPath,assertion,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(document)});
+     assert.equal((await post(getToken,dailyFeed)).status,401);
+     assert.equal((await post(postToken,{...dailyFeed,family:'performance'})).status,400);
+     assert.equal((await post(postToken,dailyFeed)).status,200);
+   }
+   assert.equal((await productionSchedule()).status,204);
+   assert.equal(await rating(),52);
+   assert.equal((await (await productionRequest('/v1/outcomes/search')).json()).rows[0].impressions.value,12);
    await restart(activeBindings);
    assert.equal((await productionSchedule()).status,204);
    assert.equal((await readWorkspace('scoreboard')).revision,3);
    assert.equal((await readWorkspace('app-store')).revision,1);
-   assert.equal(await rating(),0);
+   assert.equal(await rating(),52);
    assert.equal((await (await productionRequest('/v1/projects/fixture/brand-evidence')).json()).profile.brandName,'Production name');
    await restart({...activeBindings,SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:'0'.repeat(64)});
    assert.equal((await productionWrite()).status,503);

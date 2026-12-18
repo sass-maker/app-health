@@ -8,8 +8,10 @@ try { originUrl = new URL(origin); } catch { throw new Error('Collector exchange
 if (!['targets', 'observations'].includes(mode) || !file || originUrl.protocol !== 'https:' || originUrl.origin !== origin) {
   throw new Error('Collector exchange needs an exact HTTPS origin, mode and private file');
 }
+const family=process.env.FLEET_COLLECTOR_FAMILY??'performance';
+if(!['performance','domains','search'].includes(family))throw new Error('Unknown collector family');
 const method = mode === 'targets' ? 'GET' : 'POST';
-const path = `/_internal/fleet-collectors/performance/${mode}`;
+const path = `/_internal/fleet-collectors/${family}/${mode}`;
 const audience = `${origin}${path}#${method}`;
 let tokenUrl;
 try { tokenUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL); } catch { throw new Error('GitHub OIDC token endpoint is unavailable'); }

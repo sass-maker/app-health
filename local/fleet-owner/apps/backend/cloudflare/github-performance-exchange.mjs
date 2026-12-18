@@ -1,6 +1,6 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { hostedCollectorSeed, ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
-import { collectorFeedLimit, collectorManifestLimit, qualifiedCollectorFeed, validateCollectorManifest } from './staging-collector-feed.mjs';
+import { collectorFamilies, boundedCollectorBatch, collectorFeedLimit, collectorManifestLimit, qualifiedCollectorFeed, validateCollectorManifest } from './staging-collector-feed.mjs';
 import { jsonResponse, readJson } from './http.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 
@@ -14,20 +14,20 @@ const ownerId = '305889503';
 const ref = 'refs/heads/main';
 const clockTolerance = 60;
 const tokenLifetime = 600;
-const prefix = '/_internal/fleet-collectors/performance';
-export const performanceTargetsPath = `${prefix}/targets`;
-export const performanceObservationsPath = `${prefix}/observations`;
+const prefix = '/_internal/fleet-collectors';
+export const performanceTargetsPath = `${prefix}/performance/targets`;
+export const performanceObservationsPath = `${prefix}/performance/observations`;
 export const collectorAudience = (origin, method, pathname) => `${origin}${pathname}#${method}`;
 
-function lane(identity) {
+function lane(identity,family) {
   const tier = ownerEnvironment(identity);
-  if (!tier) return null;
-  return { environment: `fleet-${tier}`,
-    workflow: `${repository}/.github/workflows/${tier === 'staging' ? 'fleet-staging-collectors.yml' : 'fleet-production-performance.yml'}@${ref}` };
+  if (!tier||!collectorFamilies.includes(family)||(tier==='staging'&&family!=='performance')) return null;
+  const file=tier==='staging'?'fleet-staging-collectors.yml':family==='performance'?'fleet-production-performance.yml':family==='domains'?'fleet-production-domain-rating.yml':'fleet-production-search-console.yml';
+  return {environment:`fleet-${tier}`,workflow:`${repository}/.github/workflows/${file}@${ref}`};
 }
 
-export async function verifyPerformanceToken(token, { origin, method, pathname, identity }, keyResolver = jwks) {
-  const expected = lane(identity);
+export async function verifyCollectorToken(token, { origin, method, pathname, identity, family }, keyResolver = jwks) {
+  const expected = lane(identity,family);
   if (!expected || typeof token !== 'string' || token.length > 16 * 1024) return false;
   const audience = collectorAudience(origin, method, pathname);
   try {
@@ -55,32 +55,31 @@ export async function verifyPerformanceToken(token, { origin, method, pathname, 
   }
 }
 
-function authorizedRoute(pathname, method) {
-  return (pathname === performanceTargetsPath && method === 'GET')
-    || (pathname === performanceObservationsPath && method === 'POST');
-}
-
-export async function performanceExchange(request, env, origin) {
+export async function collectorExchange(request, env, origin) {
   const { pathname, search } = new URL(request.url);
-  if (!authorizedRoute(pathname, request.method) || search) return jsonResponse(404, { error: 'route not found' });
+  const route=pathname.match(/^\/_internal\/fleet-collectors\/(performance|domains|search)\/(targets|observations)$/);
+  if(!route||search||(route[2]==='targets'?request.method!=='GET':request.method!=='POST'))return jsonResponse(404,{error:'route not found'});
+  const family=route[1];
   const identity = env.OWNER_STORE_ID;
   const tier = ownerEnvironment(identity);
+  if(!lane(identity,family))return jsonResponse(404,{error:'route not found'});
   if ((tier === 'staging' && (env.SITE_HEALTH_WRITER_ROLE !== 'staging' || env.SITE_HEALTH_STAGING_COLLECTIONS !== '1'))
     || (tier === 'production' && (env.SITE_HEALTH_WRITER_ROLE !== 'active' || env.SITE_HEALTH_PRODUCTION_COLLECTIONS !== '1')) || !tier) {
     return jsonResponse(503, { error: 'Collector exchange unavailable' });
   }
   const authorization = request.headers.get('authorization');
   const token = authorization?.length <= 16 * 1024 + 7 ? authorization.match(/^Bearer ([A-Za-z0-9._-]+)$/)?.[1] : null;
-  if (!await verifyPerformanceToken(token, { origin, method: request.method, pathname, identity })) return jsonResponse(401, { error: 'Collector authentication required' });
+  if (!await verifyCollectorToken(token, { origin, method: request.method, pathname, identity, family })) return jsonResponse(401, { error: 'Collector authentication required' });
   const runtime = await env.DASHBOARD.getByName(identity).runtime();
   const digest = hostedCollectorSeed(env, runtime);
   if (!digest || !env.COLLECTOR_TARGETS || !env.COLLECTOR_EXCHANGE) return jsonResponse(503, { error: 'Collector exchange unavailable' });
   const targetObject = await env.COLLECTOR_TARGETS.get(`collectors/${identity}/targets.json`);
   if (!targetObject || targetObject.size > collectorManifestLimit) return jsonResponse(503, { error: 'Collector targets unavailable' });
   const stored = validateCollectorManifest(await targetObject.json());
-  if (stored.stageId !== identity || stored.seedDigest !== digest) return jsonResponse(503, { error: 'Collector targets unavailable' });
+  if (stored.stageId !== identity || stored.seedDigest !== digest || targetObject.customMetadata?.policy!==snapshotDigest(stored)) return jsonResponse(503, { error: 'Collector targets unavailable' });
   const manifest = { format: stored.format, stageId: identity, seedDigest: digest,
-    targets: { domains: [], search: [], performance: stored.targets.performance.map(({ projectId, url }) => ({ projectId, url })) } };
+    targets:{domains:[],search:[],performance:[]} };
+  manifest.targets[family]=stored.targets[family].map(row=>family==='domains'?{domain:row.domain}:family==='search'?{projectId:row.projectId,surfaceUrl:row.surfaceUrl,explicit:row.explicit}:{projectId:row.projectId,url:row.url});
   if (request.method === 'GET') return jsonResponse(200, manifest);
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     return jsonResponse(415, { error: 'Collector observations require application/json' });
@@ -89,12 +88,12 @@ export async function performanceExchange(request, env, origin) {
   const now = new Date().toISOString();
   let qualified;
   try {
-    if (document?.family !== 'performance' || document.attemptCount !== undefined || document.attemptDigest !== undefined) throw new Error('Wrong family');
+    if (document?.family !== family || document.attemptCount !== undefined || document.attemptDigest !== undefined) throw new Error('Wrong family');
     qualified = qualifiedCollectorFeed(document, manifest, now);
-  } catch { return jsonResponse(400, { error: 'Invalid performance observations' }); }
+  } catch { return jsonResponse(400, { error: 'Invalid collector observations' }); }
   const feed = { format: document.format, stageId: identity, seedDigest: digest,
-    family: 'performance', finishedAt: qualified.finishedAt, rows: Object.values(qualified.records) };
-  const key = `collectors/${identity}/${digest}/performance.json`;
+    family, finishedAt: qualified.finishedAt, rows: Object.values(qualified.records) };
+  const key = `collectors/${identity}/${digest}/${family}.json`;
   const bucket = env.COLLECTOR_EXCHANGE;
   const current = await bucket.get(key);
   let previousDocument=null,previous=null;
@@ -102,7 +101,7 @@ export async function performanceExchange(request, env, origin) {
     try { previousDocument=await current.json(); }
     catch(error){if(!(error instanceof SyntaxError))throw error;}
     if(previousDocument){
-      try { previous=qualifiedCollectorFeed(previousDocument,manifest,now);if(previous.family!=='performance')previous=null; }
+      try { previous=qualifiedCollectorFeed(previousDocument,manifest,now);if(previous.family!==family)previous=null; }
       catch { /* Invalid prior content can be replaced only under its current ETag. */ }
     }
   }
@@ -114,9 +113,12 @@ export async function performanceExchange(request, env, origin) {
       if(previous.records[id]&&Date.parse(previous.records[id].observedAt)>=Date.parse(row.observedAt))return jsonResponse(409,{error:'Observation batch is older or conflicts'});
     }
   }
-  const merged={...feed,attemptDigest,attemptCount:feed.rows.length,rows:Object.values({...previous?.records,...qualified.records})};
-  const encoded=JSON.stringify(merged);
-  if(new TextEncoder().encode(encoded).length>collectorFeedLimit)return jsonResponse(413,{error:'Collector observations exceed the upload limit'});
+  const merged=Object.values({...previous?.records,...qualified.records});
+  const header={...feed,attemptDigest,attemptCount:feed.rows.length};
+  let bounded;
+  try{bounded=boundedCollectorBatch(header,merged);}catch{return jsonResponse(413,{error:'Collector observations exceed the upload limit'});}
+  const {encoded,count}=bounded;
+  if(count!==merged.length||new TextEncoder().encode(encoded).length>collectorFeedLimit)return jsonResponse(413,{error:'Collector observations exceed the upload limit'});
   const written = await bucket.put(key, encoded, {
     onlyIf: current ? { etagMatches: current.etag } : { etagDoesNotMatch: '*' },
   });

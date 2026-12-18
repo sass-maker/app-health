@@ -11,6 +11,33 @@ import { searchConsoleProviderUrl, selectSearchConsoleProperty } from '../lib/se
 export const collectorFamilies = ['domains', 'search', 'performance'];
 export const collectorFeedLimit = 512 * 1024;
 export const collectorManifestLimit = 256 * 1024;
+const feedBytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
+export function boundedCollectorBatch(feed,records){
+  if(feed.family==='search'){
+    const accepted=records.map(row=>({...row,dailySeries:[],searchTerms:[],indexInspection:null,
+      searchTermSample:row.searchTermSample?{...row.searchTermSample,retainedRows:0}:null}));
+    let bytes=feedBytes({...feed,rows:accepted});
+    if(bytes>collectorFeedLimit)throw new Error('Core Search Console observations exceed the feed bound');
+    for(const fields of [['indexInspection'],['dailySeries'],['searchTerms','searchTermSample']]){
+      for(let index=0;index<accepted.length;index++){
+        const previous=accepted[index];
+        const next={...previous,...Object.fromEntries(fields.map(field=>[field,records[index][field]]))};
+        const delta=feedBytes(next)-feedBytes(previous);
+        if(bytes+delta<=collectorFeedLimit){accepted[index]=next;bytes+=delta;}
+      }
+    }
+    return {count:accepted.length,encoded:JSON.stringify({...feed,rows:accepted})};
+  }
+  const accepted=[];
+  let bytes=feedBytes({...feed,rows:[]});
+  for(const row of records){
+    const rowBytes=feedBytes(row)+(accepted.length?1:0);
+    if(bytes+rowBytes>collectorFeedLimit)continue;
+    accepted.push(row);bytes+=rowBytes;
+  }
+  return {count:accepted.length,encoded:JSON.stringify({...feed,rows:accepted})};
+}
+
 const digestPattern = /^[a-f0-9]{64}$/;
 const numeric = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const readingTime = value => Date.parse(canonicalTimestamp(value) ?? '');
@@ -242,7 +269,7 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
     results[id] = copy;
   }
   const resultCount=feed.attemptCount??Object.keys(results).length;
-  if(feed.attemptCount!==undefined&&(family!=='performance'||!Number.isSafeInteger(resultCount)||resultCount<0||resultCount>Object.keys(results).length||!digestPattern.test(feed.attemptDigest??'')))throw new Error('Invalid collector attempt count');
+  if(feed.attemptCount!==undefined&&(!Number.isSafeInteger(resultCount)||resultCount<0||resultCount>Object.keys(results).length||!digestPattern.test(feed.attemptDigest??'')))throw new Error('Invalid collector attempt count');
   return { family, records: results, targetCount: targets.size, finishedAt, resultCount };
 }
 

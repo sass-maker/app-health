@@ -228,6 +228,22 @@ validated and written conditionally at the verified seed's performance key.
 The existing cron imports accepted measurements; retries preserve the last
 accepted dashboard readings.
 
+Production Domain Rating and Search Console use the same exact family/method OIDC
+contract at `/_internal/fleet-collectors/domains/targets` and
+`/_internal/fleet-collectors/search/targets`, with matching
+`observations` POST paths. `fleet-production-domain-rating.yml` and `fleet-production-search-console.yml`
+are separately restricted to `fleet-production` and the default branch. Exempt only these exact paths from
+Access so the application can verify signed GitHub assertions. Independently
+set repository variables `FLEET_PRODUCTION_DOMAINS=enabled` and
+`FLEET_PRODUCTION_SEARCH=enabled` after qualifying each lane. The domains job
+needs `FLEET_PRODUCTION_AHREFS_PUBLIC_API_KEY` as an environment secret. Search
+needs environment variables `FLEET_PRODUCTION_GOOGLE_WIF_PROVIDER`,
+`FLEET_PRODUCTION_GOOGLE_SERVICE_ACCOUNT`, `FLEET_PRODUCTION_GOOGLE_QUOTA_PROJECT`.
+Restrict Google federation to the immutable repository ID, main branch and
+production environment; grant read-only Search Console property access and
+quota project usage. No R2 S3 credentials enter these production jobs.
+
+
 ## Private browser workspace synchronization
 
 The active production owner origin provides exact same-origin GET and PUT routes

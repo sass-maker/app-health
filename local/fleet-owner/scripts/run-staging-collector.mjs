@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import {
-  collectorFamilies, collectorFeedLimit, collectorObservationFormat, qualifiedCollectorFeed, validateCollectorManifest,
+  collectorFamilies, boundedCollectorBatch, collectorObservationFormat, qualifiedCollectorFeed, validateCollectorManifest,
 } from '../apps/backend/cloudflare/staging-collector-feed.mjs';
 import { collectDomainRatings, readDomainRatingHistory } from '../apps/backend/lib/domain-rating-collector.mjs';
 import { collectSearchConsoleOutcomes } from '../apps/backend/lib/search-console.mjs';
@@ -66,34 +66,7 @@ function median(values) {
   return sorted[Math.floor(sorted.length / 2)];
 }
 
-export function boundedStagingBatch(feed, records) {
-  const overhead = Buffer.byteLength(JSON.stringify({ ...feed, rows: [] }));
-  if(feed.family==='search'){
-    // Every target's comparable core window comes before variable-size details.
-    const accepted=records.map(row=>({...row,dailySeries:[],searchTerms:[],indexInspection:null,
-      searchTermSample:row.searchTermSample?{...row.searchTermSample,retainedRows:0}:null}));
-    let bytes=Buffer.byteLength(JSON.stringify({...feed,rows:accepted}));
-    if(bytes>collectorFeedLimit)throw new Error('Core Search Console observations exceed the feed bound');
-    for(const fields of [['indexInspection'],['dailySeries'],['searchTerms','searchTermSample']]){
-      for(let index=0;index<accepted.length;index++){
-        const previous=accepted[index];
-        const next={...previous,...Object.fromEntries(fields.map(field=>[field,records[index][field]]))};
-        const delta=Buffer.byteLength(JSON.stringify(next))-Buffer.byteLength(JSON.stringify(previous));
-        if(bytes+delta<=collectorFeedLimit){accepted[index]=next;bytes+=delta;}
-      }
-    }
-    return {count:accepted.length,encoded:JSON.stringify({...feed,rows:accepted})};
-  }
-  const accepted = [];
-  let bytes = overhead;
-  for (const row of records) {
-    const rowBytes = Buffer.byteLength(JSON.stringify(row)) + (accepted.length ? 1 : 0);
-    if (bytes + rowBytes > collectorFeedLimit) continue;
-    accepted.push(row);
-    bytes += rowBytes;
-  }
-  return { count: accepted.length, encoded: JSON.stringify({ ...feed, rows: accepted }) };
-}
+export { boundedCollectorBatch as boundedStagingBatch };
 
 export function summarizePerformanceRuns(runs) {
   const result = {};
@@ -164,7 +137,7 @@ async function main([family, input, output], env) {
     feed.finishedAt = new Date().toISOString();
     qualified = qualifiedCollectorFeed({ ...feed, rows: [] }, manifest, feed.finishedAt);
   }
-  const { count: resultCount, encoded } = boundedStagingBatch(feed, Object.values(qualified.records));
+  const { count: resultCount, encoded } = boundedCollectorBatch(feed, Object.values(qualified.records));
   await writeFile(output, encoded, { flag: 'wx', mode: 0o600 });
   console.log(`Collected ${resultCount} of ${targets.length} staging targets`);
   if (resultCount < targets.length) process.exitCode = 1;
