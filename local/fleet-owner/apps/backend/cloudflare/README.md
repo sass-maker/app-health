@@ -236,8 +236,20 @@ Access so the application can verify signed GitHub assertions. Independently
 set repository variables `FLEET_PRODUCTION_DOMAINS=enabled` and
 `FLEET_PRODUCTION_SEARCH=enabled` after qualifying each lane. The domains job
 needs `FLEET_PRODUCTION_AHREFS_PUBLIC_API_KEY` as an environment secret. Search
-needs environment variables `FLEET_PRODUCTION_GOOGLE_WIF_PROVIDER`,
-`FLEET_PRODUCTION_GOOGLE_SERVICE_ACCOUNT`, `FLEET_PRODUCTION_GOOGLE_QUOTA_PROJECT`.
+always needs `FLEET_PRODUCTION_GOOGLE_QUOTA_PROJECT`. Its default
+`FLEET_PRODUCTION_GOOGLE_AUTH_MODE=wif` uses environment variables
+`FLEET_PRODUCTION_GOOGLE_WIF_PROVIDER` and `FLEET_PRODUCTION_GOOGLE_SERVICE_ACCOUNT`.
+
+The explicitly selected `FLEET_PRODUCTION_GOOGLE_AUTH_MODE=oauth` instead uses
+protected production environment secrets
+`FLEET_PRODUCTION_GOOGLE_OAUTH_CLIENT_ID`, `FLEET_PRODUCTION_GOOGLE_OAUTH_CLIENT_SECRET`
+and `FLEET_PRODUCTION_GOOGLE_OAUTH_REFRESH_TOKEN` from owner-only consent to
+`https://www.googleapis.com/auth/webmasters.readonly`. The runner exchanges the
+refresh token directly at Google's fixed token endpoint and passes the access
+token only to the existing read-only collector process, with no credentials file
+or workflow output. A broader returned scope is rejected. Failed OAuth does not
+fall back to federation, and the existing GitHub OIDC publication remains required.
+
 Restrict Google federation to the immutable repository ID, main branch and
 production environment; grant read-only Search Console property access and
 quota project usage. Map `google.subject=assertion.sub` and attributes for
