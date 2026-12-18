@@ -1,4 +1,4 @@
-import { inventorySummary,verifyInventoryReference } from './sitemap-inventory.mjs';
+import { inventorySummary,qualifyStoredInventorySummary,verifyInventoryReference } from './sitemap-inventory.mjs';
 import { readEvidence } from './evidence.mjs';
 import { domainStrengthRoots, externalPerformanceTargets, isCurrentPortfolioProject, isPublicMetricProject, normalizedDomain } from '../lib/dashboard-backend/domain-scope.mjs';
 import { searchConsoleTarget } from '../lib/visibility-projects.mjs';
@@ -326,9 +326,15 @@ export function overlayStagingObservations(store, payload, now) {
     const records = store.getMetadata(`cloud:staging-observations:${family}`)?.value ?? {};
     if(family==='sitemap-inventory'){
       outcomes.indexCoverage=(outcomes.indexCoverage??[]).map(row=>{
-        const latest=records[targetKey(family,row)],previous=row.indexCoverage?.hostedInventory;
+        const target={projectId:row.projectId,surfaceUrl:publicUrl(row.domain)};
+        let latest,previous;
+        try{latest=qualifyStoredInventorySummary(target,records[targetKey(family,row)],now);}catch{/* Invalid stored exchange cannot supersede qualified evidence. */}
+        try{previous=qualifyStoredInventorySummary(target,row.indexCoverage?.hostedInventory,now,{migration:true});}catch{/* Leave immutable source evidence unchanged. */}
         const selected=latest&&(!previous||readingTime(latest.observedAt)>readingTime(previous.observedAt))?latest:previous;
-        if(!selected||row.indexCoverage?.state==='no-public-surface')return row;
+        if(!selected||row.indexCoverage?.state==='no-public-surface'){
+          if(!row.indexCoverage?.hostedInventory)return row;
+          const {hostedInventory,...indexCoverage}=row.indexCoverage;return {...row,indexCoverage};
+        }
         if(readingTime(selected.observedAt)>(readingTime(generatedAt)||0))generatedAt=selected.observedAt;
         return {...row,indexCoverage:{...row.indexCoverage,hostedInventory:{...selected,state:observationFreshness(selected.observedAt,now,EVIDENCE_POLICIES['sitemap-inventory'].maximumAgeMs)==='current'?'fresh':'stale'}}};
       });

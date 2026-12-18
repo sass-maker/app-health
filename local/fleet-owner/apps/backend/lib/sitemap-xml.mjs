@@ -47,7 +47,15 @@ export function parseSitemapXml(xml,{signal,deadline=Infinity}={}){
     if(tokens%256===0)check();
     if(xml[index]!=='<'){const end=xml.indexOf('<',index);append(xml.slice(index,end<0?xml.length:end));index=end<0?xml.length:end;continue;}
     if(xml.startsWith('<!--',index)){const end=xml.indexOf('-->',index+4);if(end<0||xml.slice(index+4,end).includes('--'))syntax();index=end+3;continue;}
-    if(xml.startsWith('<?',index)){const end=xml.indexOf('?>',index+2);if(end<0)syntax();const target=xml.slice(index+2,end);if(!/^[A-Za-z_][A-Za-z0-9_.:-]*(?:\s|$)/u.test(target)||/^xml(?:\s|$)/i.test(target)&&(root||index>(xml.charCodeAt(0)===0xfeff?1:0)))syntax();index=end+2;continue;}
+    if(xml.startsWith('<?',index)){
+      const end=xml.indexOf('?>',index+2);if(end<0)syntax();
+      const value=xml.slice(index+2,end),target=value.match(/^[A-Za-z_][A-Za-z0-9_.:-]*(?=\s|$)/u)?.[0];if(!target)syntax();
+      if(target.toLowerCase()==='xml'){
+        const declaration=value.match(/^xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.0"|'1\.0')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"([A-Za-z][A-Za-z0-9._-]*)"|'([A-Za-z][A-Za-z0-9._-]*)'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*$/u);
+        if(!declaration||root||index>(xml.charCodeAt(0)===0xfeff?1:0)||(declaration[1]??declaration[2]??'UTF-8').toLowerCase()!=='utf-8')syntax();
+      }
+      index=end+2;continue;
+    }
     if(xml.startsWith('<![CDATA[',index)){const end=xml.indexOf(']]>',index+9);if(end<0||!stack.length)syntax();append(xml.slice(index+9,end),true);index=end+3;continue;}
     if(xml.startsWith('</',index)){index+=2;const qualified=name();skip();if(xml[index++]!=='>')syntax();close(qualified);continue;}
     if(xml.startsWith('<!',index)||rootClosed||stack.length>=64)syntax();
@@ -71,7 +79,7 @@ export function parseSitemapXml(xml,{signal,deadline=Infinity}={}){
     if(!root){if(!['urlset','sitemapindex'].includes(element.local)||!['',namespace].includes(element.uri))syntax();root=element;frame.root=true;}
     else if(parent?.root&&element.uri===root.uri){if(element.local!==(root.local==='urlset'?'url':'sitemap'))syntax();frame.entry=true;frame.loc=null;}
     else if(parent?.entry&&element.uri===root.uri&&element.local==='loc'){frame.location=true;frame.text='';}
-    else if(parent?.location)syntax();
+    else if(parent?.location||(['',namespace].includes(element.uri)||!qualified.includes(':')&&(parent?.root||parent?.entry))&&['urlset','sitemapindex','url','sitemap','loc'].includes(element.local))syntax();
     stack.push(frame);if(selfClosing)close(qualified);
   }
   check();if(!root||!rootClosed||stack.length)syntax();

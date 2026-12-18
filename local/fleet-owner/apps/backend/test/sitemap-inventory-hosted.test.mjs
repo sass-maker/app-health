@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { collectInventoryTarget } from '../../../scripts/run-sitemap-inventory.mjs';
 import { reserveInventory,completeInventory,pinInventory,acceptInventory,inventoryPruneCandidates,beginInventoryPrune,finishInventoryPrune } from '../cloudflare/inventory-registry.mjs';
 import { validateInventoryArtifact,inventoryArtifactDigest } from '../cloudflare/sitemap-inventory.mjs';
+import { overlayStagingObservations } from '../cloudflare/staging-collector-feed.mjs';
+import { readinessObservations } from '../lib/dashboard-backend/readiness.mjs';
+import { qualifyObservation } from '../lib/dashboard-backend/measurement-contract.mjs';
 import { parseSitemapXml } from '../lib/sitemap-xml.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 
@@ -79,4 +82,17 @@ test('an enabled sitemap runner fails with a legacy manifest that has no invento
     const child=spawnSync(process.execPath,[fileURLToPath(new URL('../../../scripts/run-sitemap-inventory.mjs',import.meta.url)),input,output],{env:{...process.env,FLEET_STAGE_ID:stageId},encoding:'utf8'});
     assert.equal(child.status,1);assert.match(child.stderr,/failed before qualified publication/);assert.equal(existsSync(output),false);
   }finally{unlinkSync(input);if(existsSync(output))unlinkSync(output);rmdirSync(directory);}
+});
+
+
+test('malformed persisted inventory summaries cannot suppress a newer qualified observation',()=>{
+  const malformed={...target,observedAt:'not a timestamp',total:-1,sitemapCount:1,complete:true,provenance:'migration-public-probe',archiveDigest:'1'.repeat(64),fingerprint:'2'.repeat(64)};
+  const latest={...target,observedAt:timestamp,total:7,sitemapCount:1,complete:true,artifactDigest:'3'.repeat(64),fingerprint:'4'.repeat(64)};
+  const payload={generatedAt:timestamp,outcomes:{indexCoverage:[{projectId:target.projectId,domain:target.surfaceUrl,indexCoverage:{hostedInventory:malformed,total:null,indexedPercentage:null,observedAt:null}}]}};
+  const withLive=overlayStagingObservations({getMetadata:key=>key.endsWith(':sitemap-inventory')?{value:{[`${target.projectId}:${target.surfaceUrl}`]:latest}}:null},payload,timestamp);
+  assert.equal(withLive.outcomes.indexCoverage[0].indexCoverage.hostedInventory.total,7);
+  const missing=overlayStagingObservations({getMetadata:()=>null},payload,timestamp);
+  assert.equal(missing.outcomes.indexCoverage[0].indexCoverage.hostedInventory,undefined);
+  const reading=readinessObservations([{id:target.projectId,name:'Fixture',audience:'public',status:'active',lifecycle:{status:'active'}}],withLive).find(row=>row.id.startsWith('indexCoverage:inventory:'));
+  assert.equal(qualifyObservation(reading,timestamp).measurement.state,'missing');assert.match(reading.gap,/No fingerprint-matched/);
 });

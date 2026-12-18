@@ -29,18 +29,25 @@ export function inventorySummary(target,row){
     ||!Number.isSafeInteger(row.total)||row.total<0||row.total>inventoryUrlLimit||!Number.isSafeInteger(row.sitemapCount)||row.sitemapCount<1||row.sitemapCount>inventorySitemapLimit)throw new Error('Invalid sitemap inventory summary');
   return {artifactDigest:row.artifactDigest,fingerprint:row.fingerprint,total:row.total,sitemapCount:row.sitemapCount,complete:true};
 }
+export function qualifyStoredInventorySummary(target,summary,now,{migration=false}={}){
+  const observedAt=canonicalTimestamp(summary?.observedAt);
+  if(!target||typeof target.projectId!=='string'||!target.projectId||!target.surfaceUrl||safeCoverageUrl(target.surfaceUrl)?.href!==target.surfaceUrl||summary?.projectId!==target.projectId||summary.surfaceUrl!==target.surfaceUrl||!observedAt||Date.parse(observedAt)>Date.parse(now)+5*60_000)throw new Error('Invalid sitemap inventory summary attribution');
+  if(migration){
+    if(summary.provenance!=='migration-public-probe'||!validDigest(summary.archiveDigest))throw new Error('Invalid seeded sitemap inventory summary');
+    const {artifactDigest,...qualified}=inventorySummary(target,{...summary,artifactDigest:summary.archiveDigest});
+    const result={...target,observedAt,...qualified,archiveDigest:artifactDigest,provenance:'migration-public-probe'};
+    if(Object.keys(summary).length!==Object.keys(result).length||Object.keys(summary).some(key=>!Object.hasOwn(result,key)))throw new Error('Invalid seeded sitemap inventory summary');
+    return result;
+  }
+  return {...target,observedAt,...inventorySummary(target,summary)};
+}
 export function validateSeedInventorySummaries(catalog,dashboard){
   const targets=new Map((catalog.collectorTargets?.['sitemap-inventory']??[]).map(target=>[target.projectId,target]));
   const now=new Date().toISOString();
-  const rows=dashboard.outcomes.indexCoverage??[];
-  for(const row of rows){
+  for(const row of dashboard.outcomes.indexCoverage??[]){
     const summary=row.indexCoverage?.hostedInventory;if(summary===undefined)continue;
-    const target=targets.get(row.projectId),observedAt=canonicalTimestamp(summary?.observedAt);
-    if(!target||summary?.projectId!==target.projectId||summary.surfaceUrl!==target.surfaceUrl||!observedAt||Date.parse(observedAt)>Date.parse(now)+5*60_000
-      ||summary.provenance!=='migration-public-probe'||!validDigest(summary.archiveDigest))throw new Error('Invalid seeded sitemap inventory summary');
-    const sanitized=inventorySummary(target,{...summary,artifactDigest:summary.archiveDigest});
-    const fields=['projectId','surfaceUrl','observedAt','complete','fingerprint','total','sitemapCount','archiveDigest','provenance'];
-    if(Object.keys(summary).length!==fields.length||fields.some(field=>!Object.hasOwn(summary,field))||sanitized.complete!==true)throw new Error('Invalid seeded sitemap inventory summary');
+    try{qualifyStoredInventorySummary(targets.get(row.projectId),summary,now,{migration:true});}
+    catch{throw new Error('Invalid seeded sitemap inventory summary');}
   }
 }
 function metadata(identity,seedDigest,digest,row){return {ownerStoreId:identity,seedDigest,artifactDigest:digest,projectId:row.projectId,

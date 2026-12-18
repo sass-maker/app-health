@@ -791,7 +791,7 @@ async function renderSearch() {
     { id: "indexedPercentage", label: "Indexed %", align: "left", wrap: true,
       value: row => row.indexCoverage?.googleReport?.totalKnownCount > 0 ? 100 * row.indexCoverage.googleReport.indexedCount / row.indexCoverage.googleReport.totalKnownCount : row.indexCoverage?.indexedPercentage ?? null,
       display: row => `${indexCoverageCount(row.indexCoverage)}\n${indexCoverageRate(row.indexCoverage)}` },
-    { id: "sitemap", label: "Inventory", value: row => row.indexCoverage?.hostedInventory?.total ?? row.indexCoverage?.total ?? null, display: row => row.indexCoverage?.hostedInventory ? `${row.indexCoverage.hostedInventory.total}\n${formatted(row.indexCoverage.hostedInventory.observedAt)} · ${row.indexCoverage.hostedInventory.state}` : row.indexCoverage?.total == null ? "—" : String(row.indexCoverage.total) },
+    { id: "sitemap", label: "Inventory", wrap: true, align: "left", value: row => row.indexCoverage?.hostedInventory?.total ?? row.indexCoverage?.total ?? null, display: row => row.indexCoverage?.hostedInventory ? `${row.indexCoverage.hostedInventory.total}\n${formatted(row.indexCoverage.hostedInventory.observedAt)} · ${row.indexCoverage.hostedInventory.state}` : row.indexCoverage?.total == null ? "—" : String(row.indexCoverage.total) },
     { id: "followup", label: "Follow-up", align: "left", wrap: true, value: row => row.indexCoverage?.followups?.at(-1)?.baselineAt ?? null,
       display: row => {
         const followup = row.indexCoverage?.followups?.at(-1);

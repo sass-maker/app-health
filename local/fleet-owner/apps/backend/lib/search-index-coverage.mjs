@@ -205,9 +205,10 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
     let bytes = 0;
     if (response.body?.getReader) {
       const reader = response.body.getReader();
-      const decoder = new TextDecoder();
+      const decoder = new TextDecoder('utf-8',{fatal:true});
       try { while (true) { const chunk = await reader.read(); if (chunk.done) break; bytes += chunk.value.byteLength; if (bytes > maxBytes) throw new Error('Response exceeds byte limit'); value += decoder.decode(chunk.value, { stream: true }); } value += decoder.decode(); } finally { await reader.cancel(); }
-    } else { value = await response.text(); if (Buffer.byteLength(value) > maxBytes) throw new Error('Response exceeds byte limit'); }
+    } else if(typeof response.arrayBuffer==='function'){const data=await response.arrayBuffer();if(data.byteLength>maxBytes)throw new Error('Response exceeds byte limit');value=new TextDecoder('utf-8',{fatal:true}).decode(data);}
+    else { value = await response.text(); if (Buffer.byteLength(value) > maxBytes) throw new Error('Response exceeds byte limit'); }
     return value;
   }
   if (sitemapUrl) queue.push({ url: sitemapUrl, depth: 0 });
@@ -232,12 +233,16 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
       const xml = await document(url);
       const {isIndex,locations}=parseSitemapXml(xml,{signal,deadline:Math.min(deadline,Date.now()+3000)});
       for (const location of locations) {
+        let page;try{page=new URL(location);}catch{/* Invalid locations are incomplete inventory evidence. */}
+        if(!page||!/^https?:\/\/[^/]/i.test(location)||page.username||page.password||!page.hostname||/[\\]|%(?![a-f0-9]{2})/i.test(location)){
+          failures.push({url:location.slice(0,500),reason:'Malformed sitemap URL'});continue;
+        }
         const safe = safeUrl(location, host);
         if (isIndex) {
           if (safe) queue.push({ url: safe.href, depth: entry.depth + 1 });
           else failures.push({ url: location.slice(0, 500), reason: 'Outside canonical sitemap host' });
-        } else if (safe && urlInCoverageScope(safe.href, target.surfaceUrl)) {
-          if (urls.size >= maxUrls && !urls.has(safe.href)) truncated = true;
+        } else if(safe&&urlInCoverageScope(safe.href,target.surfaceUrl)){
+          if(urls.size>=maxUrls&&!urls.has(safe.href))truncated=true;
           else urls.add(safe.href);
         }
       }
