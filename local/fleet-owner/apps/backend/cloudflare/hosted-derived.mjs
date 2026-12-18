@@ -5,6 +5,7 @@ import { validDigest } from '../lib/hosted-owner-identity.mjs';
 import { boundedBrandResponse } from './brand-http.mjs';
 
 const day=86_400_000, hour=3_600_000, reportLimit=8*1024*1024;
+const utcHour=value=>Math.floor(Date.parse(value)/hour);
 const campaignKey='campaign-reconciliation:portfolio',attemptKey='cloud:campaign-attempt',weeklyKey='cloud:weekly-review-latest';
 const id=value=>typeof value==='string'&&/^[a-z0-9][a-z0-9_.:-]{0,127}$/u.test(value);
 const date=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
@@ -132,11 +133,12 @@ export async function hostedWeeklyReport(env,runtime,store,week=null){
 export async function refreshWeekly({env,runtime,store,now,projection,authorized=()=>true}){
   const week=weeklyReviewWeek(now),previousMeta=store.getMetadata(weeklyKey)?.value;
   const protectPrior=()=>{if(previousMeta?.week&&previousMeta.week!==week&&!store.getMetadata(weeklyPublishedKey(previousMeta.week)))store.setMetadata(weeklyPublishedKey(previousMeta.week),{generatedAt:previousMeta.generatedAt},{now});};
-  if(previousMeta?.week===week&&Date.parse(now)-Date.parse(previousMeta.generatedAt)<hour)return false;
+  // Admit one report per UTC hour despite scheduled-run timing jitter.
+  if(previousMeta?.week===week&&utcHour(previousMeta.generatedAt)>=utcHour(now))return false;
   const current=await readCurrent(env,runtime,week);
   if(!current&&(previousMeta?.week===week||store.getMetadata(weeklyPublishedKey(week))))throw unavailable();
   if(current&&Date.parse(current.document.generatedAt)>Date.parse(now))throw unavailable();
-  if(current&&Date.parse(now)-Date.parse(current.document.generatedAt)<hour){if(authorized()){protectPrior();store.setMetadata(weeklyPublishedKey(week),{generatedAt:current.document.generatedAt},{now});store.setMetadata(weeklyKey,{week,generatedAt:current.document.generatedAt},{now});}return false;}
+  if(current&&utcHour(current.document.generatedAt)===utcHour(now)){if(authorized()){protectPrior();store.setMetadata(weeklyPublishedKey(week),{generatedAt:current.document.generatedAt},{now});store.setMetadata(weeklyKey,{week,generatedAt:current.document.generatedAt},{now});}return false;}
   const priorWeek=weeklyReviewWeek(Date.parse(week)-day);
   const prior=current?null:await readCurrent(env,runtime,priorWeek);
   if(!current&&!prior&&store.getMetadata(weeklyPublishedKey(priorWeek)))throw unavailable();
