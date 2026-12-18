@@ -289,9 +289,8 @@ function rejectUnknownKeys(args, allowed) {
 function optionalText(value, name, max, { trim = false } = {}) {
   if (value === undefined) return undefined;
   if (typeof value !== 'string') throw inputError(`${name} must be a string.`);
-  const normalized = trim ? value.trim() : value;
-  if (normalized.length > max) throw inputError(`${name} exceeds the ${max}-character limit.`);
-  return normalized;
+  if (value.length > max) throw inputError(`${name} exceeds the ${max}-character limit.`);
+  return trim ? value.trim() : value;
 }
 
 function projectId(value, name = 'project_id') {

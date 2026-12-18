@@ -881,3 +881,12 @@ test('readiness lists cap page size and HTTP response bytes', async () => {
   assert.equal(oversized.result.isError, true);
   assert.match(oversized.result.content[0].text, /2 MiB limit/u);
 });
+
+test('oversized padded MCP filters fail the wire schema before the reader',async()=>{
+  let calls=0;
+  for(const [name,args] of [['list_project_readiness',{query:' '.repeat(101)}],['list_domain_outcomes',{domain:' '.repeat(254)}]]){
+    const result=await handleRpcMessage({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}},async()=>{calls++;throw new Error('Unexpected reader');});
+    assert.equal(result.result.isError,true);
+  }
+  assert.equal(calls,0);
+});

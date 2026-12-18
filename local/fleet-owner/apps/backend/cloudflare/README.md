@@ -413,7 +413,7 @@ project collections and Domain Rating outcomes. The same allowlisted projections
 argument validation and result sanitization are used by the local MCP operator.
 The reader requires the active independently seeded production owner identity;
 it uses retained evidence and non-persisting projection reads, with no provider
-collection or mutation. Each request is bounded to 256 KiB, a 10-second deadline,
-at most 50 rows, and a 1 MiB response. The default public Worker fetch route is unchanged.
+collection or mutation. Each request is bounded to 256 KB, a 10-second deadline,
+at most 50 rows, and a 1 MB response. The default public Worker fetch route is unchanged.
 The binding and gateway must be configured and independently qualified before
 the hosted MCP becomes available to the owner.

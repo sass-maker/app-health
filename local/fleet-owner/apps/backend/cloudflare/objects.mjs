@@ -12,7 +12,7 @@ import { buildReadinessProjection, readinessObservations, saveReadiness } from '
 import { localMcpArgs,mcpReadinessResult,mcpCollectionsResult,mcpDomainResult } from '../lib/dashboard-backend/mcp-read-projection.mjs';
 import { outcomeProjection, OUTCOME_SOURCES } from '../lib/dashboard-backend/outcome-projection.mjs';
 import { readRefreshReceipt, recordRefreshReceipt, buildEvidenceEnvelope } from '../lib/dashboard-backend/evidence-freshness.mjs';
-import { exportStoreSnapshot, importStoreSnapshot,snapshotDigest } from '../lib/store-snapshot.mjs';
+import { exportStoreSnapshot, importStoreSnapshot,snapshotDigest,STORE_TABLES } from '../lib/store-snapshot.mjs';
 import { durableSqlDatabase, durableTransaction } from './sql-adapter.mjs';
 import { DurableJobs } from './jobs.mjs';
 import { HTTP_FAMILIES,clarityRegistry,collectHttpBatch,currentCollectorProjects,prepareBatchPublication,commitBatchPublication,httpReadinessObservations,liveClarityProjection,httpClarityProjections } from './http-collectors.mjs';
@@ -45,14 +45,36 @@ class StoreState extends DurableObject {
   importSnapshot(snapshot) { return importStoreSnapshot(this.database, this.transaction, snapshot, this.kind); }
 }
 export class DashboardState extends StoreState {
+  #dashboardStore;
+  #dashboardJobs;
+  #startup;
+  #rawTransaction;
   constructor(ctx, env) {
-    super(ctx, env); this.kind = 'dashboard';
-    this.store = new SqlDashboardStore({ database: this.database, transaction: this.transaction, migrationSql: dashboardSchema });
-    this.jobs = new DurableJobs(this.database,this.transaction,{now:()=>Date.parse(this.now())});
+    super(ctx, env); this.kind='dashboard';
+    this.#rawTransaction=this.transaction;
+    this.transaction=work=>{this.initializeDashboard();return this.#rawTransaction(work);};
+  }
+  // Ordinary dashboard, seed, and scheduler paths initialize on first use.
+  // A named MCP read deliberately never reaches these initialization getters.
+  initializeDashboard(){
+    if(this.#dashboardStore)return;
+    this.#dashboardStore=new SqlDashboardStore({database:this.database,transaction:this.#rawTransaction,migrationSql:dashboardSchema});
+    this.#dashboardJobs=new DurableJobs(this.database,this.#rawTransaction,{now:()=>Date.parse(this.now())});
     this.database.exec(`CREATE TABLE IF NOT EXISTS _cloud_publications (job_id TEXT NOT NULL,batch_id TEXT NOT NULL,digest TEXT NOT NULL,published_at TEXT NOT NULL,PRIMARY KEY(job_id,batch_id));
       CREATE TABLE IF NOT EXISTS _cloud_schedules (family TEXT PRIMARY KEY,next_due INTEGER NOT NULL,cadence INTEGER NOT NULL);`);
-    ctx.blockConcurrencyWhile(() => this.scheduleJobs());
+    this.#startup=this.ctx.blockConcurrencyWhile(()=>this.scheduleJobs());
   }
+  get store(){this.initializeDashboard();return this.#dashboardStore;}
+  get jobs(){this.initializeDashboard();return this.#dashboardJobs;}
+  async route(request,...args){this.initializeDashboard();await this.#startup;return super.route(request,...args);}
+  exportSnapshot(){this.initializeDashboard();return super.exportSnapshot();}
+  importSnapshot(snapshot){this.initializeDashboard();return super.importSnapshot(snapshot);}
+  readOnlyDashboardStore(){
+    const names=new Set(this.database.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row=>row.name));
+    if(!STORE_TABLES.dashboard.every(name=>names.has(name))||!this.database.prepare('SELECT version FROM schema_migrations WHERE version=1').get())return null;
+    return new SqlDashboardStore({database:this.database,transaction:this.#rawTransaction,migrationSql:dashboardSchema,initialize:false});
+  }
+  ownerMcpRuntime(){const store=this.readOnlyDashboardStore();return store?.getMetadata('cloud:runtime')?.value??null;}
   now() { return new Date().toISOString(); }
   activeWriter() { return productionWriterActive(this.env, this.runtime()); }
   writerAvailable() { return this.activeWriter(); }
@@ -265,7 +287,7 @@ export class DashboardState extends StoreState {
   // Named owner MCP binding only. Inputs cannot select a store, a route, or
   // persistence mode. This method never runs collectors or writes checkpoints.
   async ownerMcpRead(tool,input){
-    const runtime=this.runtime();
+    const store=this.readOnlyDashboardStore(),runtime=store?.getMetadata('cloud:runtime')?.value;
     if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!productionWriterActive(this.env,runtime))unavailable('Fleet owner MCP production runtime unavailable');
     if(!input||typeof input!=='object'||Array.isArray(input)||Object.values(input).some(value=>!['string','number'].includes(typeof value)))fail('Invalid MCP read arguments');
     const url=new URL('https://mcp.sassmaker.com/fleet-owner/mcp');
@@ -276,18 +298,20 @@ export class DashboardState extends StoreState {
     if(!Array.isArray(catalog.projects)||!Array.isArray(catalog.collections))unavailable('Fleet owner catalog unavailable');
     if(args.tool==='list_project_collections')return mcpCollectionsResult(catalog.collections,args);
     const baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
-    const payload=overlayStagingObservations(this.store,baseline,at);
+    const payload=overlayStagingObservations(store,baseline,at);
     if(args.tool==='list_domain_outcomes'){
-      const receipt=readRefreshReceipt(this.store,'drank');
+      const receipt=readRefreshReceipt(store,'drank');
       return mcpDomainResult(outcomeProjection(payload,'domains',{receipt,now:at}),receipt,args,at);
     }
-    const projections=this.store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    const projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    const current=projections.projects.filter(project=>['active','primary'].includes(project.lifecycle?.status));
+    const selected=args.tool==='get_project_readiness'?current.filter(project=>project.id===args.projectId):current;
     let clarityByProject=payload.clarityByProject??{};
-    if(runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.store,this.env.EVIDENCE,projections.projects,runtime,at)};}catch{/* Retained seed remains available. */}}
-    const httpEvidence=await httpReadinessObservations(this.store,this.env.EVIDENCE,projections.projects,payload.readinessObservations??[],false);
-    const full=buildReadinessProjection({...projections,
+    if(runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(store,this.env.EVIDENCE,selected,runtime,at)};}catch{/* Retained seed remains available. */}}
+    const httpEvidence=await httpReadinessObservations(store,this.env.EVIDENCE,selected,payload.readinessObservations??[],false);
+    const full=buildReadinessProjection({...projections,projects:selected,
       uiCoverage:runtime.uiLibrary?(await readEvidence(this.env.EVIDENCE,runtime.uiLibrary,'ui-library')).payload.coverage:null,
-      generatedAt:at,observations:[...readinessObservations(projections.projects,payload,clarityByProject),...httpEvidence]});
+      generatedAt:at,observations:[...readinessObservations(selected,payload,clarityByProject),...httpEvidence]});
     return mcpReadinessResult(full,args);
   }
   async handleRoute(request, runtime, projects, collections = []) {
@@ -431,6 +455,7 @@ export class DashboardState extends StoreState {
     }
   }
   async alarm() {
+    this.initializeDashboard();await this.#startup;
     const runtime=this.runtime();
     if(!this.activeWriter()&&!this.stagingCollectorsEnabled(runtime)){await this.ctx.storage.deleteAlarm();return;}
     try{await this.queueScheduled(runtime);}catch{await this.ctx.storage.setAlarm(Date.parse(this.now())+60000);return;}

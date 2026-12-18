@@ -7,13 +7,15 @@ import { DurableObject } from 'cloudflare:workers';
 export { FleetOwnerMcp } from '../../../cloudflare/worker.mjs';
 export class DashboardState extends Dashboard {
   activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
-  now(){return this.store?.getMetadata('test:clock')?.value??super.now();}
+  now(){return this.readOnlyDashboardStore()?.getMetadata('test:clock')?.value??super.now();}
   async scheduleJobs(){if(this.store?.getMetadata('test:fail-schedule')?.value){this.store.setMetadata('test:fail-schedule',false);throw new Error('Synthetic scheduling failure');}if(this.store?.getMetadata('test:pause')?.value){await this.ctx.storage.deleteAlarm();return;}return super.scheduleJobs();}
   async alarm(){this.lastAlarm=super.alarm();return this.lastAlarm;}
   runAlarm(){return this.alarm();}
   idle(){return this.lastAlarm??Promise.resolve();}
   alarmAt(){return this.ctx.storage.getAlarm();}
   async startPinned(input){const runtime=this.runtime();const catalog=(await this.env.EVIDENCE.get(`evidence/catalog/${runtime.catalog.digest}.json`));return this.enqueueHttp(input,runtime,(await catalog.json()).payload.projects);}
+  insertMcpProbeSchedule(){this.database.prepare("INSERT OR REPLACE INTO _cloud_schedules VALUES(?,?,?)").run("clarity",123456,86400000);return true;}
+  mcpReadOnlyState(){const names=this.database.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row=>row.name);return this.ctx.storage.getAlarm().then(alarm=>({names,alarm,schedules:names.includes('_cloud_schedules')?this.database.prepare('SELECT * FROM _cloud_schedules ORDER BY family').all():[]}));}
   control(){return {publications:this.database.prepare('SELECT * FROM _cloud_publications ORDER BY job_id,batch_id').all(),schedules:this.database.prepare('SELECT * FROM _cloud_schedules ORDER BY family').all(),metadata:this.store.listMetadata()};}
 
   async interleavedCatalog(firstHasProject) {

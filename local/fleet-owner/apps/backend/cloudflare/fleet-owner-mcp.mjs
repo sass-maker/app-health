@@ -7,13 +7,15 @@ import { jsonResponse } from './http.mjs';
 const audience='https://mcp.sassmaker.com/fleet-owner/mcp';
 const allowedScopes=new Set(['fleet-owner.read','openid','profile','email','offline_access']);
 const methods=new Set(['initialize','notifications/initialized','ping','tools/list','tools/call']);
-const requestLimit=256*1024,responseLimit=1024*1024,tokenLimit=20*1024;
+const requestLimit=256_000,responseLimit=1_000_000,tokenLimit=20_000;
 const server={
   name:'app-health-fleet-owner',version:'1.0.0',local:false,
   instructions:'Read-only private App Health Fleet operator summaries. Owner notes, evidence details, credentials, paths and mutation controls are excluded.',
   errorMessage:'Fleet owner dashboard read failed.',
 };
 let keys;
+const KEY_AVAILABILITY_ERRORS=new Set(['ERR_JWKS_TIMEOUT','ERR_JWKS_INVALID','ERR_JOSE_GENERIC']);
+class Auth0KeysUnavailable extends Error{}
 
 function configuration(env){
   if(typeof env.AUTH0_ISSUER!=='string'||typeof env.AUTH0_OWNER_USER_ID!=='string'||!env.AUTH0_OWNER_USER_ID||env.AUTH0_OWNER_USER_ID.length>256)return null;
@@ -41,14 +43,15 @@ async function verifyOwner(request,config){
   const authorization=request.headers.get('authorization');
   if(!authorization||authorization.length>tokenLimit||!/^Bearer [A-Za-z0-9._-]+$/u.test(authorization))return false;
   try{
-    const {payload}=await jwtVerify(authorization.slice(7),jwks(config.issuer),{
+    const resolveKeys=async(...args)=>{try{return await jwks(config.issuer)(...args);}catch(error){if(error instanceof TypeError||KEY_AVAILABILITY_ERRORS.has(error?.code))throw new Auth0KeysUnavailable();throw error;}};
+    const {payload}=await jwtVerify(authorization.slice(7),resolveKeys,{
       issuer:config.issuer,audience,algorithms:['RS256'],requiredClaims:['iss','aud','sub','iat','exp'],clockTolerance:60,
     });
     const now=Math.floor(Date.now()/1000);
     return payload.sub===config.ownerId&&allowedAudience(payload.aud,config.issuer)&&allowedScope(payload.scope)
       &&Number.isSafeInteger(payload.iat)&&Number.isSafeInteger(payload.exp)&&payload.iat<=now+60
       &&payload.exp>payload.iat&&payload.exp-payload.iat<=3660;
-  }catch{return false;}
+  }catch(error){if(error instanceof Auth0KeysUnavailable)throw error;return false;}
 }
 function beforeDeadline(operation,signal){
   if(signal.aborted)return Promise.reject(new Error('MCP request deadline exceeded'));
@@ -59,7 +62,7 @@ function beforeDeadline(operation,signal){
 }
 async function readRpcBody(request,signal){
   const declared=request.headers.get('content-length');
-  if(declared&&(!/^\d+$/.test(declared)||Number(declared)>requestLimit))throw Object.assign(new Error('Invalid request length'),{statusCode:413});
+  if(declared&&(!/^\d+$/.test(declared)||Number(declared)>requestLimit)){void request.body?.cancel().catch(()=>{});throw Object.assign(new Error('Invalid request length'),{statusCode:413});}
   if(!request.body)throw Object.assign(new Error('Request body required'),{statusCode:400});
   const reader=request.body.getReader(),chunks=[];
   let length=0;
@@ -95,7 +98,7 @@ export class FleetOwnerMcp extends WorkerEntrypoint {
     try{
       if(!await beforeDeadline(()=>verifyOwner(request,config),signal))return jsonResponse(401,{error:'Owner authorization required'});
       const dashboard=env.DASHBOARD.getByName(env.OWNER_STORE_ID);
-      const runtime=await beforeDeadline(()=>dashboard.runtime(),signal);
+      const runtime=await beforeDeadline(()=>dashboard.ownerMcpRuntime(),signal);
       if(!productionWriterActive(env,runtime))return jsonResponse(503,{error:'Fleet owner MCP unavailable'});
       let message;
       try{message=await readRpcBody(request,signal);}catch(error){if(error?.statusCode===400)return reply(protocolError(null,-32700,'Parse error.'));throw error;}
