@@ -563,7 +563,8 @@ root panel to owner-authenticated `POST /v1/geo-observatory` (same origin, JSON)
 `date,product,qid,query,source:"web-search",class,top,notes`, with the existing A/B/C rubric and exact
 configured query text. Submit today or yesterday UTC; every root query must appear exactly once.
 The response records the immutable private batch digest. Exact retry is idempotent, conflicting dates are denied,
-and an interrupted upload can resume only from the same reserved batch. Finish any pending batch before changing the pinned policy. The latest complete panel is projected
+and an interrupted upload can resume only from the same reserved batch. Finish any pending batch before changing the pinned policy.
+A batch is limited to 512 KiB and the append-only index to 520 accepted dates; accepted raw evidence remains private and immutable. The latest complete panel is projected
 into the existing GEO and readiness views; prior observations and unmeasured legacy panels retain their own dates.
 Owner `GET /v1/geo-observatory` returns the current policy and accepted batch index;
 `GET /v1/geo-observatory?date=YYYY-MM-DD` returns the exact qualified evidence recorded for that date.

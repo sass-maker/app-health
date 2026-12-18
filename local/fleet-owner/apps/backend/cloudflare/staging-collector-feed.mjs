@@ -427,7 +427,7 @@ export function newerCollectorRecords(current, incoming, family, now=new Date().
   return changed.length ? { ...current, ...Object.fromEntries(changed) } : null;
 }
 
-export function overlayStagingObservations(store, payload, now) {
+export function overlayStagingObservations(store, payload, now, geoPolicyDigest) {
   const outcomes = { ...payload.outcomes };
   let generatedAt = payload.generatedAt;
   for (const family of collectorFamilies) {
@@ -506,7 +506,7 @@ export function overlayStagingObservations(store, payload, now) {
       return { ...row, ...(newer ? lab(latest.desktop, '', row) : {}), mobile: newerMobile ? lab(latest.mobile, 'Mobile ', row.mobile) : row.mobile };
     });
   }
-  return overlayHostedGeo(store,{ ...payload, generatedAt, outcomes },now);
+  return overlayHostedGeo(store,{ ...payload, generatedAt, outcomes },now,geoPolicyDigest);
 }
 
 export async function syncStagingCollectorFeed(env) {

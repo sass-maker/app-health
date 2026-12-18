@@ -1,4 +1,4 @@
-import { geoBatchLimit,readGeoPolicy,qualifyGeoBatch,reserveGeoBatch,persistGeoBatch,completeGeoBatch,geoImportStatus,readGeoBatch } from './geo-import.mjs';
+import { geoBatchLimit,readGeoPolicy,qualifyGeoBatch,reserveGeoBatch,persistGeoBatch,completeGeoBatch,geoImportStatus,readGeoBatch,replayAcceptedGeoBatch } from './geo-import.mjs';
 import { admitSurfaceRun,prepareCohort,enrollCohort,dueFollowups,reserveFollowup,commitFollowup,hostedCohortSummaries,cohortDetails,overlayHostedCohorts } from './index-followups.mjs';
 import { buildOperationsSnapshot } from '../../../../../scripts/lib/operations-normalize.mjs';
 import { projectFleetMetricSummary } from '../../../scripts/readiness-summary.mjs';
@@ -325,7 +325,7 @@ export class DashboardState extends StoreState {
   async geoOwnerRoute(request,runtime,projects){
     const url=new URL(request.url),method=request.method,identity=this.env.OWNER_STORE_ID;
     const seedDigest=runtime.productionSeedDigest,policyDigest=this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST;
-    if(!productionSeedMatches(this.env,runtime)||!validDigest(policyDigest))return jsonResponse(404,{error:'Root search import is not configured'});
+    if(!productionSeedMatches(this.env,runtime))return jsonResponse(404,{error:'Root search import is not configured'});
     const store=this.dashboardStore();
     if(method==='GET'&&url.search){
       if(url.searchParams.size!==1||!url.searchParams.has('date'))return jsonResponse(400,{error:'Use one root search date'});
@@ -333,15 +333,21 @@ export class DashboardState extends StoreState {
       return jsonResponse(result?200:404,result??{error:'Root search batch not found'});
     }
     if(url.search||!['GET','POST'].includes(method))return jsonResponse(405,{error:'Use GET or POST'});
-    const policy=await readGeoPolicy(this.env.EVIDENCE,{identity,seedDigest,policyDigest,catalog:{projects}});
-    if(method==='GET')return jsonResponse(200,geoImportStatus(store,policy,policyDigest));
+    if(method==='GET'){
+      const policy=await readGeoPolicy(this.env.EVIDENCE,{identity,seedDigest,policyDigest,catalog:{projects}});
+      return jsonResponse(200,geoImportStatus(store,policy,policyDigest));
+    }
     if(!productionWriterActive(this.env,this.runtime()))unavailable('Root search import unavailable');
-    const batch=qualifyGeoBatch(await readJson(request,geoBatchLimit),policy,policyDigest);
+    const input=await readJson(request,geoBatchLimit);
+    const replay=await replayAcceptedGeoBatch(this.env.EVIDENCE,store,identity,seedDigest,input);
+    if(replay)return jsonResponse(200,replay);
+    const policy=await readGeoPolicy(this.env.EVIDENCE,{identity,seedDigest,policyDigest,catalog:{projects}});
+    const batch=qualifyGeoBatch(input,policy,policyDigest);
     const baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
     const authorized=()=>productionWriterActive(this.env,this.runtime())&&this.runtime().productionSeedDigest===seedDigest&&this.runtime().catalog?.digest===runtime.catalog?.digest;
     const reservation=this.transaction(()=>{
       if(!authorized())unavailable('Root search import unavailable');
-      return reserveGeoBatch(store,batch,policy,baseline,Date.parse(this.now()));
+      return reserveGeoBatch(store,batch,policy,baseline,Date.parse(this.now()),projects);
     });
     if(reservation.existing){
       await readGeoBatch(this.env.EVIDENCE,store,identity,seedDigest,batch.date);
@@ -443,7 +449,7 @@ export class DashboardState extends StoreState {
     if(!Array.isArray(catalog.projects)||!Array.isArray(catalog.collections))unavailable('Fleet owner catalog unavailable');
     if(args.tool==='list_project_collections')return mcpCollectionsResult(catalog.collections,args);
     const baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
-    const payload=overlayStagingObservations(store,baseline,at);
+    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST);
     if(args.tool==='list_domain_outcomes'){
       const receipt=readRefreshReceipt(store,'drank');
       return mcpDomainResult(outcomeProjection(payload,'domains',{receipt,now:at}),receipt,args,at);
@@ -467,7 +473,7 @@ export class DashboardState extends StoreState {
     if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!productionWriterActive(this.env,runtime))unavailable('Fleet production metric read unavailable');
     if(!Array.isArray(catalogIds)||catalogIds.length>60||new Set(catalogIds).size!==catalogIds.length||catalogIds.some(id=>typeof id!=='string'||!/^[a-z0-9][a-z0-9-]{0,99}$/u.test(id)))fail('Invalid active catalog IDs');
     const at=this.now(),catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload,baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
-    const payload=overlayStagingObservations(store,baseline,at),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
     const selected=projections.projects.filter(project=>isCurrentBrandProject(project)&&catalogIds.includes(project.id));
     const readiness=await this.readOnlyReadiness(store,runtime,payload,projections,selected,at);
     if(!productionWriterActive(this.env,store.getMetadata('cloud:runtime')?.value))unavailable('Fleet production metric read unavailable');
@@ -480,7 +486,7 @@ export class DashboardState extends StoreState {
     const at=this.now(),catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload,baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
     const current=catalog.projects.filter(isCurrentBrandProject),requestedKinds=new Map(requested.map(row=>[row.id,row.kind]));
     if(current.length!==requested.length||current.some(row=>!requestedKinds.has(row.id)))unavailable('Fleet production catalog membership differs');
-    const payload=overlayStagingObservations(store,baseline,at),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
     const selected=projections.projects.filter(project=>requestedKinds.has(project.id));
     const readiness=await this.readOnlyReadiness(store,runtime,payload,projections,selected,at);
     const productionCoverage=store.getMetadata('cloud:production-performance-coverage');
@@ -575,7 +581,7 @@ export class DashboardState extends StoreState {
     if (url.pathname === '/v1/capabilities') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.capabilities, 'capabilities')).payload);
     if (url.pathname === '/v1/spend') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.spend, 'spend')).payload);
     const baseline = (await readEvidence(this.env.EVIDENCE, runtime?.dashboard, 'dashboard')).payload;
-    let payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.dashboardStore(), baseline, this.now()) : baseline;
+    let payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.dashboardStore(), baseline, this.now(),this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST) : baseline;
     if(runtime.productionSeedDigest&&url.pathname==='/v1/outcomes/search')payload=overlayHostedCohorts(payload,this.dashboardStore(),await this.indexCatalog(runtime),this.indexFollowupsEnabled(runtime));
     let clarityByProject=payload.clarityByProject??{};
     if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.dashboardStore(),this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}

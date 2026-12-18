@@ -20,7 +20,7 @@ export const OUTCOME_SOURCES = Object.freeze({
 
 function geoPanelCoverageAt(rows) {
   const configured = rows.filter(row => row.coverage?.expected > 0);
-  if (!configured.length || configured.some(row => row.coverage.complete !== true
+  if (!configured.length || configured.some(row => row.status==='retained'||row.coverage.complete !== true
     || !Number.isFinite(Date.parse(row.observedAt))
     || Date.parse(row.coverage.observedAt) !== Date.parse(row.observedAt))) return null;
   return new Date(Math.min(...configured.map(row => Date.parse(row.observedAt)))).toISOString();

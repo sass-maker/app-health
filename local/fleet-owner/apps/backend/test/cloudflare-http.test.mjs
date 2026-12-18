@@ -951,6 +951,12 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await namedMcp(rpcMessage('tools/list'))).status,503);
    assert.equal((await namedMcp(rpcMessage('tools/call',{name:'list_project_readiness'}))).status,503);
    await restart(activeBindings);assert.equal((await namedMcp(rpcMessage('tools/list'))).status,200);
+   await restart({...activeBindings,SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST:''});
+   assert.equal((await productionRequest('/v1/geo-observatory?date='+geoDate)).status,200);
+   const disabledGeo=(await(await productionRequest('/v1/outcomes/geo-awareness')).json());assert.equal(disabledGeo.source.rootBatch.state,'historical');assert.equal(disabledGeo.rows[0].status,'retained');
+   assert.equal((await geoPost()).status,200);
+   await restart(activeBindings);
+
    await restart({...activeBindings,SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:'0'.repeat(64)});
    assert.equal((await namedMcp(rpcMessage('tools/list'))).status,503);
    assert.equal((await namedMcp(rpcMessage('tools/call',{name:'list_project_readiness'}))).status,503);
