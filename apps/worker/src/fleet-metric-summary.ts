@@ -11,7 +11,7 @@ const route = '/v1/workspace/fleet-metrics';
 const json = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
-export const activeCatalog = `
+const activeCatalog = `
   SELECT catalog.catalog_id
   FROM current_workspace_catalog catalog
   JOIN workspace_apps membership ON membership.workspace_id = catalog.workspace_id AND membership.app_id = catalog.app_id
@@ -102,13 +102,61 @@ export async function handleFleetMetricSummary(
 }
 
 export class FleetWorkspaceOwnerChanged extends Error {}
-export async function assertFleetWorkspaceOwner(db: D1DatabaseLike, owner: OwnerIdentity) {
-  const row = await db
-    .prepare('SELECT owner_id FROM workspaces WHERE id = ?')
-    .bind(owner.workspaceId)
-    .first<{ owner_id: string }>();
-  if (row?.owner_id !== owner.id)
+export interface FleetCatalogMember {
+  catalog_id: string;
+  app_id: string;
+  kind: string | null;
+}
+
+export function fleetMembershipKey(rows: FleetCatalogMember[]) {
+  return JSON.stringify(rows.map((row) => [row.catalog_id, row.app_id, row.kind]));
+}
+
+// Ownership and membership are observed by the same SQL statement, including an empty catalog.
+export async function readFleetWorkspaceMembership(db: D1DatabaseLike, owner: OwnerIdentity) {
+  const { results } = await db
+    .prepare(
+      `
+    SELECT w.owner_id, active.catalog_id, active.app_id, active.kind
+    FROM workspaces w
+    LEFT JOIN (
+      SELECT catalog.catalog_id, catalog.app_id, catalog.kind
+      FROM current_workspace_catalog catalog
+      JOIN workspace_apps membership ON membership.workspace_id=catalog.workspace_id AND membership.app_id=catalog.app_id
+      JOIN apps ON apps.id=catalog.app_id AND apps.archived_at IS NULL
+      WHERE catalog.workspace_id=?
+    ) active ON 1=1
+    WHERE w.id=? ORDER BY active.catalog_id
+  `,
+    )
+    .bind(owner.workspaceId, owner.workspaceId)
+    .all<FleetCatalogMember & { owner_id: string }>();
+  if (!results.length || results[0].owner_id !== owner.id)
     throw new FleetWorkspaceOwnerChanged('Fleet workspace owner changed');
+  const members = results.filter((row) => row.catalog_id !== null);
+  if (
+    members.length > 60 ||
+    new Set(members.map((row) => row.catalog_id)).size !== members.length ||
+    members.some(
+      (row) =>
+        !/^[a-z0-9][a-z0-9-]{0,99}$/u.test(row.catalog_id) ||
+        (row.kind !== null && !/^[a-z][a-z0-9-]{0,59}$/u.test(row.kind)) ||
+        !row.app_id,
+    )
+  )
+    throw Error('Invalid active Fleet catalog');
+  return members.map(({ catalog_id, app_id, kind }) => ({ catalog_id, app_id, kind }));
+}
+
+export async function assertFleetMembershipUnchanged(
+  db: D1DatabaseLike,
+  owner: OwnerIdentity,
+  before: FleetCatalogMember[],
+) {
+  if (
+    fleetMembershipKey(await readFleetWorkspaceMembership(db, owner)) !== fleetMembershipKey(before)
+  )
+    throw new FleetWorkspaceOwnerChanged('Fleet workspace membership changed');
 }
 
 async function readCloudFleetMetrics(
@@ -117,24 +165,16 @@ async function readCloudFleetMetrics(
   env: FleetProductionMetricBindings,
   now: number,
 ) {
-  const workspaceId = owner.workspaceId!,
-    service = env.FLEET_PRODUCTION_READ;
-  await assertFleetWorkspaceOwner(db, owner);
-  if (typeof service?.fleetMetricSummary !== 'function')
-    throw new Error('Production Fleet metric binding unavailable');
-  const active = await db.prepare(activeCatalog).bind(workspaceId).all<{ catalog_id: string }>();
-  const ids = active.results.map((row) => row.catalog_id);
-  if (
-    ids.length > 60 ||
-    new Set(ids).size !== ids.length ||
-    ids.some((id) => !/^[a-z0-9][a-z0-9-]{0,99}$/u.test(id))
-  )
-    throw new Error('Invalid active catalog');
+  const service = env.FLEET_PRODUCTION_READ;
+  const members = await readFleetWorkspaceMembership(db, owner);
+  const ids = members.map((row) => row.catalog_id);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error('Production Fleet metric read timed out')), 10_000);
   });
   try {
+    if (typeof service?.fleetMetricSummary !== 'function')
+      throw new Error('Production Fleet metric binding unavailable');
     const read = service.fleetMetricSummary(ids).then(async (response) => {
       if (
         response.status !== 200 ||
@@ -154,15 +194,17 @@ async function readCloudFleetMetrics(
       snapshot.projects.some((project) => !ids.includes(project.catalog_id))
     )
       throw new Error('Invalid production Fleet metric response');
-    const current = await db.prepare(activeCatalog).bind(workspaceId).all<{ catalog_id: string }>();
-    await assertFleetWorkspaceOwner(db, owner);
-    const allowed = new Set(current.results.map((row) => row.catalog_id));
+    const current = await readFleetWorkspaceMembership(db, owner);
+    const allowed = new Set(current.map((row) => row.catalog_id));
     return json(200, {
       snapshot: {
         ...snapshot,
         projects: snapshot.projects.filter((project) => allowed.has(project.catalog_id)),
       },
     });
+  } catch (error) {
+    await assertFleetMembershipUnchanged(db, owner, members);
+    throw error;
   } finally {
     clearTimeout(timer);
   }

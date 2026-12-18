@@ -4,7 +4,7 @@ import {
   workspaceScope,
   selectWorkspace,
 } from '../src/lib/workspace-scope.js';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { OperationsView } from '../src/OperationsView.js';
 import { operationsFixture } from './operations-fixture.js';
@@ -322,3 +322,21 @@ it.each([401, 403])(
     expect(screen.queryByLabelText('App Health Fleet summary')).toBeNull();
   },
 );
+
+it('stops automatic Operations reads after a denial even when account bootstrap restores the owner role', async () => {
+  const fetch = vi.fn(async () => new Response(null, { status: 403 }));
+  vi.stubGlobal('fetch', fetch);
+  render(<OperationsView ownerToken="owner" />);
+  await screen.findByText('Fleet owner workspace required');
+  const epoch = workspaceScope().epoch;
+  act(() => updateWorkspaceRole('owner', epoch));
+  await screen.findByText('Operations sources are unavailable');
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(workspaceScope().epoch).toBe(epoch);
+  fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+  await screen.findByText('Fleet owner workspace required');
+  expect(fetch).toHaveBeenCalledTimes(2);
+  act(() => updateWorkspaceRole('owner', workspaceScope().epoch));
+  await screen.findByText('Operations sources are unavailable');
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

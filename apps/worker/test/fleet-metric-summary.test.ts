@@ -229,7 +229,8 @@ test('production Fleet read is exact-account and workspace scoped, readonly and 
   let calls = 0,
     returned = cloud,
     archiveDuringRead = false,
-    ownerDuringRead = false;
+    ownerDuringRead = false,
+    failedRead = false;
   const env = {
     FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
     FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
@@ -240,7 +241,7 @@ test('production Fleet read is exact-account and workspace scoped, readonly and 
         if (archiveDuringRead) await db.prepare("UPDATE apps SET archived_at=1 WHERE id='a'").run();
         if (ownerDuringRead)
           await db.prepare("UPDATE workspaces SET owner_id='different' WHERE id='fleet'").run();
-        return Response.json(returned);
+        return failedRead ? new Response(null, { status: 503 }) : Response.json(returned);
       },
     },
   };
@@ -271,8 +272,16 @@ test('production Fleet read is exact-account and workspace scoped, readonly and 
   await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
   ownerDuringRead = true;
   expect((await get())?.status).toBe(403);
+  failedRead = true;
+  await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
+  expect((await get())?.status).toBe(403);
   ownerDuringRead = false;
   await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
+  expect((await get())?.status).toBe(503);
+  archiveDuringRead = true;
+  expect((await get())?.status).toBe(403);
+  archiveDuringRead = false;
+  failedRead = false;
   await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
   const forged = await handleFleetMetricSummary(
     new Request('https://app.example.com/v1/workspace/fleet-metrics', {
@@ -290,7 +299,9 @@ test('production Fleet read is exact-account and workspace scoped, readonly and 
 test('production Operations includes scoped runtime and latest actual journey receipts, and rejects cross-workspace binding access', async () => {
   const generatedAt = new Date(now).toISOString();
   let calls = 0,
-    ownerDuringOperations = false;
+    ownerDuringOperations = false,
+    archiveDuringOperations = false,
+    failedRead = false;
   const base = {
     schemaVersion: 'operations.v1',
     generatedAt,
@@ -316,7 +327,9 @@ test('production Operations includes scoped runtime and latest actual journey re
         expect(projects).toEqual([{ id: 'one', kind: 'product' }]);
         if (ownerDuringOperations)
           await db.prepare("UPDATE workspaces SET owner_id='different' WHERE id='fleet'").run();
-        return Response.json(base);
+        if (archiveDuringOperations)
+          await db.prepare("UPDATE apps SET archived_at=1 WHERE id='a'").run();
+        return failedRead ? new Response(null, { status: 503 }) : Response.json(base);
       },
     },
   };
@@ -436,4 +449,14 @@ test('production Operations includes scoped runtime and latest actual journey re
   ownerDuringOperations = true;
   expect((await get())?.status).toBe(403);
   await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
+  failedRead = true;
+  expect((await get())?.status).toBe(403);
+  await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();
+  ownerDuringOperations = false;
+  expect((await get())?.status).toBe(503);
+  archiveDuringOperations = true;
+  expect((await get())?.status).toBe(403);
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  failedRead = false;
+  expect((await get())?.status).toBe(403);
 });

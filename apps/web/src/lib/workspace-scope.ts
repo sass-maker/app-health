@@ -6,6 +6,7 @@ type Scope = {
   role: 'owner' | 'editor' | 'viewer' | 'unknown';
   epoch: number;
   sessionEpoch: number;
+  operationsDenied: boolean;
 };
 function storedWorkspace() {
   try {
@@ -14,7 +15,13 @@ function storedWorkspace() {
     return '';
   }
 }
-let scope: Scope = { id: storedWorkspace(), role: 'unknown', epoch: 0, sessionEpoch: 0 };
+let scope: Scope = {
+  id: storedWorkspace(),
+  role: 'unknown',
+  epoch: 0,
+  sessionEpoch: 0,
+  operationsDenied: false,
+};
 const listeners = new Set<() => void>();
 const requests = new Set<AbortController>();
 export const workspaceScope = () => scope;
@@ -27,7 +34,13 @@ function subscribeWorkspace(listener: () => void) {
 export function selectWorkspace(id: string) {
   for (const request of requests) request.abort();
   requests.clear();
-  scope = { id, role: 'unknown', epoch: scope.epoch + 1, sessionEpoch: scope.sessionEpoch + 1 };
+  scope = {
+    id,
+    role: 'unknown',
+    epoch: scope.epoch + 1,
+    sessionEpoch: scope.sessionEpoch + 1,
+    operationsDenied: false,
+  };
   try {
     if (id) sessionStorage.setItem(STORAGE, id);
     else sessionStorage.removeItem(STORAGE);
@@ -40,16 +53,21 @@ export function selectWorkspace(id: string) {
   history.replaceState(null, '', url);
   for (const listener of listeners) listener();
 }
-export function invalidateWorkspaceAuthorization(epoch: number) {
+export function invalidateWorkspaceAuthorization(epoch: number, operationsDenied = false) {
   if (epoch !== scope.epoch) return;
   for (const request of requests) request.abort();
   requests.clear();
   scope = {
     ...scope,
     role: 'unknown',
+    operationsDenied: scope.operationsDenied || operationsDenied,
     epoch: scope.epoch + 1,
     sessionEpoch: scope.sessionEpoch + 1,
   };
+  for (const listener of listeners) listener();
+}
+export function retryOperations() {
+  scope = { ...scope, operationsDenied: false };
   for (const listener of listeners) listener();
 }
 export function refreshWorkspace() {

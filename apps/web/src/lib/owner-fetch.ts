@@ -43,7 +43,10 @@ export function ownerFetch(
           (response.status === 403 &&
             ['/v1/workspace/operations', '/v1/workspace/fleet-metrics'].includes(target.pathname)))
       ) {
-        invalidateWorkspaceAuthorization(captured.epoch);
+        invalidateWorkspaceAuthorization(
+          captured.epoch,
+          target.pathname === '/v1/workspace/operations',
+        );
         return response;
       }
       updateWorkspaceRole(

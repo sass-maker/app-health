@@ -1,4 +1,4 @@
-import { useWorkspaceScope } from './lib/workspace-scope.js';
+import { retryOperations, useWorkspaceScope } from './lib/workspace-scope.js';
 import { FleetMetrics } from './FleetMetrics.js';
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
@@ -512,10 +512,18 @@ export function OperationsView({ ownerToken }: { ownerToken: string }): ReactEle
   return (
     <>
       <FleetMetrics ownerToken={ownerToken} />
-      <OperationsSourcesPanel
-        key={`${scope.id}:${scope.epoch}:${scope.sessionEpoch}`}
-        ownerToken={ownerToken}
-      />
+      {scope.operationsDenied ? (
+        <ErrorState
+          title="Operations sources are unavailable"
+          description="The production Operations read was denied. Retry after checking workspace access."
+          onRetry={retryOperations}
+        />
+      ) : (
+        <OperationsSourcesPanel
+          key={`${scope.id}:${scope.epoch}:${scope.sessionEpoch}`}
+          ownerToken={ownerToken}
+        />
+      )}
     </>
   );
 }

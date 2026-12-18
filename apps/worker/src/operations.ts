@@ -10,20 +10,14 @@ import {
 import type { D1DatabaseLike } from './d1-adapter.js';
 import type { OwnerIdentity } from './identity.js';
 import {
-  assertFleetWorkspaceOwner,
+  assertFleetMembershipUnchanged,
+  readFleetWorkspaceMembership,
+  type FleetCatalogMember as CatalogMember,
   FleetWorkspaceOwnerChanged,
   type FleetProductionMetricBindings,
 } from './fleet-metric-summary.js';
 import { readPublicJson } from './public-body.js';
 
-interface CatalogMember {
-  catalog_id: string;
-  app_id: string;
-  kind: string | null;
-}
-const catalogSql = `SELECT catalog.catalog_id,catalog.app_id,catalog.kind FROM current_workspace_catalog catalog
- JOIN workspace_apps membership ON membership.workspace_id=catalog.workspace_id AND membership.app_id=catalog.app_id
- JOIN apps ON apps.id=catalog.app_id AND apps.archived_at IS NULL WHERE catalog.workspace_id=? ORDER BY catalog.catalog_id`;
 const json = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const iso = (value: number | null | undefined) =>
@@ -40,24 +34,6 @@ const age = (
       : 'current';
 const clean = (value: string) =>
   value.replace(/\/(?:Users|home|private|tmp)\/[^\s]+/g, '[private path]').slice(0, 160);
-function membersKey(rows: CatalogMember[]) {
-  return JSON.stringify(rows.map((row) => [row.catalog_id, row.app_id, row.kind]));
-}
-async function membership(db: D1DatabaseLike, workspaceId: string) {
-  const { results } = await db.prepare(catalogSql).bind(workspaceId).all<CatalogMember>();
-  if (
-    results.length > 60 ||
-    new Set(results.map((row) => row.catalog_id)).size !== results.length ||
-    results.some(
-      (row) =>
-        !/^[a-z0-9][a-z0-9-]{0,99}$/u.test(row.catalog_id) ||
-        (row.kind !== null && !/^[a-z][a-z0-9-]{0,59}$/u.test(row.kind)) ||
-        !row.app_id,
-    )
-  )
-    throw Error('Invalid active Fleet catalog');
-  return results;
-}
 function recordFeed(snapshot: OperationsSnapshot, feed: OperationsFeed, scope: string) {
   snapshot.feeds.push(feed);
   if (feed.health !== 'unavailable')
@@ -103,7 +79,7 @@ function unavailableFeed(
     'collector',
   );
 }
-export function appendOperationsSources(
+function appendOperationsSources(
   snapshot: OperationsSnapshot,
   members: CatalogMember[],
   runtime: WorkspaceHealth | null,
@@ -131,6 +107,37 @@ export function appendOperationsSources(
           }
         : family,
   );
+  appendRuntimeSources(snapshot, idsByApp, runtime, now);
+  appendMonitoringSources(snapshot, allowed, monitoring, now);
+  return readOperationsSnapshot(snapshot);
+}
+function endpointHealth(
+  endpoints: WorkspaceHealth['environments'][number]['endpoints'],
+  freshness: OperationsFeed['freshness'],
+): OperationsFeed['health'] {
+  const metrics = endpoints.metrics;
+  if (
+    freshness !== 'current' ||
+    endpoints.state !== 'connected' ||
+    !metrics ||
+    metrics.request_count === 0
+  )
+    return 'unknown';
+  return (
+    {
+      healthy: 'healthy',
+      degraded: 'degraded',
+      unhealthy: 'failing',
+      'insufficient-data': 'unknown',
+    } as const
+  )[metrics.health_state];
+}
+function appendRuntimeSources(
+  snapshot: OperationsSnapshot,
+  idsByApp: Map<string, string[]>,
+  runtime: WorkspaceHealth | null,
+  now: number,
+) {
   if (!runtime) unavailableFeed(snapshot, 'runtime-telemetry', 'Production runtime telemetry', now);
   else
     for (const environment of runtime.environments) {
@@ -141,19 +148,7 @@ export function appendOperationsSources(
         metrics = endpoints.metrics,
         observed = endpoints.last_received_at,
         freshness = age(observed, now, 15 * 60_000);
-      const health: OperationsFeed['health'] =
-        freshness === 'current' &&
-        endpoints.state === 'connected' &&
-        metrics &&
-        metrics.request_count > 0
-          ? metrics.health_state === 'healthy'
-            ? 'healthy'
-            : metrics.health_state === 'unhealthy'
-              ? 'failing'
-              : metrics.health_state === 'degraded'
-                ? 'degraded'
-                : 'unknown'
-          : 'unknown';
+      const health = endpointHealth(endpoints, freshness);
       recordFeed(
         snapshot,
         {
@@ -197,6 +192,13 @@ export function appendOperationsSources(
         'collector',
       );
     }
+}
+function appendMonitoringSources(
+  snapshot: OperationsSnapshot,
+  allowed: Set<string>,
+  monitoring: MonitoringReport | null,
+  now: number,
+) {
   if (!monitoring) unavailableFeed(snapshot, 'probes', 'Production journey poller receipts', now);
   else
     for (const project of monitoring.projects) {
@@ -269,7 +271,6 @@ export function appendOperationsSources(
           'collector',
         );
     }
-  return readOperationsSnapshot(snapshot);
 }
 export async function handleFleetOperations(
   request: Request,
@@ -292,12 +293,13 @@ export async function handleFleetOperations(
     return json(403, { error: 'Fleet owner workspace required' });
   if (request.method !== 'GET' || url.search) return json(405, { error: 'Use GET' });
   const service = env.FLEET_PRODUCTION_READ;
-  if (!db || typeof service?.fleetOperations !== 'function')
-    return json(503, { error: 'Production operations unavailable' });
+  if (!db) return json(503, { error: 'Production operations unavailable' });
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let members: CatalogMember[] | undefined;
   try {
-    await assertFleetWorkspaceOwner(db, owner);
-    const members = await membership(db, owner.workspaceId);
+    members = await readFleetWorkspaceMembership(db, owner);
+    if (typeof service?.fleetOperations !== 'function')
+      throw Error('Production Fleet operations unavailable');
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(Error('Operations read deadline')), 9_000);
     });
@@ -338,12 +340,18 @@ export async function handleFleetOperations(
       Date.parse(snapshot.generatedAt) < now - 60_000
     )
       throw Error('Operations catalog mismatch');
-    if (membersKey(await membership(db, owner.workspaceId)) !== membersKey(members))
-      throw new FleetWorkspaceOwnerChanged('Operations membership changed');
-    await assertFleetWorkspaceOwner(db, owner);
+    await assertFleetMembershipUnchanged(db, owner, members);
     return json(200, appendOperationsSources(snapshot, members, runtime, monitoring, now));
   } catch (error) {
-    if (error instanceof FleetWorkspaceOwnerChanged)
+    let failure = error;
+    if (members && !(error instanceof FleetWorkspaceOwnerChanged)) {
+      try {
+        await assertFleetMembershipUnchanged(db, owner, members);
+      } catch (authorizationError) {
+        failure = authorizationError;
+      }
+    }
+    if (failure instanceof FleetWorkspaceOwnerChanged)
       return json(403, { error: 'Fleet workspace membership or ownership changed' });
     return json(503, { error: 'Production operations unavailable' });
   } finally {
