@@ -124,9 +124,22 @@ export function measurePerformance(targets, env, { stdio = 'ignore' } = {}) {
 }
 
 export function seoAuditObservation(output,target,observedAt,parseAudit){
-  const parsed=parseAudit(output,{projectId:target.projectId,url:target.url,auditedAt:observedAt});
-  const checkIds=state=>[...new Set([...output.matchAll(new RegExp(`^\\s{2}([a-z][a-z0-9.:-]*)\\s+${state}\\b`,'gimu'))].map(match=>match[1]))];
-  return {...target,observedAt,pass:parsed.pass,fail:parsed.fail,warn:parsed.warn,reachable:parsed.reachable,failedChecks:checkIds('FAIL'),warningChecks:checkIds('WARN')};
+  const lines=output.split(/\r?\n/),summary=lines.lastIndexOf('===== SUMMARY =====');
+  const totals=summary>=0&&lines[summary+1]==='  1 pages audited'?lines[summary+2]?.match(/^  (\d+) checks passed, (\d+) failed, (\d+) warnings$/):null;
+  if(!totals)throw new Error('Unqualified SEO audit summary');
+  const checkNames=new Set(['fetch','title','meta-description','canonical','og:title','og:description','og:image','twitter:card','hreflang','json-ld','h1','h2','img-alt','word-count','ssr-leak','broken-links','robots.txt','sitemap-ref','sitemap-coverage','crawler-contract']);
+  const records=lines.slice(0,summary).flatMap(line=>{const match=line.match(/^  ([a-z][a-z0-9.:-]*)\s+(PASS|FAIL|WARN)(?:\s|$)/);return match&&checkNames.has(match[1])?[{id:match[1],state:match[2]}]:[];});
+  const counts=['PASS','FAIL','WARN'].map(state=>records.filter(row=>row.state===state).length);
+  if(counts.some((count,index)=>count!==Number(totals[index+1])))throw new Error('SEO audit transcript counts disagree');
+  const clean=[...records.map(row=>`  ${row.id} ${row.state}`),lines[summary+2]].join('\n');
+  const parsed=parseAudit(clean,{projectId:target.projectId,url:target.url,auditedAt:observedAt});
+  const checks=state=>[...new Set(records.filter(row=>row.state===state).map(row=>row.id))];
+  return {...target,observedAt,pass:parsed.pass,fail:parsed.fail,warn:parsed.warn,reachable:!checks('FAIL').includes('fetch'),failedChecks:checks('FAIL'),warningChecks:checks('WARN')};
+}
+export function qualifyCollectedSeoRows(feed,rows,manifest,now){
+  const qualified=[];
+  for(const row of rows){try{qualifiedCollectorFeed({...feed,rows:[row]},manifest,now);qualified.push(row);}catch{/* Keep distinct successful targets in a partial run. */}}
+  return qualified;
 }
 
 async function seoAudit(targets,env){
@@ -138,15 +151,17 @@ async function seoAudit(targets,env){
   const results=[];
   for(let start=0;start<targets.length;start+=4){
     const batch=await Promise.all(targets.slice(start,start+4).map(async target=>{
-      const temp=await mkdtemp(join(tmpdir(),'fleet-seo-audit-')),curl=join(temp,'curl'),counter=join(temp,'requests');
+      const temp=await mkdtemp(join(tmpdir(),'fleet-seo-audit-')),curl=join(temp,'curl'),counter=join(temp,'requests'),responses=join(temp,'responses'),limit=join(temp,'limit');
       try{
-        await copyFile(wrapper,curl);await chmod(curl,0o700);await writeFile(counter,'0',{mode:0o600});
+        await copyFile(wrapper,curl);await chmod(curl,0o700);await writeFile(counter,'0',{mode:0o600});await writeFile(responses,'0',{mode:0o600});await writeFile(limit,'0',{mode:0o600});
         const observedAt=new Date().toISOString();let output;
-        try{const result=await run('bash',[script,target.url],{cwd:root,env:{PATH:`${temp}:${env.PATH}`,LANG:'C',FLEET_SEO_AUDIT_HOST:new URL(target.url).hostname,FLEET_SEO_AUDIT_COUNTER:counter},timeout:180_000,maxBuffer:2*1024*1024});output=result.stdout+result.stderr;}
+        try{const result=await run('bash',[script,target.url],{cwd:root,env:{PATH:`${temp}:${env.PATH}`,LANG:'C',FLEET_SEO_AUDIT_HOST:new URL(target.url).hostname,FLEET_SEO_AUDIT_COUNTER:counter,FLEET_SEO_AUDIT_RESPONSES:responses,FLEET_SEO_AUDIT_LIMIT:limit},timeout:180_000,maxBuffer:2*1024*1024});output=result.stdout+result.stderr;}
         catch(error){if(error.killed||error.signal||error.code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER')return null;output=(error.stdout??'')+(error.stderr??'');}
+        const measured=Number(await readFile(responses,'utf8')),requests=Number(await readFile(counter,'utf8'));
+        if(!Number.isSafeInteger(measured)||!Number.isSafeInteger(requests)||measured<1||requests<measured||await readFile(limit,'utf8')!=='0')return null;
         return seoAuditObservation(output,target,observedAt,parser.parseSeoAuditOutput);
       }catch{return null;}
-      finally{await unlink(curl).catch(()=>{});await unlink(counter).catch(()=>{});await rmdir(temp).catch(()=>{});}
+      finally{await unlink(curl).catch(()=>{});await unlink(counter).catch(()=>{});await unlink(responses).catch(()=>{});await unlink(limit).catch(()=>{});await rmdir(temp).catch(()=>{});}
     }));
     results.push(...batch.filter(Boolean));
   }
@@ -161,8 +176,9 @@ async function main([family, input, output], env) {
   const feed = { format: collectorObservationFormat(manifest.stageId), stageId: manifest.stageId, seedDigest: manifest.seedDigest, family };
   let qualified;
   try {
-    const rows = targets.length ? await { domains, search, performance: measurePerformance,'seo-audit':seoAudit }[family](targets, env) : [];
+    let rows = targets.length ? await { domains, search, performance: measurePerformance,'seo-audit':seoAudit }[family](targets, env) : [];
     feed.finishedAt = new Date().toISOString();
+    if(family==='seo-audit')rows=qualifyCollectedSeoRows(feed,rows,manifest,feed.finishedAt);
     qualified = qualifiedCollectorFeed({ ...feed, rows }, manifest, feed.finishedAt);
   } catch {
     feed.finishedAt = new Date().toISOString();

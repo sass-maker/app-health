@@ -161,8 +161,8 @@ export function buildCollectorManifest(stageId, runtime, projection, catalog) {
   const eligible = (family,row) => {
     if(family==='domains')return domainRoots.has(row.domain);
     if(family==='performance')return performance.get(row.projectId)===row.url;
-    if(family==='seo-audit'){const project=projects.get(row.projectId),basis=seoBaseline.get(row.projectId);return !!project&&isPublicMetricProject(project)&&!!basis
-      &&publicUrl(`https://${project.domains?.[0]}/`)===row.url&&(basis.url==null||publicUrl(basis.url)===row.url);}
+    if(family==='seo-audit'){const project=projects.get(row.projectId),basis=seoBaseline.get(row.projectId);return !!project&&isPublicMetricProject(project)&&!!basis&&validHost(project.domains?.[0])
+      &&publicUrl(`https://${project.domains[0]}/`)===row.url;}
     const project=projects.get(row.projectId);
     if(!project)return false;
     const host=normalizedDomain(row.surfaceUrl);
@@ -200,6 +200,7 @@ export function validateCollectorManifest(manifest) {
       if (family === 'domains') return !validHost(row?.domain);
       const url = family === 'search' ? row?.surfaceUrl : row?.url;
       if(!/^[a-z0-9][a-z0-9-]{0,99}$/.test(row?.projectId??'')||!url||publicUrl(url)!==url)return true;
+      if(family==='seo-audit')return new URL(url).pathname!=='/';
       if(family!=='search')return false;
       if(typeof row.explicit!=='boolean')return true;
       const parsed=new URL(url);
@@ -259,8 +260,8 @@ export function qualifiedCollectorFeed(feed, manifest, now) {
     } else if(family==='seo-audit'){
       if(record.url!==target.url||typeof record.reachable!=='boolean'||!['pass','fail','warn'].every(key=>Number.isSafeInteger(record[key])&&numeric(record[key],0,1000))
         ||record.pass+record.fail+record.warn<1||record.pass+record.fail+record.warn>1000)throw new Error('Invalid SEO audit observations');
-      const checks=(rows,count)=>Array.isArray(rows)&&rows.length<=Math.min(count,100)&&new Set(rows).size===rows.length&&rows.every(id=>typeof id==='string'&&/^[a-z][a-z0-9.:-]{0,99}$/i.test(id));
-      if(!checks(record.failedChecks,record.fail)||!checks(record.warningChecks,record.warn)||!record.reachable&&record.fail===0)throw new Error('Invalid SEO audit checks');
+      const checks=(rows,count)=>Array.isArray(rows)&&(count===0?rows.length===0:rows.length>0)&&rows.length<=Math.min(count,100)&&new Set(rows).size===rows.length&&rows.every(id=>typeof id==='string'&&/^[a-z][a-z0-9.:-]{0,99}$/i.test(id));
+      if(!checks(record.failedChecks,record.fail)||!checks(record.warningChecks,record.warn)||record.reachable===record.failedChecks.includes('fetch'))throw new Error('Invalid SEO audit checks');
       Object.assign(copy,{pass:record.pass,fail:record.fail,warn:record.warn,reachable:record.reachable,failedChecks:record.failedChecks,warningChecks:record.warningChecks});
     } else {
       if (record.url !== target.url) throw new Error('Invalid Lighthouse URL attribution');
@@ -318,10 +319,10 @@ export function overlayStagingObservations(store, payload, now) {
       const freshDomain = observedAt => observationFreshness(observedAt, now, EVIDENCE_POLICIES.drank.maximumAgeMs) === 'current' ? 'fresh' : 'stale';
       const base = family === 'domains' && ['fresh', 'stale'].includes(row.status)
         ? { ...row, status: freshDomain(row.observedAt) } : row;
-      if (!latest || family==='performance'&&publicUrl(row.url)!==latest.url || family==='seo-audit'&&row.url!=null&&publicUrl(row.url)!==latest.url) return base;
+      if (!latest || family==='performance'&&publicUrl(row.url)!==latest.url) return base;
       const { observedAt } = latest;
       const time = readingTime(observedAt);
-      const newer = time > (readingTime(row.observedAt) || 0)
+      const newer = (time > (readingTime(row.observedAt) || 0)||family==='seo-audit'&&publicUrl(row.url)!==latest.url)
         && (family!=='search'||!row.period?.end||readingTime(latest.period?.end)>=readingTime(row.period.end));
       const newerMobile = family === 'performance' && time > (readingTime(row.mobile?.observedAt) || 0);
       if (!newer && !newerMobile) return base;

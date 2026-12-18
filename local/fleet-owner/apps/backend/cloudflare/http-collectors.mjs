@@ -1,6 +1,7 @@
 import { fetchClaritySnapshot,clarityEligibility,clarityTokenEnvironmentKey,readClarityProjection,createClarityRegistry } from '../lib/dashboard-backend/clarity-core.mjs';
 import { collectUsageEvidence,usageFailureSnapshot,mergeUsageSnapshots,usageObservations } from '../lib/dashboard-backend/usage-evidence-core.mjs';
 import { collectProviderRevenueEvidence,providerRevenueFailureSnapshot,mergeProviderRevenueSnapshots,providerRevenueObservations,validProviderRevenueTotal } from '../lib/dashboard-backend/provider-revenue-core.mjs';
+import { qualifiedSeededReadiness } from '../lib/dashboard-backend/seeded-readiness.mjs';
 import { isCurrentPortfolioProject } from '../lib/dashboard-backend/domain-scope.mjs';
 import { readEvidence,writeEvidence } from './evidence.mjs';
 import { recordRefreshReceipt,readRefreshReceipt } from '../lib/dashboard-backend/evidence-freshness.mjs';
@@ -109,7 +110,8 @@ export function commitBatchPublication({store,database,job,publication,now}) {
   return {duplicate:false};
 }
 export async function httpReadinessObservations(store,bucket,projects,seeded=[],allowBackfill=false){
-  const observations=[],authoritativeKeys=new Set(),providerGroups=new Set(),browserGroups=new Set(),failedGroups=new Set();
+  seeded=qualifiedSeededReadiness(seeded);
+  const observations=[],authoritativeKeys=new Set(),providerGroups=new Set(),failedGroups=new Set();
   const group=row=>`${row.projectId}\0${row.source}`;
   const key=row=>`${group(row)}\0${row.id}`;
   for(const family of ['usage','provider-revenue']){
@@ -134,13 +136,11 @@ export async function httpReadinessObservations(store,bucket,projects,seeded=[],
     for(const row of rows){
       authoritativeKeys.add(key(row));
       if(family==='provider-revenue')providerGroups.add(group(row));
-      if(row.source==='app-health.browser-report')browserGroups.add(group(row));
       if(snapshot.records[row.projectId]?.status==='failed')failedGroups.add(group(row));
       observations.push(row);
     }
   }
-  const replaced=row=>authoritativeKeys.has(key(row))||providerGroups.has(group(row))
-    ||(browserGroups.has(group(row))&&!(['monthly-browser-proxy','high-intent-events'].includes(row.id)));
+  const replaced=row=>authoritativeKeys.has(key(row))||providerGroups.has(group(row));
   const retained=seeded.filter(row=>replaced(row)&&failedGroups.has(group(row))&&row.value!=null);
   const retainedKeys=new Set(retained.map(key));
   return [...seeded.filter(row=>!replaced(row)),

@@ -1,3 +1,4 @@
+import { qualifiedSeededReadiness } from '../lib/dashboard-backend/seeded-readiness.mjs';
 import { createClarityRegistry } from '../lib/dashboard-backend/clarity-core.mjs';
 import { readinessObservations } from '../lib/dashboard-backend/readiness.mjs';
 import { outcomeProjection, OUTCOME_SOURCES } from '../lib/dashboard-backend/outcome-projection.mjs';
@@ -70,12 +71,12 @@ function prepareHostedSeed(stageId, migration, evidence) {
   const dashboard=evidence.dashboard.payload,ui=evidence.uiLibrary.payload,capabilities=evidence.capabilities.payload,spend=evidence.spend.payload,clarity=evidence.clarityPolicy.payload;
   if(!object(dashboard)||!Number.isFinite(Date.parse(dashboard.generatedAt))||!object(dashboard.outcomes)
     ||!['domains','search','performance'].every(family=>Array.isArray(dashboard.outcomes[family]))
-    ||(dashboard.readinessObservations!==undefined&&(!Array.isArray(dashboard.readinessObservations)||dashboard.readinessObservations.some(row=>!object(row)||typeof row.projectId!=='string'||typeof row.source!=='string'
-      ||(row.source==='app-health.browser-report'&&!['monthly-browser-proxy','high-intent-events'].includes(row.id)))))
+
     ||!object(ui)||!Array.isArray(ui.projects)||ui.projects.some(project=>!object(project)||typeof project.id!=='string'||!project.id)
     ||(ui.siteHealth!==null&&!object(ui.siteHealth))
     ||!object(capabilities)||!object(capabilities.sources)||!object(spend)||typeof spend.state!=='string'
     ||!object(clarity)||!Array.isArray(clarity.journeys?.projects))throw new Error('Invalid hosted runtime evidence payload');
+  qualifiedSeededReadiness(dashboard.readinessObservations===undefined?[]:dashboard.readinessObservations,{strict:true});
   createClarityRegistry(clarity.registry,clarity.capabilities,new Map(clarity.journeys.projects.map(row=>[row.id,row])));
   const preview=overlayStagingObservations({getMetadata:()=>null},dashboard,dashboard.generatedAt);
   readinessObservations(catalog.projects,preview,preview.clarityByProject??{});

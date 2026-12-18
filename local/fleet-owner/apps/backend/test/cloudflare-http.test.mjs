@@ -253,6 +253,12 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const invalidSurface=structuredClone(seed.evidence);invalidSurface.catalog.payload.collectorTargets.search[0].surfaceUrl='https://fixture.example/docs/';
  invalidSurface.dashboard.payload.outcomes.search[0].surfaceUrl='https://fixture.example/docs/';
  assert.throws(()=>prepareStagingSeed('staging-invalid',seed.migration,invalidSurface),/Invalid staging collector targets/);
+ const migratedSeo=structuredClone(seed.evidence);migratedSeo.dashboard.payload.outcomes.seoAudit[0].url='https://old.fixture.example/';
+ assert.doesNotThrow(()=>prepareStagingSeed('staging-migrated-seo',seed.migration,migratedSeo));
+ const migratedSeoFeed={url:'https://fixture.example/',observedAt:new Date().toISOString(),reachable:true,pass:5,fail:1,warn:0,failedChecks:['robots.txt'],warningChecks:[]};
+ const updatedSeo=overlayStagingObservations({getMetadata:key=>key.endsWith(':seo-audit')?{value:{fixture:migratedSeoFeed}}:null},migratedSeo.dashboard.payload,new Date().toISOString());
+ assert.equal(updatedSeo.outcomes.seoAudit[0].url,'https://fixture.example/');assert.equal(updatedSeo.outcomes.seoAudit[0].pass.value,5);
+
 
  const [stagedEvent]=seed.migration.stores.dashboard.tables.find(table=>table.name==='events').rows;
  assert.equal(stagedEvent.idempotency_key,'staging-fixture');
@@ -595,6 +601,8 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const seoPost=document=>machineRequest(production,seoPostPath,seoToken,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(document)});
    assert.equal((await seoPost({...seoFeed,rows:[{...seoFeed.rows[0],url:'https://other.example/'}]})).status,400);
    assert.equal((await seoPost({...seoFeed,rows:[{...seoFeed.rows[0],failedChecks:['x','y']}]})).status,400);
+   assert.equal((await seoPost({...seoFeed,rows:[{...seoFeed.rows[0],failedChecks:[]}]})).status,400);
+   assert.equal((await seoPost({...seoFeed,rows:[{...seoFeed.rows[0],failedChecks:['fetch']}]})).status,400);
    assert.equal((await seoPost(seoFeed)).status,200);
    assert.equal((await productionSchedule()).status,204);
    const seoRow=(await (await productionRequest('/v1/outcomes/seo-audit')).json()).rows[0];
