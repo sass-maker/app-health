@@ -108,7 +108,7 @@ export interface FleetCatalogMember {
   kind: string | null;
 }
 
-export function fleetMembershipKey(rows: FleetCatalogMember[]) {
+function fleetMembershipKey(rows: FleetCatalogMember[]) {
   return JSON.stringify(rows.map((row) => [row.catalog_id, row.app_id, row.kind]));
 }
 
