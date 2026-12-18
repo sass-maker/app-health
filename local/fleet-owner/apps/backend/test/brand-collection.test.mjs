@@ -75,6 +75,8 @@ test('scheduled collection respects current projects and cadence; manual double 
   const store = new BrandEvidenceStore({ databasePath: ':memory:' });
   store.saveProfile('alpha', profile);
   store.saveProfile('retired', profile);
+  store.saveProfile('string-active',profile);
+  store.saveProfile('string-inactive',profile);
   let requests = 0;
   const collectorFactory = () => ({
     collect: async (target) => {
@@ -90,18 +92,21 @@ test('scheduled collection respects current projects and cadence; manual double 
     assert.equal(first, second);
     await first;
     assert.equal(requests, 5);
-    assert.deepEqual(dueCommunityProjects(store, { now: now() }), ['retired']);
+    assert.deepEqual(dueCommunityProjects(store, { now: now() }), ['retired','string-active','string-inactive']);
     // A URL-only page read must not postpone the next community refresh.
     store.saveProfile('website-only', profile);
     const pageRun = store.startCollection('website-only', 'website', profile.brandUrl, now());
     store.finishCollection(pageRun, { status: 'completed', received: 1 }, now());
-    assert.deepEqual(dueCommunityProjects(store, { now: now() }), ['retired', 'website-only']);
+    assert.deepEqual(dueCommunityProjects(store, { now: now() }), ['retired','string-active','string-inactive','website-only']);
     const scheduler = startBrandEvidenceScheduler({ store, projectsProvider: () => [
       { id: 'alpha', lifecycle: { status: 'active' } }, { id: 'retired', lifecycle: { status: 'inactive' } },
+      {id:'string-active',lifecycle:'active'},{id:'string-inactive',lifecycle:'inactive',status:'active'},
     ], now, collectorFactory, env: {}, intervalMs: 1_000_000 });
     await scheduler.tick();
     await scheduler.stop();
     assert.equal(store.listCollections('retired').length, 0);
+    assert.ok(store.listCollections('string-active').length>0);
+    assert.equal(store.listCollections('string-inactive').length,0);
     assert.equal(store.listChecks('alpha').length, 0); // missing key creates no invented answer
   } finally { store.close(); }
 });

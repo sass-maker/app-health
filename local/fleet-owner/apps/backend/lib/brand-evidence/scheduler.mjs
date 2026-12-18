@@ -1,3 +1,4 @@
+import { isCurrentPortfolioProject } from '../dashboard-backend/domain-scope.mjs';
 import { dueCommunityProjects } from './schedule-core.mjs';
 export { dueCommunityProjects };
 import { collectCommunityEvidence, collectWebsiteEvidence } from './collection.mjs';
@@ -43,8 +44,7 @@ export function startBrandEvidenceScheduler({
   const attempted = new Map();
   async function runTick() {
     {
-      const current = new Set(projectsProvider().filter((p) =>
-        ['primary', 'active'].includes(p.lifecycle?.status ?? p.status)).map((p) => p.id));
+      const current = new Set(projectsProvider().filter(isCurrentPortfolioProject).map((p) => p.id));
       for (const { projectId, scope } of dueBrandProjects(store, { now: now() })) {
         if (stopped || !current.has(projectId)) continue;
         // Missing AI credentials are skipped, with a bounded hourly retry.

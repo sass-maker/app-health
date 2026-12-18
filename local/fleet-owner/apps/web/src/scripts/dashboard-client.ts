@@ -1321,7 +1321,13 @@ async function renderBrandEvidence() {
     if (collectButton) collectButton.disabled = true;
     const projectId = select.value;
     const url = new URL(window.location.href); url.searchParams.set("project", projectId); window.history.replaceState(null, "", url);
-    const view = await api(brandEvidencePath(projectId));
+    replace("brand-evidence", empty("Reading saved brand evidence…"));
+    let view: JsonRecord;
+    try { view = await api(brandEvidencePath(projectId)); }
+    catch {
+      if (version === generation && projectId === select.value) replace("brand-evidence", empty("Brand evidence unavailable"));
+      return;
+    }
     if (version !== generation || projectId !== select.value) return;
     const project = projects.find((item) => item.projectId === projectId)!;
     if (view.profile && !profiles.some((profile) => profile.projectId === projectId)) profiles.push(view.profile);
@@ -1357,7 +1363,7 @@ async function renderBrandEvidence() {
       if (version === generation && projectId === select.value) growthSlot.replaceChildren(growth);
     } catch { growthSlot.textContent = "Saved growth cycle unavailable."; }
   };
-  select.onchange = () => { if (status) status.textContent = ""; void show().catch(() => replace("brand-evidence", empty("Brand evidence unavailable"))); };
+  select.onchange = () => { if (status) status.textContent = ""; void show(); };
   const run = async (kind: "checks" | "collect") => {
     const projectId = select.value; busy = true;
     if (checkButton) checkButton.disabled = true;
