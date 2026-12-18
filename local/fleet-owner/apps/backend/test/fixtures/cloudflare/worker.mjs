@@ -9,7 +9,7 @@ export class DashboardState extends Dashboard {
   activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
   now(){return this.readOnlyDashboardStore()?.getMetadata('test:clock')?.value??super.now();}
   async scheduleJobs(){if(this.store?.getMetadata('test:fail-schedule')?.value){this.store.setMetadata('test:fail-schedule',false);throw new Error('Synthetic scheduling failure');}if(this.store?.getMetadata('test:pause')?.value){await this.ctx.storage.deleteAlarm();return;}return super.scheduleJobs();}
-  async alarm(){this.lastAlarm=super.alarm();return this.lastAlarm;}
+  async alarm(){if(this.env.TEST_PARK_BACKGROUND_ALARMS==='1')return;this.lastAlarm=super.alarm();return this.lastAlarm;}
   runAlarm(){return this.alarm();}
   idle(){return this.lastAlarm??Promise.resolve();}
   alarmAt(){return this.ctx.storage.getAlarm();}

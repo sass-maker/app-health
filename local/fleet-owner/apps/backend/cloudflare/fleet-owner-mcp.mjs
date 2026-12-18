@@ -42,7 +42,7 @@ async function verifyOwner(request,config){
   const authorization=request.headers.get('authorization');
   if(!authorization||authorization.length>tokenLimit||!/^Bearer [A-Za-z0-9._-]+$/u.test(authorization))return false;
   try{
-    const resolveKeys=async(...args)=>{try{return await jwks(config.issuer)(...args);}catch(error){if(error?.code==='ERR_JWKS_NO_MATCHING_KEY')throw error;throw new Auth0KeysUnavailable();}};
+    const resolveKeys=async(...args)=>{try{return await jwks(config.issuer)(...args);}catch(error){if(error?.code==='ERR_JWKS_NO_MATCHING_KEY'||error?.code==='ERR_JWKS_MULTIPLE_MATCHING_KEYS'&&!args[0]?.kid)throw error;throw new Auth0KeysUnavailable();}};
     const {payload}=await jwtVerify(authorization.slice(7),resolveKeys,{
       issuer:config.issuer,audience,algorithms:['RS256'],requiredClaims:['iss','aud','sub','iat','exp'],clockTolerance:60,
     });
