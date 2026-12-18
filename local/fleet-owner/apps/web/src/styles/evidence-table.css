@@ -32,8 +32,9 @@
 
 .evidence-table--coverage table { table-layout:fixed; }
 .evidence-table--coverage td, .evidence-table--coverage th { white-space:normal; overflow-wrap:anywhere; }
-.evidence-table--coverage:not([data-compact]) [data-column-id="product"] { width:29%; }
-.evidence-table--coverage:not([data-compact]) [data-column-id="indexedPercentage"] { width:34%; }
-.evidence-table--coverage:not([data-compact]) [data-column-id="sitemap"] { width:12%; }
-.evidence-table--coverage:not([data-compact]) [data-column-id="evidenceDate"] { width:25%; }
+.evidence-table--coverage:not([data-compact]) [data-column-id="product"] { width:26%; }
+.evidence-table--coverage:not([data-compact]) [data-column-id="indexedPercentage"] { width:24%; }
+.evidence-table--coverage:not([data-compact]) [data-column-id="sitemap"] { width:16%; }
+.evidence-table--coverage:not([data-compact]) [data-column-id="followup"] { width:17%; }
+.evidence-table--coverage:not([data-compact]) [data-column-id="evidenceDate"] { width:17%; }
 .evidence-table--coverage .evidence-table__wrapped { white-space:pre-line; line-height:1.6; }

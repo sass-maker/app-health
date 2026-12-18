@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { DashboardStore } from '../lib/dashboard-backend/store.mjs';
@@ -17,7 +18,7 @@ const definitions = {DASHBOARD:{className:'DashboardState',useSQLite:true},BRAND
 async function fixture() {
   const root=await mkdtemp(join(tmpdir(),'site-health-cloud-test-'));
   const bundle=join(root,'worker.mjs');
-  await build({entryPoints:['apps/backend/test/fixtures/cloudflare/worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
+  await build({absWorkingDir:fileURLToPath(new URL('../../../',import.meta.url)),entryPoints:['apps/backend/test/fixtures/cloudflare/worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
   const options={bindings:{SITE_HEALTH_WRITER_ROLE:'active'},modules:true,modulesRoot:root,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],durableObjects:definitions,durableObjectsPersist:join(root,'durable'),r2Buckets:['EVIDENCE'],r2Persist:join(root,'r2')};
   const start=()=>new Miniflare(options); let mf=start();
   const call=async(binding,name,method,...args)=>{const response=await mf.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({binding,name,method,args})});const body=await response.json();if(!response.ok)throw new Error(body.error);return body.result;};

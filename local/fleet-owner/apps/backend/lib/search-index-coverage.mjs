@@ -2,6 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { parseSitemapXml } from './sitemap-xml.mjs';
+import { safeCoverageUrl as safeUrl, urlInCoverageScope } from './search-index-scope.mjs';
+export { urlInCoverageScope } from './search-index-scope.mjs';
 import { inspectSearchConsoleUrl, selectSearchConsoleProperty } from './search-console.mjs';
 
 export const LOCAL_PROPERTY_DAILY_LIMIT = 1800;
@@ -43,23 +46,6 @@ export function acquireIndexCoverageLock(path, { onInterrupt = () => {} } = {}) 
 }
 export function currentCoverageProjects(catalog) {
   return (catalog.projects ?? []).filter(p => (p.lifecycle?.portfolioStatus ?? p.portfolio?.status) === 'active');
-}
-function safeUrl(value, host = null) {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' || url.username || url.password || url.port || (host && url.hostname !== host)
-      || !url.hostname.includes('.') || /(?:^|\.)(?:localhost|local|internal)$/.test(url.hostname)
-      || /^[\d.]+$/.test(url.hostname) || url.hostname.includes(':')) return null;
-    url.hash = '';
-    return url;
-  } catch { return null; }
-}
-export function urlInCoverageScope(value, surfaceUrl) {
-  const surface = safeUrl(surfaceUrl);
-  const url = surface && safeUrl(value, surface.hostname);
-  if (!url) return false;
-  const prefix = surface.pathname.replace(/\/+$/, '');
-  return !prefix || url.pathname === prefix || url.pathname.startsWith(`${prefix}/`);
 }
 export function coverageTargets(catalog) {
   return currentCoverageProjects(catalog).map(project => {
@@ -201,8 +187,7 @@ export function summarizeIndexCoverage(record, { now = new Date().toISOString(),
     canonicalMismatch, reasons, lastCrawlTime: crawlDates.sort().at(-1) ?? null, provenance: 'Google URL Inspection of discovered sitemap URLs',
   };
 }
-const decodeXml = value => value.replace(/&(?:amp|lt|gt|quot|apos);/g, token => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" })[token]);
-export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, maxRequests = 40, maxUrls = DEFAULT_MAX_SITEMAP_URLS, maxBytes = 2000000, maxDepth = 5, signal, now = new Date().toISOString() } = {}) {
+export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, maxRequests = 40, maxUrls = DEFAULT_MAX_SITEMAP_URLS, maxBytes = 2000000, maxDepth = 5, signal, deadline=Infinity, now = new Date().toISOString() } = {}) {
   validateSitemapUrlLimit(maxUrls);
   const host = target.domain;
   const failures = [];
@@ -210,7 +195,8 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
   const seen = new Set();
   const queue = [];
   let truncated = false;
-  async function document(url) {
+  const diagnosticUrl=value=>{try{const parsed=new URL(value);return `${parsed.origin}${parsed.pathname}`;}catch{return `https://${host}/`;}};
+  async function document(url,{fatalUtf8=true}={}) {
     const safe = safeUrl(url, host);
     if (!safe) throw new Error('Sitemap URL is outside canonical HTTPS host');
     const response = await fetchImpl(safe.href, { method: 'GET', redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000) });
@@ -220,49 +206,55 @@ export async function inventorySitemap(target, { fetchImpl = fetch, sitemapUrl, 
     let bytes = 0;
     if (response.body?.getReader) {
       const reader = response.body.getReader();
-      const decoder = new TextDecoder();
+      const decoder = new TextDecoder('utf-8',{fatal:fatalUtf8});
       try { while (true) { const chunk = await reader.read(); if (chunk.done) break; bytes += chunk.value.byteLength; if (bytes > maxBytes) throw new Error('Response exceeds byte limit'); value += decoder.decode(chunk.value, { stream: true }); } value += decoder.decode(); } finally { await reader.cancel(); }
-    } else { value = await response.text(); if (Buffer.byteLength(value) > maxBytes) throw new Error('Response exceeds byte limit'); }
+    } else if(typeof response.arrayBuffer==='function'){const data=await response.arrayBuffer();if(data.byteLength>maxBytes)throw new Error('Response exceeds byte limit');value=new TextDecoder('utf-8',{fatal:fatalUtf8}).decode(data);}
+    else { value = await response.text(); if (Buffer.byteLength(value) > maxBytes) throw new Error('Response exceeds byte limit'); }
     return value;
   }
   if (sitemapUrl) queue.push({ url: sitemapUrl, depth: 0 });
   else {
     try {
-      const robots = await document(`https://${host}/robots.txt`);
-      for (const line of robots.split(/\r?\n/)) {
-        const match = line.match(/^\s*Sitemap:\s*(\S+)/i);
+      const robotsUrl=`https://${host}/robots.txt`;
+      const robots = await document(robotsUrl,{fatalUtf8:false});
+      for (const line of robots.split(/\r\n|\r|\n/)) {
+        const directive=line.split('#',1)[0];
+        if(directive.includes('\ufffd')){failures.push({url:robotsUrl,reason:'Invalid robots.txt discovery encoding'});continue;}
+        const match = directive.match(/^\s*Sitemap:\s*(\S+)/i);
         if (match && safeUrl(match[1], host)) queue.push({ url: match[1], depth: 0 });
       }
     } catch { /* robots is optional; the bounded conventional sitemap is next. */ }
     if (!queue.length) queue.push({ url: `https://${host}/sitemap.xml`, depth: 0 });
   }
-  while (queue.length && !signal?.aborted) {
+  while (queue.length && !signal?.aborted && Date.now()<=deadline) {
     const entry = queue.shift();
     const url = safeUrl(entry.url, host)?.href;
-    if (!url) { failures.push({ url: entry.url, reason: 'Outside canonical sitemap host' }); continue; }
+    if (!url) { failures.push({ url: `https://${host}/`, reason: 'Outside canonical sitemap host' }); continue; }
     if (seen.has(url)) continue;
     if (seen.size >= maxRequests || entry.depth > maxDepth) { truncated = true; continue; }
     seen.add(url);
     try {
       const xml = await document(url);
-      const isIndex = /<(?:\w+:)?sitemapindex(?:\s|>)/i.test(xml);
-      if (!isIndex && !/<(?:\w+:)?urlset(?:\s|>)/i.test(xml)) throw new Error('Expected sitemap XML');
-      for (const match of xml.matchAll(/<(?:\w+:)?loc(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?loc\s*>/gi)) {
-        const location = decodeXml(match[1].trim().replace(/^<!\[CDATA\[([\s\S]*)\]\]>$/, '$1'));
+      const {isIndex,locations}=parseSitemapXml(xml,{signal,deadline:Math.min(deadline,Date.now()+3000)});
+      for (const location of locations) {
+        let page;try{page=new URL(location);}catch{/* Invalid locations are incomplete inventory evidence. */}
+        if(!page||!/^https?:\/\/[^/]/i.test(location)||page.username||page.password||!page.hostname||/[\\]|%(?![a-f0-9]{2})/i.test(location)){
+          failures.push({url:diagnosticUrl(url),reason:'Malformed sitemap URL'});continue;
+        }
         const safe = safeUrl(location, host);
         if (isIndex) {
           if (safe) queue.push({ url: safe.href, depth: entry.depth + 1 });
-          else failures.push({ url: location.slice(0, 500), reason: 'Outside canonical sitemap host' });
-        } else if (safe && urlInCoverageScope(safe.href, target.surfaceUrl)) {
-          if (urls.size >= maxUrls && !urls.has(safe.href)) truncated = true;
+          else failures.push({ url: diagnosticUrl(url), reason: 'Outside canonical sitemap host' });
+        } else if(safe&&urlInCoverageScope(safe.href,target.surfaceUrl)){
+          if(urls.size>=maxUrls&&!urls.has(safe.href))truncated=true;
           else urls.add(safe.href);
         }
       }
-    } catch (error) { failures.push({ url, reason: error.message }); }
+    } catch (error) { failures.push({ url:diagnosticUrl(url), reason: error.message }); }
   }
   const sorted = [...urls].sort();
-  return { urls: sorted, observedAt: now, complete: failures.length === 0 && !truncated && !signal?.aborted && seen.size > 0,
-    truncated: truncated || Boolean(signal?.aborted), failures, sitemaps: [...seen], fingerprint: createHash('sha256').update(JSON.stringify(sorted)).digest('hex') };
+  return { urls: sorted, observedAt: now, complete: failures.length === 0 && !truncated && !signal?.aborted && Date.now()<=deadline && seen.size > 0,
+    truncated: truncated || Boolean(signal?.aborted) || Date.now()>deadline, failures, sitemaps: [...seen], fingerprint: createHash('sha256').update(JSON.stringify(sorted)).digest('hex') };
 }
 
 export async function collectIndexCoverage({ catalog, previous = null, inventoryOnly = false, maxInspections = 0, maxSitemapUrls = DEFAULT_MAX_SITEMAP_URLS,

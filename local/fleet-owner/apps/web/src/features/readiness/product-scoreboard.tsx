@@ -18,9 +18,12 @@ import {
   MAX_WORKSPACE_BYTES,
   parsePortfolioUsageBundle,
   parseWorkspace,
+  parseCloudWorkspace,
+  restoreWorkspace,
   type ScoreWorkspace,
 } from './scoreboard';
-import { readWorkspaceStore, writeWorkspaceStore } from './scoreboard-storage';
+import { readWorkspaceStore, writeWorkspaceStore, workspacePin, localPinMatches, type WorkspacePin, type ScoreboardStored } from './scoreboard-storage';
+import { ownerWorkspaceHosted,ownerWorkspaceReadOnly } from '../../lib/owner-workspace';
 
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : 'The workspace could not be updated.';
@@ -41,63 +44,69 @@ export function ProductScoreboard() {
   useEffect(() => bindReadinessNavigation(document, window), []);
   const storageKey = 'sitehealth.scoreboard.v1:owner';
   const [workspace, setWorkspace] = useState<ScoreWorkspace | null>(null);
+  const displayedWorkspace=useRef<ScoreWorkspace|null>(null),workspaceRevision=useRef(0);
+  const displayWorkspace=(next:ScoreWorkspace|null)=>{displayedWorkspace.current=next;workspaceRevision.current++;setWorkspace(next);};
+  const pinFor=(stored:ScoreboardStored)=>workspacePin(stored,!ownerWorkspaceHosted()&&!stored.available?workspaceRevision.current:undefined);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(true);
-  const [pending, setPending] = useState<ScoreWorkspace | null>(null);
-  const [pendingBackup, setPendingBackup] = useState(false);
-  const [pendingUsage, setPendingUsage] = useState<ReturnType<
-    typeof parsePortfolioUsageBundle
-  > | null>(null);
+  const savedRef=useRef(true);
+  const generation=useRef(0);
+  const [cloudPending,setCloudPending]=useState(false);
+  const [recoveries,setRecoveries]=useState<string[]>([]);
+  const displayedRevision=useRef<number|undefined>(undefined);
+  const markSaved=(value:boolean)=>{savedRef.current=value;setSaved(value);};
+  const [preview,setPreview]=useState<{document:ScoreWorkspace;backup:boolean;pin:WorkspacePin;invalid:boolean;browserRecoveryOnly:boolean}|null>(null);
+  const pending=preview?.document??null,pendingBackup=preview?.backup??false;
+  const clearPreview=()=>setPreview(null);
+  const readSequence=useRef(0),importSequence=useRef(0);
+  const [usagePreview,setUsagePreview]=useState<{bundle:ReturnType<typeof parsePortfolioUsageBundle>;matched:number;unmatched:number;older:number;pin:WorkspacePin}|null>(null);
+  const pendingUsage=usagePreview?.bundle??null,pendingUsageMatch=usagePreview?.matched??0,pendingUsageUnmatched=usagePreview?.unmatched??0,pendingUsageOlder=usagePreview?.older??0;
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!saved) return protectUnsavedWorkspace(window);
   }, [saved]);
 
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const stored = await readWorkspaceStore(storageKey);
-        if (cancelled) return;
-        if (!stored.available) {
-          setSaved(false);
-          setError(
-            'History storage is unavailable. A readable legacy copy may be older; export this tab before closing and retry storage.'
-          );
-        }
-        if (stored.raw) setWorkspace(parseWorkspace(stored.raw));
-      } catch (e) {
-        if (!cancelled)
-          setError(`Saved workspace was preserved but could not be opened: ${errorText(e)}`);
-      } finally {
-        if (!cancelled) setLoaded(true);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [storageKey]);
+  function applyStored(stored:ScoreboardStored){
+    if(stored.revision!==undefined&&displayedRevision.current!==undefined&&stored.revision<displayedRevision.current)return;
+    displayedRevision.current=stored.revision;
+    setCloudPending(stored.cloudPending===true);
+    setRecoveries(stored.recoveries??[]);
+    if(stored.invalidRaw!==undefined){
+      displayWorkspace(null);setError(stored.browserRecoveryOnly?'The preserved browser copy is incompatible. Download its raw recovery and explicitly initialize the empty cloud from a validated backup.':'The saved cloud document has unsupported fields. Download its original recovery and explicitly restore a validated backup.');return;
+    }
+    if(stored.raw!==null){
+      try{displayWorkspace(ownerWorkspaceHosted()&&(stored.revision??0)>0?parseCloudWorkspace(stored.raw,true):parseWorkspace(stored.raw));}
+      catch(error){setRecoveries([...new Set([...(stored.recoveries??[]),stored.raw])]);setError(`Saved data was preserved: ${errorText(error)}`);}
+    }else displayWorkspace(null);
+  }
 
-  useEffect(() => {
-    const refresh = async () => {
-      if (!saved) {
-        setError('Another tab changed this workspace. Export this tab before reloading.');
-        return;
-      }
-      try {
-        const stored = await readWorkspaceStore(storageKey);
-        if (!stored.available) {
-          setSaved(false);
-          throw new Error(
-            'History storage is unavailable. Current tab data was preserved; export it before reloading.'
-          );
-        }
-        if (stored.raw) setWorkspace(parseWorkspace(stored.raw));
-      } catch (e) {
-        setError(errorText(e));
-      }
+  useEffect(()=>{
+    let cancelled=false;
+    const request=++readSequence.current,before=generation.current;
+    void(async()=>{
+      try{
+        const stored=await readWorkspaceStore(storageKey);
+        if(cancelled||request!==readSequence.current||before!==generation.current)return;
+        if(!stored.available){markSaved(false);setError(ownerWorkspaceHosted()?'Private cloud unavailable. Export the cached copy before retrying.':'History storage unavailable. Export this temporary workspace before closing.');}
+        applyStored(stored);
+      }catch(error){if(!cancelled)setError(errorText(error));}
+      finally{if(!cancelled)setLoaded(true);}
+    })();
+    return()=>{cancelled=true;};
+  },[storageKey]);
+
+  useEffect(()=>{
+    const refresh=async()=>{
+      if(!savedRef.current){setError('Another tab changed this workspace. Export this tab before reloading.');return;}
+      const request=++readSequence.current,before=generation.current;
+      try{
+        const stored=await readWorkspaceStore(storageKey);
+        if(request!==readSequence.current||before!==generation.current||!savedRef.current)return;
+        if(!stored.available){markSaved(false);setError('Workspace storage unavailable. Export the current tab before reloading.');return;}
+        applyStored(stored);
+      }catch(error){if(request===readSequence.current&&before===generation.current&&savedRef.current)setError(errorText(error));}
     };
     const receive = (event: StorageEvent) => {
       if (event.key === `${storageKey}:changed`) void refresh();
@@ -119,60 +128,65 @@ export function ProductScoreboard() {
     };
   }, [storageKey, saved]);
 
-  async function persist(next: ScoreWorkspace) {
+  async function persist(next:ScoreWorkspace,stored:ScoreboardStored,allowMigration=false){
+    const revision=stored.revision;
+    generation.current++;
     setError('');
     try {
-      if (!saved)
-        throw new Error('Export this unsaved tab before reloading to recover history storage.');
-      await writeWorkspaceStore(storageKey, next);
-      setSaved(true);
+      if(!savedRef.current&&!ownerWorkspaceHosted()){displayWorkspace(next);setError('Temporary changes are only in this tab. Export a backup before closing.');return true;}
+      if (!savedRef.current) throw new Error('Export this unsaved tab before reloading to recover history storage.');
+      await writeWorkspaceStore(storageKey,next,revision,allowMigration,stored.localRevision);
+      markSaved(true);
+      displayedRevision.current=revision===undefined?undefined:revision+1;
+      setCloudPending(false);
       if (typeof BroadcastChannel !== 'undefined') {
         const channel = new BroadcastChannel('sitehealth-scoreboard');
         channel.postMessage(storageKey);
         channel.close();
       }
     } catch (e) {
-      setSaved(false);
+      markSaved(false);
       setError(`Changes are only in this tab. Export a backup now: ${errorText(e)}`);
     }
-    setWorkspace(next);
+    generation.current++;
+    displayWorkspace(next);
+    return savedRef.current;
   }
-  async function updateWorkspace(
-    fn: (current: ScoreWorkspace | null) => ScoreWorkspace,
-    replaceInvalid = false
-  ) {
+  async function updateWorkspace(fn:(current:ScoreWorkspace|null)=>ScoreWorkspace,
+    options:{replaceInvalid?:boolean;pin?:WorkspacePin;allowMigration?:boolean}={}){
     const update = async () => {
+      generation.current++;
       try {
-        const stored = saved
-          ? await readWorkspaceStore(storageKey)
-          : { raw: null, available: true };
-        if (!stored.available) {
-          setSaved(false);
-          throw new Error(
-            'History storage is unavailable. Current tab data was preserved; export it before retrying.'
-          );
-        }
-        const { raw } = stored;
-        let current = workspace;
-        if (raw) {
-          try {
-            current = parseWorkspace(raw);
-          } catch (e) {
-            if (!replaceInvalid) throw e;
-          }
-        }
+        const hosted=ownerWorkspaceHosted();
+        if(ownerWorkspaceReadOnly())throw new Error('Production preview is read-only until activation.');
+        if(hosted&&!savedRef.current)throw new Error('Export unsaved changes and reload before another cloud save.');
+        const stored:ScoreboardStored=savedRef.current?await readWorkspaceStore(storageKey):{raw:null,available:false};
+        if(hosted&&!stored.available){markSaved(false);throw new Error('Private cloud unavailable. Export the current workspace before retrying.');}
+        if((stored.cloudPending||stored.browserRecoveryOnly)&&!options.allowMigration)throw new Error('Explicitly save the existing browser copy to private cloud before making changes.');
+        const expected=options.pin?.revision??(hosted?displayedRevision.current:undefined);
+        const pin=options.pin;
+        const localConflict=!hosted&&pin&&!localPinMatches(pin,stored,workspaceRevision.current);
+        if(hosted&&expected!==undefined&&stored.revision!==expected||localConflict)throw new Error('The workspace changed since preview. Reload and preview again before saving.');
+        if(!stored.available)markSaved(false);
+        const raw=!hosted&&!stored.available?null:stored.raw;
+        let current=stored.invalidRaw!==undefined?null:displayedWorkspace.current;
+        if(raw!==null){try{current=hosted&&(stored.revision??0)>0?parseCloudWorkspace(raw,true):parseWorkspace(raw);}
+          catch(error){if(!options.replaceInvalid)throw error;current=null;}}
+        if(stored.invalidRaw!==undefined&&!options.replaceInvalid)throw new Error('Restore a validated backup to replace the incompatible cloud document.');
         const next = fn(current);
         if (new Blob([JSON.stringify(next, null, 2)]).size > MAX_WORKSPACE_BYTES)
           throw new Error(
             'This update would exceed the 64 MB backup limit. Export your history before starting a new workspace.'
           );
-        await persist(next);
+        if(hosted)parseCloudWorkspace(JSON.stringify(next),true);
+        return await persist(next,stored,options.allowMigration);
       } catch (e) {
         setError(errorText(e));
+        return false;
       }
     };
-    if (navigator.locks) await navigator.locks.request(storageKey, update);
-    else await update();
+    if (navigator.locks) return navigator.locks.request(storageKey, update);
+    return update();
   }
   function change(fn: (current: ScoreWorkspace) => ScoreWorkspace) {
     void updateWorkspace((current) => {
@@ -180,44 +194,41 @@ export function ProductScoreboard() {
       return fn(current);
     });
   }
-  async function readImport(file: File | undefined) {
-    if (!file) return;
-    try {
-      if (file.size > MAX_WORKSPACE_BYTES) throw new Error('Import is too large (maximum 64 MB).');
-      const text = await file.text();
-      const parsed: unknown = JSON.parse(text);
-      if (
-        parsed !== null &&
-        typeof parsed === 'object' &&
-        'kind' in parsed &&
-        parsed.kind === 'portfolio-usage'
-      ) {
-        const usage = parsePortfolioUsageBundle(text);
-        const { raw } = await readWorkspaceStore(storageKey);
-        const current = raw ? parseWorkspace(raw) : workspace;
-        if (!current) throw new Error('Import a review before importing usage data.');
-        const preview = mergePortfolioUsage(current, usage);
-        setPendingUsage(usage);
-        setPendingUsageMatch(preview.matched);
-        setPendingUsageUnmatched(preview.unmatched);
-        setPendingUsageOlder(preview.skippedOlder);
-        if (input.current) input.current.value = '';
-        return;
+  async function readImport(file:File|undefined){
+    if(!file)return;
+    const selection=++importSequence.current;
+    try{
+      if(ownerWorkspaceReadOnly())throw new Error('Production preview is read-only until activation.');
+      if(file.size>MAX_WORKSPACE_BYTES)throw new Error('Import is too large (maximum 64 MB).');
+      const text=await file.text(),parsed:unknown=JSON.parse(text),hosted=ownerWorkspaceHosted();
+      let stored=await readWorkspaceStore(storageKey);
+      if(selection!==importSequence.current)return;
+      if(!hosted&&(!stored.available||!savedRef.current)){
+        markSaved(false);stored={raw:null,available:false};
       }
-      const incoming = parseWorkspace(text);
-      setPendingBackup('snapshot' in JSON.parse(text));
-      const { raw } = await readWorkspaceStore(storageKey);
-      if (workspace || raw) setPending(incoming);
-      else await updateWorkspace((current) => importSnapshot(current, incoming));
-    } catch (e) {
-      setError(`Import rejected; existing data was preserved. ${errorText(e)}`);
-    }
-    if (input.current) input.current.value = '';
+      if(hosted&&!stored.available)throw new Error('Private cloud unavailable. Preserve the backup and retry.');
+      if(hosted&&stored.cloudPending)throw new Error('Explicitly save the existing browser copy before importing another document.');
+      if(hosted&&!savedRef.current)throw new Error('Export unsaved changes before previewing this backup.');
+      if(parsed&&typeof parsed==='object'&&'kind' in parsed&&parsed.kind==='portfolio-usage'){
+        if(stored.invalidRaw!==undefined)throw new Error('Restore a validated current workspace before importing usage.');
+        const usage=parsePortfolioUsageBundle(text),current=stored.raw!==null?parseWorkspace(stored.raw):displayedWorkspace.current;
+        if(!current)throw new Error('Import a review before importing usage data.');
+        const summary=mergePortfolioUsage(current,usage);
+        clearPreview();setUsagePreview({bundle:usage,matched:summary.matched,unmatched:summary.unmatched,older:summary.skippedOlder,pin:pinFor(stored)});return;
+      }
+      const incoming=hosted?parseCloudWorkspace(text):parseWorkspace(text);
+      if(selection!==importSequence.current)return;
+      if(hosted&&stored.revision!==displayedRevision.current){generation.current++;applyStored(stored);}
+      if(displayedWorkspace.current||stored.raw!==null||stored.invalidRaw!==undefined||(stored.revision??0)>0){
+        let invalid=stored.invalidRaw!==undefined;
+        if(stored.raw!==null){try{parseWorkspace(stored.raw);}catch{invalid=true;}}
+        setUsagePreview(null);setPreview({document:incoming,backup:!!parsed&&typeof parsed==='object'&&'snapshot' in parsed,pin:pinFor(stored),invalid,browserRecoveryOnly:stored.browserRecoveryOnly===true});
+      }else await updateWorkspace(current=>importSnapshot(current,incoming),{pin:pinFor(stored)});
+    }catch(error){if(selection===importSequence.current)setError(`Import rejected; existing data was preserved. ${errorText(error)}`);}
+    finally{if(selection===importSequence.current&&input.current)input.current.value='';}
   }
 
-  const [pendingUsageMatch, setPendingUsageMatch] = useState(0);
-  const [pendingUsageUnmatched, setPendingUsageUnmatched] = useState(0);
-  const [pendingUsageOlder, setPendingUsageOlder] = useState(0);
+
 
   return (
     <div data-clarity-mask="true">
@@ -237,6 +248,15 @@ export function ProductScoreboard() {
           {error}
         </p>
       )}
+      {ownerWorkspaceReadOnly()&&<p role="status" className="mb-4 rounded-lg border p-3 text-sm">Production preview · read-only. Saved data and exports are available; editing becomes available after activation.</p>}
+      {cloudPending&&workspace&&!ownerWorkspaceReadOnly()&&<section className="mb-4 space-y-2 rounded-lg border p-3" role="status">
+        <p>This browser copy has not yet been uploaded to the private cloud workspace.</p>
+        <Button onClick={()=>void updateWorkspace(()=>workspace,{pin:{revision:0,raw:null},allowMigration:true})}>Save browser copy to private cloud</Button>
+      </section>}
+      {recoveries.length>0&&<section className="mb-4 space-y-2 rounded-lg border p-3">
+        <p>Separate browser recovery copies are available. Download them before reconciling with the saved workspace.</p>
+        {recoveries.map((raw,index)=><Button key={index} variant="outline" onClick={()=>{const url=URL.createObjectURL(new Blob([raw],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download=`scoreboard-browser-recovery-${index+1}.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}}>Download browser recovery {index+1}</Button>)}
+      </section>}
       {pending && (
         <section
           className="mb-5 space-y-3 rounded-lg border border-primary/50 p-4"
@@ -247,46 +267,19 @@ export function ProductScoreboard() {
             {pending.snapshot.projects.length} assessed products · {pending.snapshot.levers.length}{' '}
             recommendations. A baseline update keeps score history and matching progress. “Add to
             score history only” retains the current scores and lever progress. Restoring a backup or
-            replacing the workspace replaces current progress; export it first if needed.
+            replacing the workspace can replace progress, assessments, history, usage and owner reports. An older backup without usage preserves current usage on Restore backup. {ownerWorkspaceHosted()?'Confirmed replacements apply across devices.':''} Export the current workspace first if needed.
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button
-              onClick={() => {
-                void updateWorkspace(
-                  (current) => (pendingBackup ? pending : importSnapshot(current, pending)),
-                  true
-                );
-                setPending(null);
-              }}
-            >
-              {pendingBackup ? 'Restore backup' : 'Import and keep history'}
-            </Button>
-            {!pendingBackup && (
-              <Button
-                variant="outline"
-                onClick={() => {
-                  void updateWorkspace(() => pending, true);
-                  setPending(null);
-                }}
-              >
-                Replace workspace
-              </Button>
-            )}
-            {workspace && (
-              <Button
-                variant="outline"
-                onClick={() => {
-                  void updateWorkspace((current) => {
-                    if (!current) throw new Error('Import a current review first.');
-                    return addAssessmentHistory(current, pending);
-                  });
-                  setPending(null);
-                }}
-              >
-                Add to score history only
-              </Button>
-            )}
-            <Button variant="outline" onClick={() => setPending(null)}>
+            {!preview?.invalid&&<Button onClick={()=>void updateWorkspace(current=>pendingBackup?restoreWorkspace(current,pending):importSnapshot(current,pending),{pin:preview?.pin}).then(ok=>{if(ok)clearPreview();})}>
+              {pendingBackup?'Restore backup':'Import and keep history'}
+            </Button>}
+            {(!pendingBackup||preview?.invalid)&&<Button variant="outline" onClick={()=>void updateWorkspace(()=>pending,{replaceInvalid:true,pin:preview?.pin,allowMigration:preview?.browserRecoveryOnly}).then(ok=>{if(ok)clearPreview();})}>
+              {preview?.invalid?'Replace incompatible workspace with this backup':'Replace workspace'}
+            </Button>}
+            {workspace&&!preview?.invalid&&<Button variant="outline" onClick={()=>void updateWorkspace(current=>{
+              if(!current)throw new Error('Import a current review first.');return addAssessmentHistory(current,pending);
+            },{pin:preview?.pin}).then(ok=>{if(ok)clearPreview();})}>Add to score history only</Button>}
+            <Button variant="outline" onClick={() => clearPreview()}>
               Cancel
             </Button>
           </div>
@@ -301,8 +294,7 @@ export function ProductScoreboard() {
           <p className="text-sm text-muted-foreground">
             {pendingUsageMatch} products match this review · {pendingUsageUnmatched} unmatched
             records and {pendingUsageOlder} older provider reports will be skipped. This updates
-            usage only; scores, assessments, lever progress and history stay unchanged. Existing
-            owner reports stay on this device.
+            usage only; scores, assessments, lever progress and history stay unchanged. Existing owner reports {ownerWorkspaceHosted()?'remain in the private cloud workspace.':'stay on this device.'}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -310,13 +302,12 @@ export function ProductScoreboard() {
                 void updateWorkspace((current) => {
                   if (!current) throw new Error('Import a review first.');
                   return mergePortfolioUsage(current, pendingUsage).workspace;
-                });
-                setPendingUsage(null);
+                },{pin:usagePreview?.pin}).then(ok=>{if(ok)setUsagePreview(null);});
               }}
             >
               Import usage
             </Button>
-            <Button variant="outline" onClick={() => setPendingUsage(null)}>
+            <Button variant="outline" onClick={() => setUsagePreview(null)}>
               Cancel
             </Button>
           </div>
@@ -344,6 +335,9 @@ export function ProductScoreboard() {
             )
           }
           saved={saved}
+          hosted={ownerWorkspaceHosted()}
+          readOnly={ownerWorkspaceReadOnly()}
+          cloudPending={cloudPending}
         />
         </>
       ) : (
@@ -361,12 +355,12 @@ export function ProductScoreboard() {
               Import an earlier review to compare its original scores, inspect the evidence and pick
               the next lever. Your progress and outcomes stay with the review on this device.
             </p>
-            <Button className="mt-6" onClick={() => input.current?.click()}>
+            <Button className="mt-6" disabled={ownerWorkspaceReadOnly()} onClick={() => input.current?.click()}>
               <Upload />
               Import review or usage
             </Button>
             <p className="mt-4 text-xs text-muted-foreground">
-              No review data is uploaded. Export a backup to move devices or preserve your work.
+              {ownerWorkspaceHosted()?'Imported reviews sync to the private owner cloud workspace. Export a backup for recovery.':'Review data stays in this browser. Export a backup to move devices or preserve your work.'}
             </p>
           </section>
         </div>

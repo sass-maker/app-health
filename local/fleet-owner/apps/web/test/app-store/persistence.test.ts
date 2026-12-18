@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   emptyWorkspace,
+  collectionDue,
+  captureRecovery,
+  backupText,
+  readBackup,
   appleSearchUrl,
   removeProject,
   importSummary,
@@ -17,7 +21,7 @@ import {
   SaveError,
   withDraftGuard,
 } from '../../src/features/app-store/persistence.ts';
-import { ConflictError, StoredDataError } from '../../src/features/app-store/storage.ts';
+import { ConflictError, StoredDataError, CloudWorkspaceUnavailable, WorkspaceStore, type SavedWorkspace } from '../../src/features/app-store/storage.ts';
 const now = '2026-10-25T10:00:00.000Z';
 const app: App = {
   id: '1',
@@ -250,4 +254,124 @@ test('merge preview discloses retention trimming without silently trimming proje
       ),
     /at most 20/,
   );
+});
+
+
+test('production workspace hydrates without browser storage, saves with CAS and retains conflict recovery', async t => {
+  let remote = { revision: 1, raw: JSON.stringify(base()) };
+  let writes = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, '/api/dashboard/v1/owner-workspaces/app-store');
+    if (init?.method !== 'PUT') return Response.json(remote);
+    writes++;
+    const request = JSON.parse(String(init.body));
+    if (request.expectedRevision !== remote.revision) return Response.json({ error: 'conflict' }, { status: 409 });
+    remote = { revision: remote.revision + 1, raw: request.raw };
+    return Response.json({ revision: remote.revision });
+  });
+  const first = new WorkspaceStore(null, true);
+  const second = new WorkspaceStore(null, true);
+  try {
+    const initial = await first.read();
+    const stale = await second.read();
+    assert.equal(initial.data.drafts[0].name, 'Original');
+    const updated = await first.write({ ...initial.data, drafts: [{ ...draft, name: 'Cloud save' }] }, initial.revision);
+    assert.equal(updated.revision, 2);
+    assert.equal((await second.read()).data.drafts[0].name, 'Cloud save');
+    await assert.rejects(commitWorkspace(second, stale, data => ({...data, drafts:[{...draft, name:'Unsaved device'}]})),
+      (error: unknown) => error instanceof SaveError && error.recovery.drafts[0].name === 'Unsaved device');
+    assert.equal(writes, 2);
+    assert.equal(JSON.parse(remote.raw).drafts[0].name, 'Cloud save');
+  } finally {
+    first.close();
+    second.close();
+  }
+});
+
+
+test('empty production workspace exposes browser migration without claiming a cloud save, and outages export valid recovery', async t=>{
+  const client=new WorkspaceStore(null,true);
+  const local={revision:3,data:base()};
+  const stub=client as unknown as {readLocal:(key?:string)=>Promise<typeof local>};
+  stub.readLocal=async key=>key==='cloud-current'?{revision:0,data:emptyWorkspace()}:local;
+  let unavailable=false;
+  t.mock.method(globalThis,'fetch',async()=>unavailable?Response.json({}, {status:503}):Response.json({revision:0,raw:null}));
+  try{
+    const initial=await client.read();assert.equal(initial.revision,0);assert.equal(initial.cloudPending,true);
+    assert.equal(initial.data.drafts[0].name,'Original');
+    assert.equal((await client.recoveryVersions(emptyWorkspace())).length,1);
+    unavailable=true;
+    await assert.rejects(client.read(),(error:unknown)=>error instanceof CloudWorkspaceUnavailable&&error.recovery?.drafts[0].name==='Original');
+    unavailable=false;
+    stub.readLocal=async()=>{throw new StoredDataError('unsupported',{revision:3,data:{version:99}});};
+    const invalid=await client.read();assert.equal(invalid.invalidBrowser,true);assert.equal(invalid.revision,0);
+    assert.ok((await client.recoveryVersions()).some(copy=>JSON.stringify(copy.raw).includes('99')));
+  }finally{client.close();}
+});
+
+
+test('destructive local actions do not replay a changed revision',async()=>{
+  let attempts=0;const initial={revision:1,data:base()};
+  await assert.rejects(commitWorkspace({read:async()=>({revision:2,data:base()}),write:async()=>{attempts++;throw new ConflictError('newer draft');}},initial,()=>emptyWorkspace(),{retryConflicts:false}),SaveError);
+  assert.equal(attempts,1);
+});
+test('newer evidence and changed cadence prevent unnecessary automatic refresh',()=>{
+  const data=base(),current={...project,cadenceHours:24,autoRefresh:true};
+  const fetchedAt='2026-10-25T10:00:00.000Z';
+  const withCapture={...data,projects:[current],observations:[{id:'obs',key,sourceUrl:appleSearchUrl(key),fetchedAt,apps:[app]}],
+    attempts:[{id:'attempt',projectId:current.id,key,at:fetchedAt,status:'success' as const,observationId:'obs',cache:'miss' as const}]};
+  assert.equal(collectionDue(data,current,Date.parse(fetchedAt)),true);
+  assert.equal(collectionDue(withCapture,current,Date.parse(fetchedAt)+3600000),false);
+  assert.equal(collectionDue(withCapture,{...current,cadenceHours:0},Date.parse(fetchedAt)+100*3600000),false);
+});
+
+
+test('a completed capture has an importable recovery after concurrent project deletion',()=>{
+  const observation={id:'obs',key,sourceUrl:appleSearchUrl(key),fetchedAt:now,apps:[app]};
+  const attempt={id:'attempt',projectId:project.id,key,at:now,status:'success' as const,observationId:'obs',cache:'miss' as const};
+  const recovered=captureRecovery(emptyWorkspace(),project,observation,attempt);
+  const imported=readBackup(backupText(recovered));assert.equal(imported.projects[0].id,project.id);assert.equal(imported.attempts[0].projectId,project.id);assert.equal(imported.observations[0].id,observation.id);
+});
+
+
+test('a delayed cloud read returns the newest validated cached App Store revision',async t=>{
+  const records=new Map<string,unknown>();
+  const db={close(){},transaction(){const tx:any={error:null};tx.objectStore=()=>({get(key:string){const req:any={};queueMicrotask(()=>{req.result=records.get(key);req.onsuccess?.();queueMicrotask(()=>tx.oncomplete?.());});return req;},put(value:unknown,key:string){records.set(key,value);return {};}});return tx;}};
+  const store=new WorkspaceStore(db as unknown as IDBDatabase,true);
+  const previous=base(),latest={...base(),drafts:[{...draft,name:'newer'}]};let release!:(response:Response)=>void;let calls=0;
+  const delayed=new Promise<Response>(resolve=>{release=resolve;});
+  t.mock.method(globalThis,'fetch',async()=>++calls===1?delayed:Response.json({revision:2,raw:JSON.stringify(latest)}));
+  try{
+    const pending=store.read();while(calls===0)await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal((await store.read()).revision,2);
+    release(Response.json({revision:1,raw:JSON.stringify(previous)}));
+    assert.equal((await pending).data.drafts[0].name,'newer');
+  }finally{store.close();}
+});
+
+test('invalid original App Store copy remains recoverable while explicit cloud initialization succeeds',async t=>{
+  const store=new WorkspaceStore(null,true);
+  const invalid={revision:7,data:{version:99}};
+  (store as unknown as {readLocal:(key?:string)=>Promise<SavedWorkspace>}).readLocal=async key=>{if(key==='current')throw new StoredDataError('invalid',invalid);return {revision:0,data:emptyWorkspace()};};
+  let writes=0;t.mock.method(globalThis,'fetch',async(_url,init)=>{if(init?.method==='PUT'){writes++;return Response.json({revision:1});}return Response.json({revision:0,raw:null});});
+  try{
+    const opened=await store.read();assert.equal(opened.invalidBrowser,true);assert.equal(opened.revision,0);
+    await assert.rejects(store.write(base(),0),StoredDataError);assert.equal(writes,0);
+    assert.equal((await store.write(base(),0,true)).revision,1);assert.equal(writes,1);
+    assert.ok((await store.recoveryVersions()).some(copy=>JSON.stringify(copy.raw)===JSON.stringify(invalid)));
+  }finally{store.close();}
+});
+
+
+test('an incompatible higher-revision browser cache survives a delayed valid App Store read',async t=>{
+  const invalid={revision:3,data:{version:99}},records=new Map<string,unknown>([['cloud-current',invalid]]);
+  const db={close(){},transaction(){const tx:any={error:null};tx.objectStore=()=>({get(key:string){const req:any={};queueMicrotask(()=>{req.result=records.get(key);req.onsuccess?.();queueMicrotask(()=>tx.oncomplete?.());});return req;},put(value:unknown,key:string){records.set(key,value);return {};}});return tx;}};
+  const store=new WorkspaceStore(db as unknown as IDBDatabase,true);let revision=2;
+  t.mock.method(globalThis,'fetch',async()=>Response.json({revision,raw:JSON.stringify(base())}));
+  try{
+    assert.equal((await store.read()).revision,2);assert.deepEqual(records.get('cloud-current'),invalid);
+    assert.ok((await store.recoveryVersions()).some(copy=>JSON.stringify(copy.raw)===JSON.stringify(invalid)));
+    revision=4;assert.equal((await store.read()).revision,4);
+    assert.ok((await store.recoveryVersions()).some(copy=>JSON.stringify(copy.raw)===JSON.stringify(invalid)));
+  }finally{store.close();}
 });

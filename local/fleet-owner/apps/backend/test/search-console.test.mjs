@@ -56,6 +56,25 @@ test('canonical path filters every analytics request, inspects the landing URL a
   assert.deepEqual(projects.map(project => project.domains), [['old.example.com'], ['old.example.com']]);
 });
 
+test('hosted partial collection preserves healthy properties after an analytics failure', async () => {
+  let siteLists = 0;
+  const projects = [{ id: 'healthy', domains: ['healthy.example.com'] }, { id: 'blocked', domains: ['blocked.example.com'] }];
+  const requestImpl = async (path, { body }) => {
+    if (path === '/sites') {
+      siteLists++;
+      return { siteEntry: [{ siteUrl: 'sc-domain:example.com' }] };
+    }
+    if (path.includes('index:inspect')) return { inspectionResult: { indexStatusResult: { verdict: 'PASS' } } };
+    if (body.dimensionFilterGroups[0].filters[0].expression.includes('blocked.example.com')) throw new Error('403');
+    return { rows: [] };
+  };
+  const result = await collectSearchConsoleOutcomes({ projects, requestImpl, retainPartial: true });
+  assert.equal(siteLists, 1);
+  assert.deepEqual(result.bundle.observations.map(row => row.projectId), ['healthy']);
+  assert.deepEqual(result.unavailable, [{ projectId: 'blocked', domain: 'blocked.example.com', reason: 'analytics-unavailable' }]);
+  await assert.rejects(collectSearchConsoleOutcomes({ projects, requestImpl }), /403/);
+});
+
 test('canonical sitemap helpers use the new host and a property covering the sitemap', async () => {
   const projects = [{ id: 'browser', domains: ['old.example.com'], systems: { searchConsole: { surfaceUrl: 'https://example.com/browser/' } } }];
   assert.deepEqual(searchConsoleSitemapTargets(projects), [{ id: 'browser', domain: 'example.com', sitemapUrl: 'https://example.com/sitemap.xml' }]);

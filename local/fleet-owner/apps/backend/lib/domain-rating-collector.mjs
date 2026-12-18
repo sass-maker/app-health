@@ -250,6 +250,7 @@ export async function collectDomainRatings({
   targets,
   historyPath = defaultDomainRatingHistoryPath(),
   fetchImpl = fetch,
+  apiKey,
   readKeychain = execFileSync,
   platform = process.platform,
   now = () => new Date().toISOString(),
@@ -260,8 +261,8 @@ export async function collectDomainRatings({
 
   await mkdir(dirname(historyPath), { recursive: true, mode: 0o700 });
   await readDomainRatingHistory(historyPath);
-  const token = readAhrefsPublicKey({ platform, readKeychain });
-  if (!token) fail('AHREFS_KEY_UNAVAILABLE', 'Ahrefs public API key is unavailable in macOS Keychain.');
+  const token = apiKey === undefined ? readAhrefsPublicKey({ platform, readKeychain }) : apiKey?.trim();
+  if (!token) fail('AHREFS_KEY_UNAVAILABLE', 'Ahrefs public API key is unavailable.');
 
   let response;
   try {

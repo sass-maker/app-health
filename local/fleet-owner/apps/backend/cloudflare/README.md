@@ -51,10 +51,10 @@ configured; provisioned Access, routes, bindings and retention remain operator w
 
 | Collector | Cloud state |
 | --- | --- |
-| PSI Swarm | Unavailable: Node/Chrome executor plus durable sample/artifact upload not qualified |
-| Domain Rating | Existing acquisition adapter still needs cloud execution qualification |
+| PSI Swarm | Staging workflow measures both presets on Linux and publishes bounded medians. Real provider targets and historical artifacts still require hosted qualification. |
+| Domain Rating | Staging workflow uses the Ahrefs free batch API. The staging key and live runtime require qualification. |
 | GEO and pooled AI | Existing manual validation/import workflows must be ported; no new live discovery automation is implied |
-| Search Console | Unavailable: Google HTTP acquisition needs credential bindings instead of gcloud ADC |
+| Search Console | Staging workflow uses a federated Google read-only token for target-level analytics and inspection. Property grants and live data require qualification. |
 | Clarity, App Health usage, revenue | Shared HTTP adapters and durable publication tested in workerd; live explicit credential bindings and provider qualification pending |
 | Brand API checks/community/briefs | Unavailable: interrupted work must resume without duplicated or lost observations |
 | Apple research and AI proposals | Request routes ported; shared allowance/cache remain durable; private drafts stay in browser |
@@ -64,8 +64,8 @@ The runtime manifest enables individual HTTP families through `collectors` entri
 (`enabled`, optional `schedule: true`). Credential binding names are
 `APP_HEALTH_READ_TOKEN` and `CLARITY_API_TOKEN_<NORMALIZED_PROJECT_ID>`; no secret is
 stored in catalog/evidence/job payloads. `SITE_HEALTH_WRITER_ROLE` defaults to
-staging: mutations and alarms are disabled unless explicitly set to `active`.
-Activation and complete cloud recovery remain separate migration gates.
+staging. Production owner mutations and scheduled HTTP collection require the
+verified production seed and activation described below.
 
 Internally queued jobs retain the existing public `running` state so the unchanged
 clients poll and reconnect to the same run. Headerless starts coalesce active
@@ -93,6 +93,250 @@ polling, fresh/zero/partial/retained values, namespace-preserving revenue, Clari
 TTL, independent-source corruption, retries/cancellation, pinned catalog changes,
 staging and schedules, and checkpointed publication through full runtime restart. Existing Node test runners remain authoritative.
 `pnpm run build:cloudflare` rejects unsupported disk/process/SQLite imports.
+
+## Read-only staging seed
+
+Staging has its own App Health Worker, hostname, three Durable Object stores and
+private R2 bucket. Start from `wrangler.staging.example.jsonc`. Bind a staging-only
+Access application and keep direct Worker, preview and R2 access disabled. This
+example leaves trigger and route setup to the staging deployment.
+
+Supply checked SQLite snapshots taken at the same watermark and a reviewed
+evidence JSON file outside Git. The evidence file has six keys: `catalog`,
+`dashboard`, `uiLibrary`, `capabilities`, `spend`, and `clarityPolicy`. Their
+values are the existing typed evidence documents (see the synthetic HTTP acceptance
+test for their shapes). Use the same private catalog revision to build the web assets.
+The seed omits browser IndexedDB and native evidence files. Transfer them through
+their existing exports and validate their coverage separately.
+
+```sh
+node scripts/prepare-staging-seed.mjs \
+  --stage staging-fleet-rehearsal --revision "$SOURCE_COMMIT" --watermark "$WATERMARK" \
+  --dashboard "$DASHBOARD_SNAPSHOT" --brand "$BRAND_SNAPSHOT" --app-store "$APP_STORE_SNAPSHOT" \
+  --evidence "$EVIDENCE_JSON" --output "$PRIVATE_SEED_FILE"
+```
+
+Upload the resulting private file to `staging-seeds/<digest>.json` in the staging
+bucket. Set `SITE_HEALTH_STAGING_SEED_DIGEST` to the printed digest and
+`OWNER_STORE_ID` to the printed staging identity. Run the staging scheduled handler
+with a temporary staging-only trigger. The authenticated stage stays unavailable
+until the three stores replay with matching digests and the six evidence documents
+pass read-back checks. An interrupted import retries against the same bundle.
+Use a fresh staging identity for a different bundle.
+
+Verify authenticated reads and unauthenticated denials, then remove the temporary
+trigger. A matching seed is a no-op after publication. The seed has a 16 MiB
+encoded limit and runs with collectors, provider calls, and application
+writes disabled. The synthetic acceptance test exercises this path in workerd. Provider
+resource limits and a deployment with actual owner data require hosted verification.
+
+## Hosted staging collection
+
+The staging Worker prepares a bounded target manifest after a seed has verified.
+Use the private `COLLECTOR_TARGETS` bucket for the manifest and
+`COLLECTOR_EXCHANGE` for fresh observations. All three hosted runners use the GitHub OIDC exchange below. SQLite snapshots and the original evidence stay in
+the owner-only evidence bucket.
+
+Set `SITE_HEALTH_STAGING_COLLECTIONS=1` in staging and configure a staging cron.
+Each tick gets at most one dashboard evidence object and one feed per family,
+checks the manifest header, and writes a new manifest only for a new seed.
+The importer verifies the stage, seed, target and measurement before committing.
+Duplicates and older observations leave the current readings in place.
+Clarity uses existing Durable Object alarms, with one provider call per
+configured project every three days. Bind each staging Clarity token in the
+Worker. Browser application writes stay disabled.
+
+The GitHub workflow uses the `fleet-staging` environment. Set the repository
+variable `FLEET_STAGING_COLLECTIONS=enabled` when the stage is ready. Configure `FLEET_STAGE_ID` and `FLEET_STAGING_COLLECTOR_ORIGIN` as environment variables.
+Enable repository variables `FLEET_STAGING_DOMAINS` and `FLEET_STAGING_SEARCH`
+independently once their providers are ready. Lighthouse runs when the master
+flag is enabled unless `FLEET_STAGING_PERFORMANCE=disabled`. Domain Rating needs
+`FLEET_STAGING_AHREFS_PUBLIC_API_KEY` as an environment secret.
+The Google lane uses `FLEET_STAGING_GOOGLE_WIF_PROVIDER`,
+`FLEET_STAGING_GOOGLE_SERVICE_ACCOUNT`, and `FLEET_STAGING_GOOGLE_QUOTA_PROJECT`.
+Restrict that identity federation to this repository's default branch and
+staging environment using the repository ID, the `ref` claim and the
+`environment` claim. Grant the federation principal Workload Identity User on
+the service account. Enable the Search Console API on the quota project, grant
+the service account Service Usage Consumer there, and give it read access to
+the measured Search Console properties.
+
+Domain Rating and Search Console collect daily. PSI Swarm collects weekly on a
+GitHub-hosted Ubuntu runner with five valid samples per preset. Staging records
+the runner image and Chrome and Lighthouse versions alongside the measurements.
+The pull request canary uses the loopback fixture and requires neither owner
+data nor cloud credentials. The stage retains its last accepted readings when
+collection or publication fails.
+
+## Production seed and activation
+
+Use a fresh `production-…` owner-store identity, private hostname, Access audience,
+DO namespaces and private buckets for production. Freeze native writers and take
+fresh snapshots and evidence at the final watermark; use
+`prepare-staging-seed.mjs --production <identity>` with the same other inputs as
+above and `--watermark final-<ISO timestamp>`. Upload the private result to
+`production-seeds/<digest>.json`. Configure `OWNER_STORE_ID`,
+`SITE_HEALTH_PRODUCTION_SEED_DIGEST`, and `SITE_HEALTH_WRITER_ROLE=production-standby`.
+The scheduled handler verifies the seed and publishes runtime revision 1. Verify
+owner reads and rejected mutations against the standby deployment.
+
+Prepare a reviewed private policy JSON with `collectors` entries for `clarity`,
+`usage`, and `provider-revenue` as applicable (each requires explicit boolean
+`enabled` and `schedule` values), and a boolean `externalCollectors`. Omitted
+families remain disabled. Use
+`node scripts/prepare-production-activation.mjs --seed <file> --policy <file> --output <file>`.
+Upload the private result to `production-activations/<digest>.json`. Set
+`SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST` and `SITE_HEALTH_WRITER_ROLE=active`,
+then run the scheduled handler. A matching activation verifies the seed,
+identity, source revision, final watermark and runtime revision before permitting
+owner mutations or the explicit HTTP collector policy. An absent, mismatched or
+unverified activation keeps mutations and scheduled collectors disabled.
+
+For external collectors, configure `SITE_HEALTH_PRODUCTION_COLLECTIONS=1` as well
+as `externalCollectors: true` in the activation policy. Production manifests
+and observations use distinct production formats, seed digest and identity.
+Use separate private targets and exchange buckets. The production importer
+rejects staging feeds. Lighthouse has an isolated production workflow; other
+production acquisition workflows and live provider qualification remain separate work.
+
+## Lighthouse machine exchange
+
+The two exact endpoints are `GET /_internal/fleet-collectors/performance/targets`
+and `POST /_internal/fleet-collectors/performance/observations`. Configure Access
+path exemptions for precisely those two paths on the corresponding private owner
+hostname so the Worker receives GitHub's signed assertion. The rest of the private
+site retains its owner Access policy. Worker authentication verifies the exact
+hostname, configured collector role, GitHub issuer and signing keys, method-specific
+audience, immutable repository and owner IDs, main branch, environment, workflow,
+GitHub-hosted runner, event type and token times. The audience is the exact HTTPS
+origin plus endpoint path and `#GET` or `#POST`. Tokens cannot be used for owner
+routes, another hostname, stage, workflow or method.
+
+The staging `fleet-staging-collectors.yml` Lighthouse lane needs the environment
+variable `FLEET_STAGING_COLLECTOR_ORIGIN`. The production `fleet-production-performance.yml`
+workflow uses environment `fleet-production`, variables `FLEET_PRODUCTION_OWNER_ID`
+and `FLEET_PRODUCTION_COLLECTOR_ORIGIN`, and repository variable
+`FLEET_PRODUCTION_COLLECTIONS=enabled`. Each variable must target the corresponding
+verified environment. Configure environment branch restrictions for `main`.
+No long-lived R2 credential is needed for Lighthouse. Production remains gated by
+the activation policy and production collection opt-in. Returned targets contain
+only public Lighthouse URLs and project IDs; submitted documents are bounded,
+validated and written conditionally at the verified seed's performance key.
+The existing cron imports accepted measurements; retries preserve the last
+accepted dashboard readings.
+
+Staging and production Domain Rating and Search Console use the same exact family/method OIDC
+contract at `/_internal/fleet-collectors/domains/targets` and
+`/_internal/fleet-collectors/search/targets`, with matching
+`observations` POST paths. `fleet-production-domain-rating.yml` and `fleet-production-search-console.yml`
+are separately restricted to `fleet-production` and the default branch. Staging uses
+`fleet-staging-domain-rating.yml` and `fleet-staging-search-console.yml`, each
+with an independently pinned workflow identity and `fleet-staging` environment. Exempt only these exact paths from
+Access so the application can verify signed GitHub assertions. Independently
+set repository variables `FLEET_PRODUCTION_DOMAINS=enabled` and
+`FLEET_PRODUCTION_SEARCH=enabled` after qualifying each lane. The domains job
+needs `FLEET_PRODUCTION_AHREFS_PUBLIC_API_KEY` as an environment secret. Search
+needs environment variables `FLEET_PRODUCTION_GOOGLE_WIF_PROVIDER`,
+`FLEET_PRODUCTION_GOOGLE_SERVICE_ACCOUNT`, `FLEET_PRODUCTION_GOOGLE_QUOTA_PROJECT`.
+Restrict Google federation to the immutable repository ID, main branch and
+production environment; grant read-only Search Console property access and
+quota project usage. Map `google.subject=assertion.sub` and attributes for
+`repository_id`, `repository_owner_id`, `ref`, `environment`, and `workflow_ref`
+from their corresponding GitHub assertions. The Google provider condition must
+also bind its exact Search workflow ref (different from Lighthouse and Domain
+Rating):
+
+```
+assertion.repository_id == '1306418865' &&
+assertion.repository_owner_id == '305889503' &&
+assertion.ref == 'refs/heads/main' &&
+assertion.environment == 'fleet-production' &&
+assertion.workflow_ref == 'sass-maker/app-health/.github/workflows/fleet-production-search-console.yml@refs/heads/main' &&
+assertion.runner_environment == 'github-hosted' &&
+assertion.event_name in ['schedule','workflow_dispatch']
+```
+
+The dedicated staging provider uses `fleet-staging` and
+`sass-maker/app-health/.github/workflows/fleet-staging-search-console.yml@refs/heads/main`.
+During qualification, verify that the counterpart environment, Lighthouse and
+Domain Rating workflows and pull-request refs are each denied Google federation,
+even if a token has the same audience. No R2 S3 credentials enter these jobs.
+
+
+## Private browser workspace synchronization
+
+The production owner origin provides exact same-origin GET and PUT routes
+at `/v1/owner-workspaces/scoreboard` and `/v1/owner-workspaces/app-store` (also under
+`/api/dashboard`). Both require the owner Access assertion and verified production
+seed identity. The standby preview can read and export saved documents. PUT
+requires an activated writer in addition to the ordinary exact Origin and JSON
+checks. Documents use the existing client workspace validators, a 16 MiB encoded
+bound, revision-based conditional R2 writes and private identity-specific keys.
+Conflicts keep the current saved cloud document and expose the unsaved change for
+backup/reconciliation. The active origin hydrates the cloud workspace after reload
+or on another device, with browser cache used only for recovery. Local and staging
+origins continue using the existing IndexedDB stores. Import the old origin's JSON
+backups using each workspace's existing backup UI once active; private data never
+belongs in the repository or static web assets.
+
+## Public technical SEO audit
+
+A verified seed may declare `collectorTargets["seo-audit"]`, the canonical
+public-metric homepage targets independent of previously observed audit results.
+Each target must match the current project policy and exact primary HTTPS domain.
+Existing seeds lacking this list remain readable with retained audit evidence.
+
+`fleet-staging-seo-audit.yml` and `fleet-production-seo-audit.yml` use distinct
+GitHub OIDC workflow identities and independent repository enable variables
+`FLEET_STAGING_SEO_AUDIT` and `FLEET_PRODUCTION_SEO_AUDIT`. The stage master
+flag remains required. Configure exact `/_internal/fleet-collectors/seo-audit/targets`
+and `/observations` counterparts using the verified owner hostname. No provider
+secret is required. The runner checks out the reviewed shared SEO shell and parser
+at a pinned SaaS Maker revision. Its transport allows only the declared HTTPS
+hostname and www alias, pins public IPv4 resolution, refuses foreign redirects
+and limits each request, response and total requests per target. The collector
+measures at most four targets concurrently and publishes bounded counts,
+check identifiers, reachability and the observed time. Raw HTML is never uploaded.
+
+## Public sitemap inventory
+
+The independent weekly staging and production workflows use GitHub OIDC on exact
+`/sitemap-inventory/targets`, `/sitemap-inventory/artifacts` and
+`/sitemap-inventory/observations` suffixes of `/_internal/fleet-collectors`.
+Enable the respective `FLEET_STAGING_SITEMAP_INVENTORY` or
+`FLEET_PRODUCTION_SITEMAP_INVENTORY` repository variable. The staging master
+switch also applies. Seed policy includes exact project/surface pairs. No
+provider token is required. A nonempty independently captured sitemap target policy
+is required before enabling the lane. The collector limits each target to 40 sitemap
+documents, 100,000 URLs, 16 MiB cumulative response bytes and three minutes,
+using pinned public HTTPS addresses on the canonical host.
+
+Only complete scoped URL sets are published. The digest-addressed private R2
+artifact excludes collection time, so unchanged sets reuse the same object.
+Each target can reserve at most three 16 MiB artifacts, including the current,
+previous and pending generations. The registry reserves capacity before writes,
+protects accepted and in-flight references, and reclaims obsolete generations
+under a server-time two-hour lease and serialized exchange/retirement. The latest
+accepted exchange and both imported generations remain protected even after a
+lease expires. Interrupted reservations can be reclaimed safely; capacity
+exhaustion preserves current evidence and fails the new collection. At 28 current targets this bounds inventory artifacts to 1,344 MiB
+per isolated owner identity. The bounded latest summary feed carries attempt
+and observed timestamps. The Search surface shows current inventory separately
+from historical Google Page Indexing and URL Inspection cohorts. Authenticated
+Google inspection follow-up requires its own qualified provider collector.
+
+## Historical migration archives
+
+The verified production import can expose the two immutable, private migration
+archives through the owner-authenticated Review & backup menu. Set
+`SITE_HEALTH_HISTORICAL_ARCHIVE_SHA256` and `SITE_HEALTH_SITEMAP_ARCHIVE_SHA256`
+to the actual read-back digests. The exact archive keys are
+`migration/2026-12-18/historical-evidence-<sha256>.tar.gz` and
+`migration/2026-12-18/current-sitemap-inventory-<sha256>.tar.gz`.
+Each download requires owner authentication and a matched production seed,
+including read-only standby. The Worker verifies the digest and the 16 MiB
+object bound before returning private, no-store attachment bytes. These are
+migration snapshots; scheduled collector evidence is refreshed independently.
 
 ## Cutover and recovery sequence
 

@@ -106,6 +106,26 @@ export const backupText = (workspace: Workspace) => JSON.stringify(workspace, nu
 export const backupBytes = (workspace: Workspace) =>
   new TextEncoder().encode(backupText(workspace)).length;
 export const MAX_CELLS = 60;
+export function captureRecovery(data:Workspace,project:Project,observation:Observation,attempt:Attempt):Workspace{
+  const restored={...data,projects:data.projects.some(item=>item.id===project.id)?data.projects:[...data.projects,project],
+    observations:data.observations.some(item=>item.id===observation.id)?data.observations:[...data.observations,observation],
+    attempts:data.attempts.some(item=>item.id===attempt.id)?data.attempts:[...data.attempts,attempt]};
+  const recovery=validateWorkspace(retain(restored));
+  if(!recovery.observations.some(item=>item.id===observation.id)||!recovery.attempts.some(item=>item.id===attempt.id))throw new Error('Capture recovery exceeds the combined workspace bounds');
+  return recovery;
+}
+
+export function latestSuccessfulCapture(workspace:Workspace,project?:Project){
+  return project?workspace.attempts.filter(attempt=>attempt.projectId===project.id&&attempt.status==='success')
+    .map(attempt=>workspace.observations.find(observation=>attempt.status==='success'&&observation.id===attempt.observationId)?.fetchedAt??'').sort().at(-1):undefined;
+}
+export function collectionDue(workspace:Workspace,project?:Project,now=Date.now()){
+  if(!project?.cadenceHours)return false;
+  const lastCapture=latestSuccessfulCapture(workspace,project);
+  const cadenceFrom=project.lastRunAt&&(!lastCapture||project.lastRunAt>lastCapture)?project.lastRunAt:lastCapture;
+  return !cadenceFrom||now-Date.parse(cadenceFrom)>project.cadenceHours*3600000;
+}
+
 export const emptyWorkspace = (): Workspace => ({
   version: 1,
   projects: [],

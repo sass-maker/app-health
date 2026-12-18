@@ -377,3 +377,44 @@ test('CLI replacement is import-only and changes no other project or historical 
   const artifact = JSON.parse(readFileSync(output, 'utf8'));
   assert.equal(artifact.records[0].googleReport.sitemapUrl, replacement.sitemapUrl); assert.equal(artifact.records[0].googleReports.length, 2);
 });
+
+
+test('invalid protocol ancestry, declarations, UTF-8 and page locations cannot replace a complete sitemap',async()=>{
+  const previous=await collectIndexCoverage({catalog,now,inventoryOnly:true,fetchImpl:fixtureFetch(docs)});
+  const badBytes=Buffer.concat([Buffer.from('<urlset><url><loc>https://example.com/app/'),Buffer.from([255]),Buffer.from('</loc></url></urlset>')]);
+  const malformed=[
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url xmlns=""><loc>https://example.com/app/a</loc></url></urlset>',
+    '<s:urlset xmlns:s="http://www.sitemaps.org/schemas/sitemap/0.9"><s:url xmlns:s="urn:wrong"><s:loc>https://example.com/app/a</s:loc></s:url></s:urlset>',
+    '<s:sitemapindex xmlns:s="http://www.sitemaps.org/schemas/sitemap/0.9"><s:sitemap xmlns:s="urn:wrong"><s:loc>https://example.com/sitemap.xml</s:loc></s:sitemap></s:sitemapindex>',
+    '<urlset xmlns:x="http://www.w3.org/2000/xmlns/"/>','<urlset xmlns:x="http://www.w3.org/XML/1998/namespace"/>','<urlset xmlns="http://www.w3.org/XML/1998/namespace"/>',
+    '<urlset><url><loc>https://example.com/app/a</loc><url><loc>https://example.com/app/b</loc></url></url></urlset>',
+    '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap xmlns=""><loc>https://example.com/sitemap.xml</loc></sitemap></sitemapindex>',
+    '<sitemapindex><sitemap><loc>https://example.com/sitemap.xml</loc><sitemap><loc>https://example.com/other.xml</loc></sitemap></sitemap></sitemapindex>',
+    '<?xml broken?><urlset/>','<?xml version="1.0" encoding="UTF-16"?><urlset/>',badBytes,
+    xml(['https://example.com/app/a','not-a-url']),xml(['https://example.com/app/%zz']),xml(['https:example.com/app/a']),
+  ];
+  for(const document of malformed){
+    const refreshed=await collectIndexCoverage({catalog,previous,now:'2026-10-30T12:00:00Z',inventoryOnly:true,fetchImpl:fixtureFetch({[sitemapUrl]:document})});
+    assert.equal(refreshed.records[0].inventoryAttempt.complete,false);assert.deepEqual(refreshed.records[0].inventory,previous.records[0].inventory);
+  }
+  const scoped=await inventorySitemap(target,{now,fetchImpl:fixtureFetch({[sitemapUrl]:'<?xml version="1.0" encoding="utf-8" standalone="yes"?>'+xml(['https://example.com/app/a','https://example.com/elsewhere','https://unrelated.example/app/a','http://example.com/app/a'])})});
+  assert.equal(scoped.complete,true);assert.deepEqual(scoped.urls,['https://example.com/app/a']);
+});
+
+
+test('robots discovery preserves readable custom directives and rejected locations cannot expose embedded values',async()=>{
+  const custom='https://example.com/custom.xml',robots='https://example.com/robots.txt';
+  const encodedRobots=newline=>Buffer.concat([Buffer.from('# comment '),Buffer.from([255]),Buffer.from(`${newline}Sitemap: ${custom}${newline}`)]);
+  for(const newline of ['\n','\r\n','\r']){
+    const good=await inventorySitemap(target,{now,fetchImpl:fixtureFetch({[robots]:encodedRobots(newline),[custom]:xml(['https://example.com/app/a']),[sitemapUrl]:xml([])})});
+    assert.equal(good.complete,true);assert.deepEqual(good.urls,['https://example.com/app/a']);assert.deepEqual(good.sitemaps,[custom]);
+  }
+  const robotsBytes=encodedRobots('\n');
+  const ambiguous=Buffer.concat([Buffer.from('Sitem'),Buffer.from([255]),Buffer.from(`p: ${custom}`)]);
+  const previous=await collectIndexCoverage({catalog,now,inventoryOnly:true,fetchImpl:fixtureFetch({[robots]:robotsBytes,[custom]:xml(['https://example.com/app/a'])})});
+  const nextDate='2026-10-30T12:00:00Z';
+  const failed=await collectIndexCoverage({catalog,previous,now:nextDate,inventoryOnly:true,fetchImpl:fixtureFetch({[robots]:ambiguous,[sitemapUrl]:xml([])})});
+  assert.equal(failed.records[0].inventoryAttempt.complete,false);assert.deepEqual(failed.records[0].inventory,previous.records[0].inventory);
+  const rejected=await inventorySitemap(target,{now,fetchImpl:fixtureFetch({[sitemapUrl]:xml(['https://credential-user:credential-password@example.com/app/?private-marker=123'])})});
+  assert.equal(rejected.complete,false);assert.equal(rejected.failures[0].url,sitemapUrl);assert.doesNotMatch(JSON.stringify(rejected.failures),/credential-user|credential-password|private-marker/);
+});

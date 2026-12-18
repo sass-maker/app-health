@@ -9,13 +9,18 @@ import { createBrandEvidenceRoutes } from '../lib/brand-evidence/routes-core.mjs
 import { createAppStoreRoutes } from '../lib/app-store/routes.mjs';
 import { buildReadinessProjection, readinessObservations, saveReadiness } from '../lib/dashboard-backend/readiness.mjs';
 import { outcomeProjection, OUTCOME_SOURCES } from '../lib/dashboard-backend/outcome-projection.mjs';
-import { buildEvidenceEnvelope, readRefreshReceipt, recordRefreshReceipt } from '../lib/dashboard-backend/evidence-freshness.mjs';
-import { exportStoreSnapshot, importStoreSnapshot } from '../lib/store-snapshot.mjs';
+import { readRefreshReceipt, recordRefreshReceipt, buildEvidenceEnvelope } from '../lib/dashboard-backend/evidence-freshness.mjs';
+import { exportStoreSnapshot, importStoreSnapshot,snapshotDigest } from '../lib/store-snapshot.mjs';
 import { durableSqlDatabase, durableTransaction } from './sql-adapter.mjs';
 import { DurableJobs } from './jobs.mjs';
 import { HTTP_FAMILIES,clarityRegistry,collectHttpBatch,currentCollectorProjects,prepareBatchPublication,commitBatchPublication,httpReadinessObservations,liveClarityProjection,httpClarityProjections } from './http-collectors.mjs';
 import { readEvidence } from './evidence.mjs';
 import { jsonResponse, readJson, routeResponse } from './http.mjs';
+import { hostedCollectorSeed, ownerEnvironment, productionSeedMatches, productionWriterActive } from '../lib/hosted-owner-identity.mjs';
+import { verifyProductionActivation } from './production-activation.mjs';
+import { inventoryArtifactDigest,inventoryArtifactKey,writeInventoryArtifact,verifyInventoryReference } from './sitemap-inventory.mjs';
+import { reserveInventory,completeInventory,pinInventory,acceptInventory,inventoryPruneCandidates,beginInventoryPrune,finishInventoryPrune } from './inventory-registry.mjs';
+import { collectorFamilies,collectorFeedLimit, newerCollectorRecords, overlayStagingObservations } from './staging-collector-feed.mjs';
 const unavailable = message => { throw Object.assign(new Error(message), { statusCode: 503 }); };
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
 class StoreState extends DurableObject {
@@ -23,9 +28,13 @@ class StoreState extends DurableObject {
     super(ctx, env); this.database = durableSqlDatabase(ctx.storage); this.transaction = durableTransaction(ctx.storage);
     this.database.exec('PRAGMA foreign_keys=ON');
   }
+  async writerAvailable() {
+    return this.env.SITE_HEALTH_WRITER_ROLE === 'active'
+      && await this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID).writerAvailable();
+  }
   async route(request, ...args) {
     try {
-      if(!['GET','HEAD'].includes(request.method)&&this.env.SITE_HEALTH_WRITER_ROLE!=='active')unavailable('Staging and read-only writes are disabled');
+      if(!['GET','HEAD'].includes(request.method)&&!await this.writerAvailable())unavailable('Staging and read-only writes are disabled');
       return await this.handleRoute(request, ...args);
     }
     catch (error) { return jsonResponse(error.statusCode ?? (error.code ? 422 : 503), { error: error.statusCode && error.statusCode < 500 ? error.message : 'Site Health cloud operation unavailable', ...(error.code ? {code:error.code} : {}) }); }
@@ -43,8 +52,136 @@ export class DashboardState extends StoreState {
     ctx.blockConcurrencyWhile(() => this.scheduleJobs());
   }
   now() { return new Date().toISOString(); }
-  activeWriter() { return this.env.SITE_HEALTH_WRITER_ROLE==='active'; }
+  activeWriter() { return productionWriterActive(this.env, this.runtime()); }
+  writerAvailable() { return this.activeWriter(); }
   runtime() { return this.store.getMetadata('cloud:runtime')?.value ?? null; }
+  stagingCollectorsEnabled(runtime) {
+    return this.env.SITE_HEALTH_WRITER_ROLE === 'staging' && !!hostedCollectorSeed(this.env, runtime);
+  }
+  collectorPolicy(family, runtime) {
+    if (this.activeWriter()) return runtime?.collectors?.[family];
+    if (family === 'clarity' && this.stagingCollectorsEnabled(runtime) && runtime.clarityPolicy) {
+      return { enabled: true, schedule: true };
+    }
+    return null;
+  }
+  inventoryRegistryAllowed(seedDigest){if(hostedCollectorSeed(this.env,this.runtime())!==seedDigest)fail('Inventory artifact exchange unavailable',403);}
+  #inventoryPending=Promise.resolve();
+  #inventoryOperation(operation){
+    const current=this.#inventoryPending.catch(()=>{}).then(operation);
+    this.#inventoryPending=current;return current;
+  }
+  #inventoryExchangeKey(seedDigest){return `collectors/${this.env.OWNER_STORE_ID}/${seedDigest}/sitemap-inventory.json`;}
+  async #inventoryExchangeReferences(seedDigest){
+    const object=await this.env.COLLECTOR_EXCHANGE.get(this.#inventoryExchangeKey(seedDigest));
+    if(!object)return new Set();
+    if(object.size>collectorFeedLimit)return new Set();
+    let doc;try{doc=await object.json();}catch(error){if(error instanceof SyntaxError)return new Set();throw error;}
+    if(doc?.stageId!==this.env.OWNER_STORE_ID||doc.seedDigest!==seedDigest||doc.family!=='sitemap-inventory'||!Array.isArray(doc.rows)
+      ||object.customMetadata?.qualifiedDigest!==snapshotDigest(doc))return new Set();
+    return new Set(doc.rows.map(row=>row.artifactDigest));
+  }
+  async #retireInventory(seedDigest,target,references){
+    if(references.has(target.digest)||!this.transaction(()=>beginInventoryPrune(this.store,target,target.digest,this.now())))return;
+    await this.env.EVIDENCE.delete(inventoryArtifactKey(this.env.OWNER_STORE_ID,seedDigest,target.digest));
+    this.transaction(()=>finishInventoryPrune(this.store,target,target.digest));
+  }
+  publishInventoryArtifact(seedDigest,artifact){return this.#inventoryOperation(async()=>{
+    this.inventoryRegistryAllowed(seedDigest);
+    const digest=inventoryArtifactDigest(artifact);
+    const candidates=inventoryPruneCandidates(this.store,this.now(),artifact);
+    if(candidates.length){const references=await this.#inventoryExchangeReferences(seedDigest);for(const candidate of candidates)await this.#retireInventory(seedDigest,candidate,references);}
+    this.transaction(()=>reserveInventory(this.store,artifact,digest,this.now()));
+    await writeInventoryArtifact(this.env.EVIDENCE,artifact,this.env.OWNER_STORE_ID,seedDigest);
+    this.transaction(()=>completeInventory(this.store,artifact,digest,this.now()));
+    return digest;
+  });}
+  commitInventoryExchange(seedDigest,rows,encoded,etag){return this.#inventoryOperation(async()=>{
+    this.inventoryRegistryAllowed(seedDigest);
+    for(const row of rows)await verifyInventoryReference(this.env.EVIDENCE,this.env.OWNER_STORE_ID,seedDigest,row);
+    this.transaction(()=>pinInventory(this.store,rows,this.now()));
+    return !!await this.env.COLLECTOR_EXCHANGE.put(this.#inventoryExchangeKey(seedDigest),encoded,{
+      onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'},customMetadata:{qualifiedDigest:snapshotDigest(JSON.parse(encoded))},
+    });
+  });}
+  pruneInventoryArtifacts(seedDigest){return this.#inventoryOperation(async()=>{
+    this.inventoryRegistryAllowed(seedDigest);
+    const candidates=inventoryPruneCandidates(this.store,this.now());if(!candidates.length)return;
+    const references=await this.#inventoryExchangeReferences(seedDigest);
+    for(const candidate of candidates)await this.#retireInventory(seedDigest,candidate,references);
+  });}
+  collectorAttempt(seedDigest,family){
+    if(hostedCollectorSeed(this.env,this.runtime())!==seedDigest||!collectorFamilies.includes(family))return null;
+    return this.store.getMetadata(`cloud:staging-attempt:${family}`)?.value??null;
+  }
+  applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt, resultCount=Object.keys(records).length }) {
+    return this.transaction(() => {
+      const runtime = this.runtime();
+      const expectedSeed = hostedCollectorSeed(this.env, runtime);
+      if (!expectedSeed || expectedSeed !== seedDigest
+        || !collectorFamilies.includes(family)) fail('Staging collection is unavailable', 403);
+      const key = `cloud:staging-observations:${family}`;
+      const attempt = `cloud:staging-attempt:${family}`;
+      const previous = this.store.getMetadata(attempt)?.value;
+      if (previous && Date.parse(previous) >= Date.parse(finishedAt)) return false;
+      const merged = newerCollectorRecords(this.store.getMetadata(key)?.value ?? {}, records, family, this.now());
+      if (merged) this.store.setMetadata(key, merged, { now: finishedAt });
+      if(family==='sitemap-inventory'){const accepted=merged??this.store.getMetadata(key)?.value??{};
+        acceptInventory(this.store,Object.entries(accepted).filter(([key])=>Object.hasOwn(records,key)).map(([,row])=>row));}
+      this.store.setMetadata(attempt, finishedAt, { now: finishedAt });
+      const tier=ownerEnvironment(this.env.OWNER_STORE_ID);
+      const label=tier==='production'?'Production':'Staging';
+      recordRefreshReceipt(this.store, {
+        family: family==='sitemap-inventory'?'sitemap-inventory':OUTCOME_SOURCES[family], scope: 'portfolio', runId: `${tier}-${family}-${Date.parse(finishedAt)}`,
+        state: !targetCount ? 'unavailable' : resultCount < targetCount ? 'failed' : 'succeeded',
+        startedAt: finishedAt, finishedAt, resultCount,
+        ...(resultCount < targetCount ? { code: `${tier.toUpperCase()}_COLLECTION_INCOMPLETE` } : {}),
+        summary: `${label} runner returned ${resultCount} of ${targetCount} targets`,
+      });
+      return true;
+    });
+  }
+  publishStagingRuntime(manifest) {
+    if (this.env.SITE_HEALTH_WRITER_ROLE !== 'staging'
+      || !/^[a-f0-9]{64}$/.test(manifest?.stagingSeedDigest ?? '')
+      || manifest.stagingSeedDigest !== this.env.SITE_HEALTH_STAGING_SEED_DIGEST) {
+      fail('Staging seed publication is unavailable', 403);
+    }
+    return this.transaction(() => {
+      const current = this.runtime();
+      if (current?.stagingSeedDigest === manifest.stagingSeedDigest) return current.revision;
+      if (current) fail('Runtime revision conflict', 409);
+      this.store.setMetadata('cloud:runtime', { ...manifest, revision: 1 });
+      return 1;
+    });
+  }
+  publishProductionRuntime(manifest) {
+    if (this.env.SITE_HEALTH_WRITER_ROLE !== 'production-standby' || !productionSeedMatches(this.env, manifest)) {
+      fail('Production seed publication is unavailable', 403);
+    }
+    return this.transaction(() => {
+      const current = this.runtime();
+      if (current?.ownerStoreId === manifest.ownerStoreId && current.productionSeedDigest === manifest.productionSeedDigest) return current.revision;
+      if (current) fail('Runtime revision conflict', 409);
+      this.store.setMetadata('cloud:runtime', { ...manifest, revision: 1 });
+      return 1;
+    });
+  }
+  async publishProductionActivation(document) {
+    const active = this.transaction(() => {
+      const runtime = this.runtime();
+      const activation = verifyProductionActivation(document, this.env, runtime);
+      if (productionWriterActive(this.env, runtime)) return runtime.revision;
+      if (runtime.revision !== activation.expectedRevision || runtime.productionActivationDigest) fail('Production runtime revision conflict', 409);
+      const revision = runtime.revision + 1;
+      this.store.setMetadata('cloud:runtime', { ...runtime, revision,
+        productionActivationRevision: revision, productionActivationDigest: activation.digest,
+        collectors: activation.collectors, externalCollectors: activation.externalCollectors });
+      return revision;
+    });
+    await this.scheduleJobs();
+    return active;
+  }
   recordJobReceipts(run) {
     const current=readRefreshReceipt(this.store,run.family,run);
     if(!current||(current.runId===run.runId&&current.state==='running'))recordRefreshReceipt(this.store,run);
@@ -59,6 +196,7 @@ export class DashboardState extends StoreState {
   async configureRuntime(manifest, expectedRevision = 0) {
     // Internal RPC only. Publication needs explicit operator preparation; this
     // method never reads arbitrary R2 keys or native filesystem paths.
+    if (ownerEnvironment(this.env.OWNER_STORE_ID) === 'production') fail('Production runtime needs verified activation', 403);
     const configured=this.transaction(() => {
       const previous = this.runtime();
       if ((previous?.revision ?? 0) !== expectedRevision) fail('Runtime revision conflict', 409);
@@ -112,7 +250,7 @@ export class DashboardState extends StoreState {
       }
       await this.scheduleJobs();return jsonResponse(202,{schemaVersion:'site-health.prefill.v1',startedAt:this.now(),sources,campaigns:'unavailable',capabilities:'cloud-http'});
     }
-    const projections = this.store.rebuildProjections({projects});
+    const projections = this.store.rebuildProjections({projects,persistCheckpoint:this.activeWriter()});
     const readiness = url.pathname.match(/^\/v1\/readiness\/([^/]+)$/);
     if (method === 'PUT' && readiness) return jsonResponse(200, saveReadiness(this.store, decodeURIComponent(readiness[1]), await readJson(request, 28*1024), this.now(), projects));
     if (method === 'POST' && url.pathname === '/v1/projections/rebuild') return jsonResponse(200, projections);
@@ -127,23 +265,30 @@ export class DashboardState extends StoreState {
     }
     if (url.pathname === '/v1/capabilities') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.capabilities, 'capabilities')).payload);
     if (url.pathname === '/v1/spend') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.spend, 'spend')).payload);
-    const payload = (await readEvidence(this.env.EVIDENCE, runtime?.dashboard, 'dashboard')).payload;
+    const baseline = (await readEvidence(this.env.EVIDENCE, runtime?.dashboard, 'dashboard')).payload;
+    const payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.store, baseline, this.now()) : baseline;
     let clarityByProject=payload.clarityByProject??{};
     if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.store,this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}
-    const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.store,this.env.EVIDENCE,projections.projects):{observations:[],authoritativeSources:[]};
+    const httpEvidence=url.pathname==='/v1/readiness'?await httpReadinessObservations(this.store,this.env.EVIDENCE,projections.projects,payload.readinessObservations??[],this.activeWriter()):[];
     if (url.pathname === '/v1/readiness') return jsonResponse(200, buildReadinessProjection({ ...projections,
       uiCoverage: runtime?.uiLibrary ? (await readEvidence(this.env.EVIDENCE, runtime.uiLibrary, 'ui-library')).payload.coverage : null,
-      generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...(payload.readinessObservations ?? []).filter(row=>!httpEvidence.authoritativeSources.includes(row.source)),...httpEvidence.observations] }));
+      generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...httpEvidence] }));
+    const inventoryReceipt=readRefreshReceipt(this.store,'sitemap-inventory');
+    const inventorySource=()=>buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:this.now()});
     const outcome = url.pathname.match(/^\/v1\/outcomes\/(domains|search|seo-audit|geo-awareness|ai-awareness|performance)$/);
-    if (outcome) return jsonResponse(200, outcomeProjection(payload, outcome[1], { receipt: readRefreshReceipt(this.store, OUTCOME_SOURCES[outcome[1]]), now: this.now() }));
+    if (outcome) {const result=outcomeProjection(payload, outcome[1], {
+      receipt: readRefreshReceipt(this.store, OUTCOME_SOURCES[outcome[1]]), now: this.now(),
+      latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && outcome[1] === 'search',
+    });if(outcome[1]==='search')result.inventorySource=inventorySource();return jsonResponse(200,result);}
     if (url.pathname === '/v1/evidence-status') return jsonResponse(200, { schemaVersion: 'site-health.evidence-status.v1', generatedAt: this.now(),
-      sources: Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source]) => [source, buildEvidenceEnvelope({ family: source, rows: outcomeProjection(payload,family).rows, receipt: readRefreshReceipt(this.store,source), now: this.now() })])),
+      sources:{...Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source]) => [source, outcomeProjection(payload, family, {
+        receipt: readRefreshReceipt(this.store,source), now: this.now(), latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && family === 'search',
+      }).source])),'sitemap-inventory':inventorySource()},
       campaigns: payload.campaigns ?? null, capabilities: runtime.collectors ?? {} });
     return jsonResponse(404, { error: 'route not found' });
   }
   async enqueueHttp(input,runtime,projects,requestKey=null) {
-    if(!this.activeWriter())unavailable('Staging and read-only collectors are disabled');
-    if(!HTTP_FAMILIES.includes(input.family)||!runtime?.collectors?.[input.family]?.enabled)unavailable('HTTP collector is not enabled');
+    if(!HTTP_FAMILIES.includes(input.family)||!this.collectorPolicy(input.family,runtime)?.enabled)unavailable('HTTP collector is not enabled');
     const scope=input.scope??'project';if(!['project','portfolio'].includes(scope))fail('Invalid refresh scope');
     let targets=currentCollectorProjects(projects).filter(project=>scope==='portfolio'||project.id===input.projectId);
     if(input.family==='clarity'){
@@ -156,10 +301,10 @@ export class DashboardState extends StoreState {
     return this.jobs.start({family:input.family,scope,projectId:scope==='project'?input.projectId:'',targets:targets.map(project=>project.id),catalog:runtime.catalog,clarityPolicy:runtime.clarityPolicy??null,generation:runtime.revision},requestKey,run=>{recordRefreshReceipt(this.store,run);if(input.family==='clarity')for(const project of targets)recordRefreshReceipt(this.store,{...run,scope:'project',projectId:project.id});});
   }
   async scheduleJobs() {
-    if(!this.activeWriter()){await this.ctx.storage.deleteAlarm();return;}
     const runtime=this.runtime(),now=Date.parse(this.now());
+    if(!this.activeWriter()&&!this.stagingCollectorsEnabled(runtime)){await this.ctx.storage.deleteAlarm();return;}
     for(const family of HTTP_FAMILIES){
-      const policy=runtime?.collectors?.[family];
+      const policy=this.collectorPolicy(family,runtime);
       if(!policy?.enabled||policy.schedule!==true){this.database.prepare('DELETE FROM _cloud_schedules WHERE family=?').run(family);continue;}
       const cadence=family==='clarity'?3*86400000:86400000;
       const receipt=readRefreshReceipt(this.store,family),last=Date.parse(receipt?.lastAttemptAt??'');
@@ -179,19 +324,33 @@ export class DashboardState extends StoreState {
       return;
     }
     for(const entry of due){
-      try{await this.enqueueHttp({family:entry.family,scope:'portfolio'},runtime,catalog.projects,`scheduled:${entry.family}:${entry.next_due}`);}catch{recordRefreshReceipt(this.store,{family:entry.family,scope:'portfolio',runId:`scheduled:${entry.family}:${entry.next_due}`,state:'unavailable',startedAt:this.now(),finishedAt:this.now(),code:'SCHEDULE_PREREQUISITES_UNAVAILABLE',summary:'Scheduled collector prerequisites unavailable; previous observations retained'});}
+      try {
+        await this.enqueueHttp({family:entry.family,scope:'portfolio'},runtime,catalog.projects,`scheduled:${entry.family}:${entry.next_due}`);
+      } catch {
+        const receipt = { family: entry.family, scope: 'portfolio', runId: `scheduled:${entry.family}:${entry.next_due}`,
+          state: 'unavailable', startedAt: this.now(), finishedAt: this.now(), code: 'SCHEDULE_PREREQUISITES_UNAVAILABLE',
+          summary: 'Scheduled collector prerequisites unavailable; previous observations retained' };
+        recordRefreshReceipt(this.store, receipt);
+        if (entry.family === 'clarity' && this.stagingCollectorsEnabled(runtime)) {
+          let registry;
+          try { registry = await clarityRegistry(this.env.EVIDENCE, runtime); } catch { /* Policy unavailable. */ }
+          for (const project of currentCollectorProjects(catalog.projects).filter(project => registry?.get(project.id)?.wired).slice(0, 256)) {
+            recordRefreshReceipt(this.store, { ...receipt, scope: 'project', projectId: project.id });
+          }
+        }
+      }
       this.database.prepare('UPDATE _cloud_schedules SET next_due=? WHERE family=? AND next_due=?').run(Date.parse(this.now())+entry.cadence,entry.family,entry.next_due);
     }
   }
   async alarm() {
-    if(!this.activeWriter()){await this.ctx.storage.deleteAlarm();return;}
     const runtime=this.runtime();
+    if(!this.activeWriter()&&!this.stagingCollectorsEnabled(runtime)){await this.ctx.storage.deleteAlarm();return;}
     try{await this.queueScheduled(runtime);}catch{await this.ctx.storage.setAlarm(Date.parse(this.now())+60000);return;}
     const claimed=this.jobs.claim(exhausted=>this.recordJobReceipts({...exhausted,code:'REFRESH_RETRY_EXHAUSTED'}));if(claimed?.exhausted){await this.scheduleJobs();return;}if(!claimed){await this.scheduleJobs();return;}
     await this.scheduleJobs();
     const {job,token}=claimed;
     try{
-      if(!HTTP_FAMILIES.includes(job.family))unavailable('Collector executor is not qualified');
+      if(!HTTP_FAMILIES.includes(job.family)||(!this.activeWriter()&&job.family!=='clarity'))unavailable('Collector executor is not qualified');
       const catalog=(await readEvidence(this.env.EVIDENCE,job.catalog,'catalog')).payload;
       const completed=job.progress?.completed??0,ids=job.targets.slice(completed,completed+(job.family==='clarity'?1:4));
       const projects=ids.map(id=>catalog.projects.find(project=>project.id===id));

@@ -1,0 +1,116 @@
+name: Fleet staging collectors
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/fleet-staging-collectors.yml'
+      - 'local/fleet-owner/scripts/run-staging-collector.mjs'
+  workflow_dispatch:
+    inputs:
+      family:
+        description: Staging collector
+        required: true
+        type: choice
+        options: [performance]
+  schedule:
+    - cron: '23 5 * * 0'
+
+jobs:
+  collect:
+    if: github.repository == 'sass-maker/app-health' && github.ref == 'refs/heads/main' && vars.FLEET_STAGING_COLLECTIONS == 'enabled' && vars.FLEET_STAGING_PERFORMANCE != 'disabled'
+    runs-on: ubuntu-24.04
+    environment: fleet-staging
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: fleet-staging-collector-performance
+      cancel-in-progress: false
+    env:
+      FLEET_STAGE_ID: ${{ vars.FLEET_STAGE_ID }}
+      FLEET_COLLECTOR_ORIGIN: ${{ vars.FLEET_STAGING_COLLECTOR_ORIGIN }}
+      FLEET_COLLECTOR_FAMILY: performance
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.20.0'
+      - name: Fetch Lighthouse targets with GitHub OIDC
+        run: node local/fleet-owner/scripts/github-performance-exchange.mjs targets "$RUNNER_TEMP/fleet-staging-targets.json"
+      - uses: actions/checkout@v4
+        with:
+          repository: sarthakagrawal927/psi-swarm
+          ref: 3ca1899e81efe477941cefa729d7b6b8ad1994a8
+          path: .psi-swarm-ci
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: .psi-swarm-ci/package.json
+      - name: Build PSI Swarm
+        working-directory: .psi-swarm-ci
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter psi-swarm build
+      - name: Collect bounded Lighthouse observations
+        id: measure
+        run: |
+          set -euo pipefail
+          export CHROME_PATH="$(command -v google-chrome)"
+          export PSI_SWARM_ROOT="$GITHUB_WORKSPACE/.psi-swarm-ci"
+          "$CHROME_PATH" --version
+          node local/fleet-owner/scripts/run-staging-collector.mjs performance "$RUNNER_TEMP/fleet-staging-targets.json" "$RUNNER_TEMP/fleet-staging-observations.json"
+      - name: Publish Lighthouse observations with GitHub OIDC
+        if: ${{ !cancelled() && (steps.measure.outcome == 'success' || steps.measure.outcome == 'failure') }}
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/fleet-staging-observations.json"
+          [[ -f "$file" ]] || exit 0
+          node local/fleet-owner/scripts/github-performance-exchange.mjs observations "$file"
+
+  lighthouse-canary:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: sarthakagrawal927/psi-swarm
+          ref: 3ca1899e81efe477941cefa729d7b6b8ad1994a8
+          path: .psi-swarm-ci
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.20.0'
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: .psi-swarm-ci/package.json
+      - name: Build PSI Swarm and measure the loopback fixture
+        run: |
+          set -euo pipefail
+          pnpm --dir .psi-swarm-ci install --frozen-lockfile
+          pnpm --dir .psi-swarm-ci --filter psi-swarm build
+          CHROME_PATH="$(command -v google-chrome)"
+          export CHROME_PATH PSI_SWARM_ROOT="$GITHUB_WORKSPACE/.psi-swarm-ci"
+          "$CHROME_PATH" --version
+          node .psi-swarm-ci/cli/test/fixtures/trace-regression-server.mjs &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
+          curl --noproxy '*' --connect-timeout 2 --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:43189/ >/dev/null
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { measurePerformance } from './local/fleet-owner/scripts/run-staging-collector.mjs';
+          const results = measurePerformance([{ projectId: 'fixture', url: 'http://127.0.0.1:43189/' }], process.env, { stdio: 'inherit' });
+          assert.equal(results.length, 1, 'The GitHub-hosted runner must produce a complete Lighthouse batch');
+          for (const preset of ['desktop', 'mobile']) {
+            assert.equal(results[0][preset].samples, 5);
+            console.log(preset, results[0][preset]);
+          }
+          NODE

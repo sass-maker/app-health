@@ -4,7 +4,8 @@ The local Fleet workspace preserves the former Site Health dashboard and collect
 runtime from `sass-maker/site-health@e2d528fc86e3dfa4fa69e64262317d0585e8aa5b`.
 It retains the established routes, loopback ports and browser storage names.
 Its dependency lockfiles and MIT notice stay with the source under
-`local/fleet-owner`. It is outside App Health’s Cloudflare deployment package.
+`local/fleet-owner`. The private owner Worker is built from that package and
+operates separately from the public App Health analytics service.
 
 ## Local setup
 
@@ -20,7 +21,9 @@ with generated policies and data beside the backend. Preserve the existing
 founder-control state directory and browser origin during a production-local
 cutover. Retain a transaction-consistent copy of each SQLite database,
 collector history and both existing owner evidence trees before reconciling.
-The local Fleet runtime should be the sole writer to that state directory.
+The local Fleet runtime owns that state directory until an explicit final
+freeze and verified private production activation. Retain the local copy for
+reconciled recovery after the final cutover.
 
 Start `pnpm fleet:owner` and open `http://127.0.0.1:4321/readiness`.
 If an old service owns the ports, the command exits before starting or
@@ -67,3 +70,31 @@ The local estate remains the source for readiness, notes, raw provider reports,
 browser state, collector inputs and history. The sync file has only aggregate
 values, stable project IDs and their observation dates, reporting windows and
 freshness. Normal production analytics and probes continue independently.
+
+## Private owner production workspace
+
+The full Fleet dashboard has an isolated Cloudflare owner hosting path. A fresh
+production identity uses its own three Durable Object databases, private evidence,
+collector exchange buckets and owner-only Access audience. A verified final
+snapshot imports native history and evidence at the recorded watermark before any
+owner write is allowed. Activation is a separate content-addressed operation,
+pinned to that production identity, source and runtime revision. See the
+[hosted owner runtime guide](../local/fleet-owner/apps/backend/cloudflare/README.md)
+for the preparation, verification and rollback procedure.
+
+After activation, the private readiness and App Store research workspaces use
+revision-checked cloud saves. The production UI can reopen the saved workspace on
+another device with the same owner authorization. Local and staging addresses
+retain their own browser storage and explicit backup export/import. Existing
+browser backups can be imported into production through the workspace UI; a
+separate browser copy remains available for recovery. An unavailable sync or
+conflicting revision requires reconciliation before retrying a save.
+
+Hosted qualification depends on the configured provider lanes. Clarity, usage
+and provider revenue have durable HTTP collection support. Domain Rating, Search
+Console and Lighthouse use bounded target and observation exchange contracts with
+isolated credentials and identities. The hosted workflows use exact per-family GitHub OIDC. Actual measurements require the corresponding active environment and
+provider qualification. Technical SEO has a bounded public-probe workflow. Public sitemap inventory has a separate bounded credentialless workflow; historical Google inspection denominators are retained. Native-only signals, authenticated indexing follow-up,
+manual GEO/AI inputs and durable brand/community/brief collection have remaining
+acquisition gaps. The former native application MCP adapter is local. The runtime
+retains prior qualified evidence while a collector is unavailable. When the migration archive digests are configured, Review & backup also offers authenticated downloads of the historical Site Health evidence and the migrated sitemap inventory snapshot.

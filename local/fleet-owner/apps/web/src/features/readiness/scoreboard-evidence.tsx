@@ -120,6 +120,11 @@ export function ScoreEvidence({ project, score }: { project: ScoreProject; score
         </span>
       </div>
       <p>{score.reason}</p>
+      {score.originalValue!==undefined&&<p>Original recorded value {String(score.originalValue)}</p>}
+      {score.confidenceAudit&&<NativeDisclosure>
+        <NativeSummary>Confidence audit{typeof score.confidenceAudit.assessedAt==='string'?` · ${dateLabel(score.confidenceAudit.assessedAt)}`:""}</NativeSummary>
+        <pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(score.confidenceAudit,null,2)}</pre>
+      </NativeDisclosure>}
       <h3>
         Supporting evidence <span>{score.evidence.length}</span>
       </h3>
@@ -136,6 +141,7 @@ export function ScoreEvidence({ project, score }: { project: ScoreProject; score
               <ChevronRight size={14} />
             </NativeSummary>
             <p>{e.note}</p>
+            {typeof e.sha256==='string'&&/^[a-f0-9]{64}$/u.test(e.sha256)&&<p className="break-all">Evidence SHA-256 <code>{e.sha256}</code></p>}
             {url ? (
               <a href={url} target="_blank" rel="noopener noreferrer">
                 {e.source}

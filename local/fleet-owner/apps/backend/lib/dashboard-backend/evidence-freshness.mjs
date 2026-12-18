@@ -24,6 +24,7 @@ export const EVIDENCE_POLICIES = Object.freeze({
   psi: { maximumAgeMs: 7 * DAY_MS, cadence: 'weekly', provenance: 'provider' },
   usage: { maximumAgeMs: DAY_MS, cadence: 'daily', provenance: 'provider' },
   search: { maximumAgeMs: DAY_MS, cadence: 'daily', provenance: 'provider' },
+  'sitemap-inventory':{maximumAgeMs:7*DAY_MS,cadence:'weekly',provenance:'public-probe'},
   // seo-audit and geo-observatory both probe public surfaces on a weekly cadence rather than
   // reading a provider API, so their provenance is the probe, not a vendor of record.
   seo: { maximumAgeMs: 7 * DAY_MS, cadence: 'weekly', provenance: 'public-probe' },
@@ -156,6 +157,7 @@ export function buildEvidenceEnvelope({
   family,
   rows = [],
   receipt = null,
+  latestPeriod = false,
   now = new Date().toISOString(),
   abandonedRunMs = ABANDONED_RUN_MS,
 }) {
@@ -190,13 +192,18 @@ export function buildEvidenceEnvelope({
     && (!lastSuccessAt || Date.parse(lastAttemptAt) >= Date.parse(lastSuccessAt))
   ) state = abandoned ? 'failed' : receipt.state;
   else if (!lastSuccessAt) state = receipt?.state === 'unavailable' ? 'unavailable' : 'stale';
+  const measuredPeriods = latestPeriod ? validRows.filter(row => row.period) : [];
+  const period = latestPeriod
+    ? measuredPeriods.toSorted((left, right) => Date.parse(right.observedAt) - Date.parse(left.observedAt))[0]?.period ?? null
+    : rows.find(row => row?.period)?.period ?? null;
   return {
     source: family,
     state,
     cadence: policy.cadence,
     provenance: rows.find((row) => row?.provenance)?.provenance ?? policy.provenance,
     observedAt,
-    period: rows.find((row) => row?.period)?.period ?? null,
+    period,
+    ...(latestPeriod ? { mixedPeriods: new Set(measuredPeriods.map(row => JSON.stringify(row.period))).size > 1 } : {}),
     lastAttemptAt,
     lastSuccessAt,
     freshUntil,

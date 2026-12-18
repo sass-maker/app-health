@@ -41,6 +41,9 @@ function indexObservations(projectId, rows) {
   return rows.filter(row => row.projectId === projectId).flatMap((row, index) => {
     const c = row.indexCoverage ?? {};
     const report = c.googleReport;
+    const inventorySuperseded=!!c.hostedInventory;
+    const historicalContext=inventorySuperseded&&Number.isFinite(c.total);
+    const historicalInspection=historicalContext&&Number.isFinite(c.indexedPercentage)&&Number.isFinite(Date.parse(c.observedAt));
     const scope = c.surfaceUrl ?? row.domain;
     const exempt = ['private-surface', 'no-public-surface'].includes(c.state);
     const base = { projectId, source: 'indexCoverage', unit: '%', qualification: exempt ? 'exempt' : 'proxy' };
@@ -51,10 +54,11 @@ function indexObservations(projectId, rows) {
         status: c.googleReportStale ? 'stale' : undefined,
         context: { scope, method: 'Google Page Indexing named-sitemap report', numerator: report?.indexedCount, denominator: report?.totalKnownCount, cohort: 'Google-known URLs', detail: report?.sitemapUrl },
         gap: 'Google-known sitemap URLs are a separate cohort from today’s discovered inventory. No report is not zero indexed.' },
-      { ...base, id: `indexCoverage:inventory:${index}`, label: `Current inventory indexed share · ${scope ?? ''}`,
+      { ...base, id: `indexCoverage:inventory:${index}`, label: `${historicalInspection?'Historical inspected inventory indexed share':'Current inventory indexed share'} · ${scope ?? ''}`,
         value: c.indexedPercentage ?? null, observedAt: c.observedAt ?? null,
-        context: { scope, method: 'URL Inspection of current sitemap inventory', numerator: c.indexed, denominator: c.total, cohort: 'discovered URLs', detail: `${c.checked ?? 0}/${c.total ?? '?'} inspected; inventory ${c.inventoryComplete ? 'complete' : 'partial'} dated ${c.inventoryObservedAt ?? 'unknown'}` },
-        gap: 'A full-inventory percentage requires a fresh complete inventory and a known, fresh inspection for every URL; partial inspection is not full indexing coverage.' },
+        status: historicalInspection?'retained':undefined,
+        context: { scope, method: historicalContext?'URL Inspection of historical sitemap inventory':'URL Inspection of current sitemap inventory', numerator: c.indexed, denominator: c.total, cohort: historicalContext?'historical discovered URLs':'discovered URLs', detail: `${c.checked ?? 0}/${c.total ?? '?'} inspected; inventory ${c.inventoryComplete ? 'complete' : 'partial'} dated ${c.inventoryObservedAt ?? 'unknown'}` },
+        gap: inventorySuperseded?historicalContext?'The current public sitemap inventory has no fingerprint-matched Google inspection cohort. The previous inspection counts and denominator remain historical evidence.':'No fingerprint-matched full-inventory Google inspection reading is available for the current public sitemap inventory.':'A full-inventory percentage requires a fresh complete inventory and a known, fresh inspection for every URL; partial inspection is not full indexing coverage.' },
     ];
   });
 }

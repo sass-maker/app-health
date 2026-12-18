@@ -4,8 +4,9 @@ import { DurableJobs } from '../../../cloudflare/jobs.mjs';
 import { emptyReadinessState } from '../../../lib/dashboard-backend/readiness-model.mjs';
 import { DurableObject } from 'cloudflare:workers';
 export class DashboardState extends Dashboard {
+  activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
   now(){return this.store?.getMetadata('test:clock')?.value??super.now();}
-  async scheduleJobs(){if(this.store?.getMetadata('test:pause')?.value){await this.ctx.storage.deleteAlarm();return;}return super.scheduleJobs();}
+  async scheduleJobs(){if(this.store?.getMetadata('test:fail-schedule')?.value){this.store.setMetadata('test:fail-schedule',false);throw new Error('Synthetic scheduling failure');}if(this.store?.getMetadata('test:pause')?.value){await this.ctx.storage.deleteAlarm();return;}return super.scheduleJobs();}
   async alarm(){this.lastAlarm=super.alarm();return this.lastAlarm;}
   runAlarm(){return this.alarm();}
   idle(){return this.lastAlarm??Promise.resolve();}
@@ -44,7 +45,16 @@ export class JobState extends DurableObject {
 }
 export default {
   async fetch(request,env) {
-    if (new URL(request.url).pathname !== '/__test') return worker.fetch(request,env);
+    const path = new URL(request.url).pathname;
+    if (path === '/__test-scheduled') {
+      try {
+        await worker.scheduled(null,env);
+        return new Response(null,{status:204});
+      } catch {
+        return new Response(null,{status:503});
+      }
+    }
+    if (path !== '/__test') return worker.fetch(request,env);
     const { binding='DASHBOARD', name='fixture', method, args=[] }=await request.json();
     try { return Response.json({result:await env[binding].getByName(name)[method](...args)}); }
     catch(error) {return Response.json({error:error.message},{status:409});}

@@ -1,6 +1,7 @@
 import { fetchClaritySnapshot,clarityEligibility,clarityTokenEnvironmentKey,readClarityProjection,createClarityRegistry } from '../lib/dashboard-backend/clarity-core.mjs';
 import { collectUsageEvidence,usageFailureSnapshot,mergeUsageSnapshots,usageObservations } from '../lib/dashboard-backend/usage-evidence-core.mjs';
 import { collectProviderRevenueEvidence,providerRevenueFailureSnapshot,mergeProviderRevenueSnapshots,providerRevenueObservations,validProviderRevenueTotal } from '../lib/dashboard-backend/provider-revenue-core.mjs';
+import { qualifiedSeededReadiness } from '../lib/dashboard-backend/seeded-readiness.mjs';
 import { isCurrentPortfolioProject } from '../lib/dashboard-backend/domain-scope.mjs';
 import { readEvidence,writeEvidence } from './evidence.mjs';
 import { recordRefreshReceipt,readRefreshReceipt } from '../lib/dashboard-backend/evidence-freshness.mjs';
@@ -102,22 +103,50 @@ export function commitBatchPublication({store,database,job,publication,now}) {
     const current=store.getMetadata(`cloud:source:${job.family}`)?.value?.digest??null;
     if(current!==publication.previousDigest)throw Object.assign(new Error('Collector evidence changed during publication'),{code:'PUBLICATION_REVISION_CONFLICT'});
     store.setMetadata(`cloud:source:${job.family}`,publication.reference,{now});
+    store.setMetadata(`cloud:source-projects:${job.family}`,Object.keys(publication.snapshot.records),{now});
   }
   const digest=publication.reference?.digest??snapshotDigest(publication.rows.map(r=>({projectId:r.projectId,digest:r.reference?.digest??null,error:r.error?.code??null})));
   database.prepare('INSERT INTO _cloud_publications(job_id,batch_id,digest,published_at) VALUES (?,?,?,?)').run(job.runId,batchId,digest,now);
   return {duplicate:false};
 }
-export async function httpReadinessObservations(store,bucket,projects){
-  const observations=[],authoritativeSources=new Set();
+export async function httpReadinessObservations(store,bucket,projects,seeded=[],allowBackfill=false){
+  seeded=qualifiedSeededReadiness(seeded);
+  const observations=[],authoritativeKeys=new Set(),providerGroups=new Set(),failedGroups=new Set();
+  const group=row=>`${row.projectId}\0${row.source}`;
+  const key=row=>`${group(row)}\0${row.id}`;
   for(const family of ['usage','provider-revenue']){
-    if(!store.getMetadata(`cloud:source:${family}`)?.value)continue;
+    const reference=store.getMetadata(`cloud:source:${family}`)?.value;
+    if(!reference)continue;
+    const coverageKey=`cloud:source-projects:${family}`;
     let snapshot;
-    try{snapshot=await sourceSnapshot(store,bucket,family);}
-    catch{snapshot=(family==='usage'?usageFailureSnapshot:providerRevenueFailureSnapshot)(projects);}
-    const rows=(family==='usage'?usageObservations:providerRevenueObservations)(projects,snapshot);
-    rows.forEach(row=>authoritativeSources.add(row.source));observations.push(...rows);
+    try{
+      snapshot=await sourceSnapshot(store,bucket,family);
+      if(allowBackfill&&!store.getMetadata(coverageKey)&&store.getMetadata(`cloud:source:${family}`)?.value?.digest===reference.digest){
+        store.setMetadata(coverageKey,Object.keys(snapshot.records));
+      }
+    }catch{
+      const coverage=store.getMetadata(coverageKey)?.value;
+      // Pre-coverage runtimes cannot establish which projects were attempted.
+      // A missing/corrupt cloud snapshot must not requalify any old seed reading.
+      const possiblyAttempted=Array.isArray(coverage)?projects.filter(project=>coverage.includes(project.id)):projects;
+      snapshot=(family==='usage'?usageFailureSnapshot:providerRevenueFailureSnapshot)(possiblyAttempted);
+    }
+    const attempted=projects.filter(project=>Object.hasOwn(snapshot?.records??{},project.id));
+    const rows=(family==='usage'?usageObservations:providerRevenueObservations)(attempted,snapshot);
+    for(const row of rows){
+      authoritativeKeys.add(key(row));
+      if(family==='provider-revenue')providerGroups.add(group(row));
+      if(snapshot.records[row.projectId]?.status==='failed')failedGroups.add(group(row));
+      observations.push(row);
+    }
   }
-  return {observations,authoritativeSources:[...authoritativeSources]};
+  const replaced=row=>authoritativeKeys.has(key(row))||providerGroups.has(group(row));
+  const retained=seeded.filter(row=>replaced(row)&&failedGroups.has(group(row))&&row.value!=null);
+  const retainedKeys=new Set(retained.map(key));
+  return [...seeded.filter(row=>!replaced(row)),
+    ...retained.map(row=>({...row,value:null,qualification:'unknown',status:'retained',
+      gap:`Refresh unavailable; last-known seeded ${row.value} ${row.unit??''} observed ${row.observedAt??'at an unknown date'}. ${row.gap??''}`.slice(0,1600)})),
+    ...observations.filter(row=>!retainedKeys.has(key(row)))];
 }
 export async function liveClarityProjection(store,bucket,projectId,runtime,now,registry=null){
   registry??=await clarityRegistry(bucket,runtime);
