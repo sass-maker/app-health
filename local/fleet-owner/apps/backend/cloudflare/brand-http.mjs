@@ -70,11 +70,11 @@ export function hostedBrandCollector(project,{fetchImpl=fetch,assertCurrent=()=>
       if(closed||transport!=='http'||!['json','page'].includes(extractor)||requests>=requestLimit||deadline.aborted)throw Error('Source collection budget exhausted');
       assertCurrent();if(!await allowed())throw Error('Owner collection authorization changed');assertCurrent();
       const url=extractor==='page'?approvedBrandWebsite(value,project):approvedCommunity(value);
-      if(url.origin==='https://www.reddit.com')throw Object.assign(Error('Reddit requires approved OAuth access'),{code:'upstream_blocked',providerPolicy:'approved-oauth-required'});
       const signal=AbortSignal.any([deadline,AbortSignal.timeout(10_000)]);
       const headers={accept:extractor==='json'?'application/json':'text/html,application/xhtml+xml','user-agent':'AppHealth/1.0 public source research'};
       let finalUrl=url,response;
       for(let redirects=0;;redirects++){
+        if(finalUrl.origin==='https://www.reddit.com')throw Object.assign(Error('Reddit requires approved OAuth access'),{code:'upstream_blocked',providerPolicy:'approved-oauth-required'});
         assertCurrent();if(!await allowed()||signal.aborted||requests>=requestLimit)throw Error('Source collection budget exhausted or authorization changed');assertCurrent();
         requests++;response=await fetchImpl(finalUrl.href,{method:'GET',redirect:'manual',signal,headers});
         if(extractor!=='page'||![301,302,303,307,308].includes(response.status)||response.redirected)break;

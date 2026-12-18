@@ -13,7 +13,7 @@ import { runApiModelCheck } from '../lib/brand-evidence/runner.mjs';
 import { HostedBrandAiBudget,hostedBrandAsk } from '../cloudflare/brand-ai.mjs';
 import { Miniflare } from 'miniflare';
 import { evidenceReference,writeEvidence } from '../cloudflare/evidence.mjs';
-import { approvedBrandWebsite } from '../cloudflare/brand-http.mjs';
+import { approvedBrandWebsite,hostedBrandCollector } from '../cloudflare/brand-http.mjs';
 const packageRoot=fileURLToPath(new URL('../../../',import.meta.url));
 const project={id:'fixture',name:'Example Product',websiteUrl:'https://brand.example.com/product',domains:['brand.example.com','secondary.example.com'],lifecycle:{status:'active'}};
 const archived={id:'archived',name:'Archived',websiteUrl:'https://archived.example.com/',domains:['archived.example.com'],lifecycle:{status:'archived'}};
@@ -158,4 +158,11 @@ test('hosted brand check identity and profile fence survive exact full-store sna
   const snapshot=exportStoreSnapshot(original.database,'brand',{now:now()});importStoreSnapshot(restored.database,restored.transaction,snapshot,'brand');
   assert.equal(restored.store.apiModelPanelObservations('fixture').length,0);assert.equal(restored.store.listObservations('fixture').length,1);assert.equal(exportStoreSnapshot(restored.database,'brand',{now:now()}).digest,snapshot.digest);
  }finally{original.database.close();restored.database.close();}
+});
+
+
+test('even a catalog alias and approved website redirect cannot bypass Reddit provider denial',async()=>{
+ const requests=[];const collector=hostedBrandCollector({...project,domains:[...project.domains,'www.reddit.com']},{fetchImpl:async url=>{requests.push(url);return new Response(null,{status:302,headers:{location:'https://www.reddit.com/search.json'}});}});
+ try{await assert.rejects(collector.collect({url:project.websiteUrl,extractor:'page',transport:'http'}),error=>error.providerPolicy==='approved-oauth-required');assert.deepEqual(requests,[project.websiteUrl]);}
+ finally{await collector.close();}
 });
