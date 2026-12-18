@@ -158,6 +158,7 @@ export function buildEvidenceEnvelope({
   rows = [],
   receipt = null,
   latestPeriod = false,
+  coverageObservedAt,
   now = new Date().toISOString(),
   abandonedRunMs = ABANDONED_RUN_MS,
 }) {
@@ -175,14 +176,15 @@ export function buildEvidenceEnvelope({
       && typeof signal.observedAt === 'string' && Date.parse(signal.observedAt) === observed;
   });
   const observedAt = latestTimestamp(validRows.map((row) => row.observedAt));
-  const lastSuccessAt = latestTimestamp([receipt?.lastSuccessAt, observedAt]);
+  const completeObservedAt=coverageObservedAt===undefined?observedAt:timestamp(coverageObservedAt);
+  const lastSuccessAt = latestTimestamp([receipt?.lastSuccessAt, completeObservedAt]);
   const lastAttemptAt = timestamp(receipt?.lastAttemptAt);
   // A successful process can return cached data or no observations. Keep its
   // receipt for run history, but only measured evidence can advance freshness.
-  const freshUntil = observedAt
-    ? new Date(Date.parse(observedAt) + policy.maximumAgeMs).toISOString()
+  const freshUntil = completeObservedAt
+    ? new Date(Date.parse(completeObservedAt) + policy.maximumAgeMs).toISOString()
     : null;
-  const expired = !freshUntil || Date.parse(observedAt) > Date.parse(now) + 5 * 60_000 || Date.parse(now) > Date.parse(freshUntil);
+  const expired = !freshUntil || Date.parse(completeObservedAt) > Date.parse(now) + 5 * 60_000 || Date.parse(now) > Date.parse(freshUntil);
   const abandoned = isAbandonedRefreshReceipt(receipt, now, abandonedRunMs);
   let state = expired ? 'stale' : 'fresh';
   if (receipt?.state === 'running' && !abandoned) state = 'refreshing';
@@ -202,6 +204,7 @@ export function buildEvidenceEnvelope({
     cadence: policy.cadence,
     provenance: rows.find((row) => row?.provenance)?.provenance ?? policy.provenance,
     observedAt,
+    ...(coverageObservedAt!==undefined?{coverageObservedAt:completeObservedAt}:{}),
     period,
     ...(latestPeriod ? { mixedPeriods: new Set(measuredPeriods.map(row => JSON.stringify(row.period))).size > 1 } : {}),
     lastAttemptAt,

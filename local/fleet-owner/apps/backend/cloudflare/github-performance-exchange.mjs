@@ -1,7 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { inventoryArtifactLimit,validateInventoryArtifact } from './sitemap-inventory.mjs';
 import { hostedCollectorSeed, ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
-import { collectorFamilies, boundedCollectorBatch, collectorFeedLimit, collectorManifestLimit, qualifiedCollectorFeed, validateCollectorManifest } from './staging-collector-feed.mjs';
+import { collectorFamilies, boundedCollectorBatch, collectorFeedLimit, collectorManifestLimit, qualifiedCollectorFeed, validateCollectorManifest, performanceAttemptHistory } from './staging-collector-feed.mjs';
 import { jsonResponse, readJson } from './http.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 
@@ -101,7 +101,7 @@ export async function collectorExchange(request, env, origin) {
   const now = new Date().toISOString();
   let qualified;
   try {
-    if (document?.family !== family || document.attemptCount !== undefined || document.attemptDigest !== undefined || document.fullAttempt !== undefined) throw new Error('Wrong family');
+    if (document?.family !== family || document.attemptCount !== undefined || document.attemptDigest !== undefined || document.fullAttempt !== undefined || document.selectiveAttempts !== undefined) throw new Error('Wrong family');
     qualified = qualifiedCollectorFeed(document, manifest, now);
   } catch { return jsonResponse(400, { error: 'Invalid collector observations' }); }
   const feed = { format: document.format, stageId: identity, seedDigest: digest,
@@ -128,14 +128,7 @@ export async function collectorExchange(request, env, origin) {
   }
   const merged=Object.values({...previous?.records,...qualified.records});
   const header={...feed,attemptDigest,attemptCount:feed.rows.length};
-  if(family==='performance'&&ownerEnvironment(identity)==='production'){
-    // Preserve the last actual full attempt even if a retry is published before
-    // the cron imports it. Older server-written full feeds are compatible.
-    const full=qualified.attemptProjectId?
-      previous?.fullAttempt??(previous&&!previous.attemptProjectId&&previousDocument.attemptDigest?{finishedAt:previous.finishedAt,resultCount:previous.resultCount,attemptDigest:previousDocument.attemptDigest}:null):
-      {finishedAt:qualified.finishedAt,resultCount:feed.rows.length,attemptDigest};
-    if(full)header.fullAttempt=full;
-  }
+  if(family==='performance'&&ownerEnvironment(identity)==='production')Object.assign(header,performanceAttemptHistory(qualified,previous,previousDocument,attemptDigest));
   let bounded;
   try{bounded=boundedCollectorBatch(header,merged);}catch{return jsonResponse(413,{error:'Collector observations exceed the upload limit'});}
   const {encoded,count}=bounded;

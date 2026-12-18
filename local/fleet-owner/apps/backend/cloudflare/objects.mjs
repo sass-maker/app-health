@@ -20,7 +20,7 @@ import { hostedCollectorSeed, ownerEnvironment, productionSeedMatches, productio
 import { verifyProductionActivation } from './production-activation.mjs';
 import { inventoryArtifactDigest,inventoryArtifactKey,writeInventoryArtifact,verifyInventoryReference } from './sitemap-inventory.mjs';
 import { reserveInventory,completeInventory,pinInventory,acceptInventory,inventoryPruneCandidates,beginInventoryPrune,finishInventoryPrune } from './inventory-registry.mjs';
-import { collectorFamilies,collectorFeedLimit, newerCollectorRecords, overlayStagingObservations, recoveredPerformanceCoverage } from './staging-collector-feed.mjs';
+import { collectorFamilies,collectorFeedLimit, newerCollectorRecords, overlayStagingObservations, completePerformanceCoverage } from './staging-collector-feed.mjs';
 const unavailable = message => { throw Object.assign(new Error(message), { statusCode: 503 }); };
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode }); };
 class StoreState extends DurableObject {
@@ -114,7 +114,7 @@ export class DashboardState extends StoreState {
     if(hostedCollectorSeed(this.env,this.runtime())!==seedDigest||!collectorFamilies.includes(family))return null;
     return this.store.getMetadata(`cloud:staging-attempt:${family}`)?.value??null;
   }
-  applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt, resultCount=Object.keys(records).length,attemptProjectId,fullAttempt }) {
+  applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt, resultCount=Object.keys(records).length,attemptProjectId,fullAttempt,selectiveAttempts={} }) {
     return this.transaction(() => {
       const runtime = this.runtime();
       const expectedSeed = hostedCollectorSeed(this.env, runtime);
@@ -141,46 +141,52 @@ export class DashboardState extends StoreState {
         ...(count<targetCount?{code:`${tier.toUpperCase()}_COLLECTION_INCOMPLETE`}:{}),
         summary:`${label} runner returned ${count} of ${targetCount} targets`,
       });
-      if(productionPerformance&&attemptProjectId){
+      if(productionPerformance){
         let original=this.store.getMetadata(fullKey)?.value;
-        // A full run can be imported for the first time in a merged retry
-        // feed. For an already imported legacy run preserve its exact receipt.
         const portfolio=readRefreshReceipt(this.store,source);
-        if(!original&&portfolio?.runId===`production-performance-${Date.parse(portfolio.finishedAt)}`){
+        if(!original&&portfolio&&portfolio.runId===`production-performance-${Date.parse(portfolio.finishedAt)}`){
           original=portfolio;this.store.setMetadata(fullKey,original,{now:finishedAt});
         }
-        if(fullAttempt&&(!original||Date.parse(fullAttempt.finishedAt)>Date.parse(original.finishedAt))){
+        if(!attemptProjectId){
+          recordRefreshReceipt(this.store,fullRun(finishedAt,resultCount));
+          original=readRefreshReceipt(this.store,source);
+          this.store.setMetadata(fullKey,original,{now:finishedAt});
+          // Older full exchange objects without membership metadata are safe
+          // only when their actual count equals all retained canonical rows.
+          if(!fullAttempt)fullAttempt={finishedAt,resultCount,readings:Object.keys(records).length===resultCount?Object.fromEntries(Object.entries(records).map(([id,row])=>[id,row.observedAt])):{}};
+        }else if(fullAttempt&&(!original||Date.parse(fullAttempt.finishedAt)>Date.parse(original.finishedAt))){
           recordRefreshReceipt(this.store,fullRun(fullAttempt.finishedAt,fullAttempt.resultCount));
           original=readRefreshReceipt(this.store,source);
           this.store.setMetadata(fullKey,original,{now:finishedAt});
         }
-        const succeeded=resultCount===1;
-        recordRefreshReceipt(this.store,{
-          family:source,scope:'project',projectId:attemptProjectId,runId:`production-performance-retry-${Date.parse(finishedAt)}`,
-          label:'Selective Lighthouse retry',state:succeeded?'succeeded':'failed',startedAt:finishedAt,finishedAt,resultCount,
-          code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`Production selective retry returned ${resultCount} of 1 target`,
-        });
-        if(recoveredPerformanceCoverage({records,targetCount,finishedAt,resultCount,attemptProjectId},original)){
+        if(attemptProjectId&&!Object.hasOwn(selectiveAttempts,attemptProjectId))selectiveAttempts={...selectiveAttempts,[attemptProjectId]:{finishedAt,resultCount}};
+        for(const [projectId,projectAttempt] of Object.entries(selectiveAttempts)){
+          const old=readRefreshReceipt(this.store,source,{scope:'project',projectId});
+          if(old&&Date.parse(old.finishedAt)>=Date.parse(projectAttempt.finishedAt))continue;
+          const count=projectAttempt.resultCount,at=projectAttempt.finishedAt;
           recordRefreshReceipt(this.store,{
-            family:source,scope:'portfolio',runId:`production-performance-recovered-${Date.parse(finishedAt)}`,
-            label:`Recovered ${targetCount}/${targetCount} canonical targets via selective retry (1/1)`,
-            state:'succeeded',startedAt:finishedAt,finishedAt,resultCount,
-          });
-        }else if(readRefreshReceipt(this.store,source)?.state!=='succeeded'){
-          // A new successful row alone must not clear a portfolio failure via
-          // the freshness envelope. Preserve the original full receipt and
-          // describe the actual selective attempt in the current receipt.
-          const fullSummary=original?`Latest full runner returned ${original.resultCount} of ${targetCount} targets.`:'No qualified full production attempt.';
-          recordRefreshReceipt(this.store,{
-            family:source,scope:'portfolio',runId:`production-performance-partial-retry-${Date.parse(finishedAt)}`,
-            label:'Portfolio coverage remains incomplete',state:'failed',startedAt:finishedAt,finishedAt,resultCount,
-            code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`${fullSummary} Selective retry returned ${resultCount} of 1 target; complete same-window coverage is unverified.`,
+            family:source,scope:'project',projectId,runId:`production-performance-retry-${Date.parse(at)}`,
+            label:'Selective Lighthouse retry',state:count===1?'succeeded':'failed',startedAt:at,finishedAt:at,resultCount:count,
+            code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`Production selective retry returned ${count} of 1 target`,
           });
         }
-      }else{
-        recordRefreshReceipt(this.store,fullRun(finishedAt,resultCount));
-        if(productionPerformance)this.store.setMetadata(fullKey,readRefreshReceipt(this.store,source),{now:finishedAt});
-      }
+        const coverage=completePerformanceCoverage({targetCount,fullAttempt,selectiveAttempts});
+        if(!coverage&&!this.store.getMetadata('cloud:production-performance-coverage'))this.store.setMetadata('cloud:production-performance-coverage',{oldestObservedAt:null},{now:finishedAt});
+        if(coverage){
+          this.store.setMetadata('cloud:production-performance-coverage',coverage,{now:finishedAt});
+          if(coverage.recovered){
+            const at=coverage.completedAt;
+            recordRefreshReceipt(this.store,{family:source,scope:'portfolio',runId:`production-performance-recovered-${Date.parse(at)}`,
+              label:`Recovered ${targetCount}/${targetCount} canonical targets via selective retry (1/1)`,
+              state:'succeeded',startedAt:at,finishedAt:at,resultCount:1});
+          }
+        }else if(attemptProjectId&&readRefreshReceipt(this.store,source)?.state!=='succeeded'){
+          const fullSummary=original?`Latest full runner returned ${original.resultCount} of ${targetCount} targets.`:'No qualified full production attempt.';
+          recordRefreshReceipt(this.store,{family:source,scope:'portfolio',runId:`production-performance-partial-retry-${Date.parse(finishedAt)}`,
+            label:'Portfolio coverage remains incomplete',state:'failed',startedAt:finishedAt,finishedAt,resultCount,
+            code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`${fullSummary} Selective retry returned ${resultCount} of 1 target; complete same-window coverage is unverified.`});
+        }
+      }else recordRefreshReceipt(this.store,fullRun(finishedAt,resultCount));
       return true;
     });
   }
@@ -318,14 +324,17 @@ export class DashboardState extends StoreState {
       generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...httpEvidence] }));
     const inventoryReceipt=readRefreshReceipt(this.store,'sitemap-inventory');
     const inventorySource=()=>buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:this.now()});
+    const performanceCoverageAt=runtime.productionSeedDigest?this.store.getMetadata('cloud:production-performance-coverage')?.value?.oldestObservedAt:undefined;
     const outcome = url.pathname.match(/^\/v1\/outcomes\/(domains|search|seo-audit|geo-awareness|ai-awareness|performance)$/);
     if (outcome) {const result=outcomeProjection(payload, outcome[1], {
       receipt: readRefreshReceipt(this.store, OUTCOME_SOURCES[outcome[1]]), now: this.now(),
       latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && outcome[1] === 'search',
+      coverageObservedAt:outcome[1]==='performance'?performanceCoverageAt:undefined,
     });if(outcome[1]==='search')result.inventorySource=inventorySource();return jsonResponse(200,result);}
     if (url.pathname === '/v1/evidence-status') return jsonResponse(200, { schemaVersion: 'site-health.evidence-status.v1', generatedAt: this.now(),
       sources:{...Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source]) => [source, outcomeProjection(payload, family, {
         receipt: readRefreshReceipt(this.store,source), now: this.now(), latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && family === 'search',
+        coverageObservedAt:family==='performance'?performanceCoverageAt:undefined,
       }).source])),'sitemap-inventory':inventorySource()},
       campaigns: payload.campaigns ?? null, capabilities: runtime.collectors ?? {} });
     return jsonResponse(404, { error: 'route not found' });

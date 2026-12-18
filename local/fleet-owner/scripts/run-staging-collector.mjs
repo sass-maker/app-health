@@ -75,7 +75,7 @@ export function summarizePerformanceRuns(runs) {
     const cohort = runs.filter(run => run.preset === preset);
     if (cohort.length !== PERFORMANCE_TARGET.samplesPerPreset
       || cohort.some(run => !Number.isFinite(run.performance_score) || run.performance_score < 0 || run.performance_score > 100
-        || !Number.isFinite(run.lcp) || run.lcp <= 0 || !run.lighthouse_version
+        || !Number.isFinite(run.lcp) || run.lcp <= 0 || run.lcp>600_000 || typeof run.lighthouse_version!=='string'||run.lighthouse_version.length>64||!/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(run.lighthouse_version)
         || run.lighthouse_version !== cohort[0].lighthouse_version)) return null;
     result[property] = {
       score: median(cohort.map(run => run.performance_score)),
@@ -119,6 +119,7 @@ export function measurePerformance(targets, env, { stdio = 'ignore' } = {}) {
   const chromeVersion = browserVersion.stdout?.match(/\b\d+\.\d+\.\d+\.\d+\b/)?.[0];
   if (browserVersion.status !== 0 || !chromeVersion) throw new Error('Chrome version unavailable');
   const runnerImage = [env.ImageOS, env.ImageVersion].filter(Boolean).join('-') || 'local';
+  if(!/^[a-z0-9._-]{1,100}$/i.test(runnerImage))throw new Error('Lighthouse runner image unavailable');
   const root = resolve(env.PSI_SWARM_ROOT);
   const deadline = Date.now() + PERFORMANCE_TARGET.portfolioTimeoutMs;
   return retryPerformanceTargets(targets,(target,remaining)=>{
@@ -201,7 +202,7 @@ async function main([family, input, output], env) {
   try {
     let rows = targets.length ? await { domains, search, performance: measurePerformance,'seo-audit':seoAudit }[family](targets, env) : [];
     feed.finishedAt = new Date().toISOString();
-    if(family==='seo-audit')rows=qualifyCollectedSeoRows(feed,rows,manifest,feed.finishedAt);
+    if(['seo-audit','performance'].includes(family))rows=qualifyCollectedSeoRows(feed,rows,manifest,feed.finishedAt);
     qualified = qualifiedCollectorFeed({ ...feed, rows }, manifest, feed.finishedAt);
   } catch {
     feed.finishedAt = new Date().toISOString();

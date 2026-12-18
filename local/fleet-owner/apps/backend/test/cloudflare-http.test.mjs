@@ -577,6 +577,19 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
      family:'performance',finishedAt:new Date().toISOString(),rows:[{...targets.targets.performance[0],observedAt:new Date(Date.now()-10_000).toISOString(),
        chromeVersion:'148.0.0.0',runnerImage:'ubuntu24-fixture',desktop:{score:97,lcp:1200,samples:5,lighthouseVersion:'13.0.0'},
        mobile:{score:90,lcp:2400,samples:5,lighthouseVersion:'13.0.0'}}]};
+   const earlyPost=document=>machineRequest(production,performanceObservationsPath,productionPost,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(document)});
+   const firstRetry={...perfFeed,attemptProjectId:perfFeed.rows[0].projectId,finishedAt:new Date(Date.now()-12*86400000).toISOString(),rows:[]};
+   assert.equal((await earlyPost(firstRetry)).status,200);assert.equal((await productionSchedule()).status,204);
+   const firstRetryRead=await (await productionRequest('/v1/outcomes/performance')).json();
+   assert.equal(firstRetryRead.source.failure.code,'PRODUCTION_COLLECTION_INCOMPLETE');
+   const expiredAt=new Date(Date.now()-10*86400000).toISOString(),expiredFull={...perfFeed,finishedAt:expiredAt,rows:[{...perfFeed.rows[0],observedAt:expiredAt}]};
+   assert.equal((await earlyPost(expiredFull)).status,200);assert.equal((await productionSchedule()).status,204);
+   const lateAt=new Date(Date.now()-60_000).toISOString(),lateRetry={...perfFeed,attemptProjectId:perfFeed.rows[0].projectId,finishedAt:lateAt,rows:[{...perfFeed.rows[0],observedAt:lateAt}]};
+   assert.equal((await earlyPost(lateRetry)).status,200);assert.equal((await productionSchedule()).status,204);
+   const lateRead=await (await productionRequest('/v1/outcomes/performance')).json();
+   assert.equal(lateRead.source.state,'stale');assert.equal(lateRead.source.coverageObservedAt,expiredAt);
+   const lateStatus=await (await productionRequest('/v1/evidence-status')).json();
+   assert.equal(lateStatus.sources.psi.state,'stale');
    assert.equal((await machineRequest(production,performanceObservationsPath,productionPost,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(perfFeed)})).status,200);
    assert.equal((await productionSchedule()).status,204);
    assert.equal((await (await productionRequest('/v1/outcomes/performance')).json()).rows[0].psi.value,97);
