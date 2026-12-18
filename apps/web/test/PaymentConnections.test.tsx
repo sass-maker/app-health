@@ -205,3 +205,25 @@ it('opens management with one read-only jobs request and no mutation notice or c
   ]);
   expect(screen.queryByText('Payment connection updated.')).toBeNull();
 });
+
+it('identifies the selected Dodo brand and limits exclusive routing to that brand', async () => {
+  const dodo = {
+    ...connection,
+    provider: 'dodo',
+    selector: 'brand_second',
+    account_id: 'dodo.' + connection.id,
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: RequestInfo | URL) =>
+      Response.json(
+        String(url).includes('/jobs') ? { jobs: [] } : { connections: [dodo], fixture_mode: false },
+      ),
+    ),
+  );
+  renderPanel();
+  expect(await screen.findByText('brand_second')).toBeVisible();
+  expect(screen.getByText(dodo.account_id)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'manage dodo' }));
+  expect(await screen.findByLabelText('Payment routing')).toHaveTextContent('whole brand');
+});
