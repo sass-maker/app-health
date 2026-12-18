@@ -30,9 +30,24 @@ test('actual Workerd weekly baselines and campaign receipts keep qualified histo
   await bucket.put(key,bytes);await bucket.put(`${prefix}/import-manifest-${weeklyDigest}.json`,JSON.stringify(weekly));await targets.put(targetKey,JSON.stringify(campaign));
   const request=(action,now,week,authorized=true)=>mf.dispatchFetch('http://fixture/',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action,now,week,authorized})}),call=async(...args)=>{const response=await request(...args);assert.equal(response.status,200);return response.json();};
   assert.deepEqual(await call('read','2026-12-18T00:00:00Z','2026-12-14'),imported);
-  let result=await call('weekly','2026-12-18T00:00:00Z');assert.equal(result.changed,true);assert.deepEqual(result.result.baseline,imported.baseline);
-  assert.equal((await call('weekly','2026-12-18T00:30:00Z')).changed,false);
-  const first=result.result;await call('legacy-weekly','2026-12-18T01:00:00Z','2026-12-14');result=await call('weekly','2026-12-21T00:00:00Z');assert.equal(result.changed,true);assert.deepEqual(result.result.baseline,first.projects);
+  const currentKey=`${prefix}/current/2026-12-14.json`;
+  let result=await call('weekly','2026-12-18T16:17:16.438Z');assert.equal(result.changed,true);assert.deepEqual(result.result.baseline,imported.baseline);
+  const firstWrite=(await bucket.head(currentKey)).etag;
+  assert.equal((await call('weekly','2026-12-18T16:59:59Z')).changed,false);
+  assert.equal((await bucket.head(currentKey)).etag,firstWrite);
+  assert.equal((await request('weekly','2026-12-18T17:17:06.890Z',undefined,false)).status,503);
+  assert.equal((await bucket.head(currentKey)).etag,firstWrite);
+  result=await call('weekly','2026-12-18T17:17:06.890Z');
+  assert.equal(result.changed,true);assert.equal(result.result.generatedAt,'2026-12-18T17:17:06.890Z');assert.deepEqual(result.result.baseline,imported.baseline);
+  const secondWrite=(await bucket.head(currentKey)).etag;assert.notEqual(secondWrite,firstWrite);
+  // A previous-hour metadata pointer after publication is repaired from the
+  // current R2 report without rewriting the already-published hour.
+  await call('legacy-weekly','2026-12-18T16:17:16.438Z','2026-12-14');
+  assert.equal((await call('weekly','2026-12-18T17:18:00Z')).changed,false);
+  assert.equal((await bucket.head(currentKey)).etag,secondWrite);
+  assert.equal((await call('weekly','2026-12-18T17:59:59Z')).changed,false);
+  assert.equal((await bucket.head(currentKey)).etag,secondWrite);
+  const first=result.result;await call('legacy-weekly','2026-12-18T17:17:06.890Z','2026-12-14');result=await call('weekly','2026-12-21T00:00:00Z');assert.equal(result.changed,true);assert.deepEqual(result.result.baseline,first.projects);
   assert.equal((await bucket.get(key)).size,bytes.length);
   await call('legacy-weekly','2026-12-18T00:00:00Z','2026-12-14');assert.equal((await call('weekly','2026-12-21T00:10:00Z')).changed,false);
   await bucket.delete(`${prefix}/current/2026-12-14.json`);assert.equal((await request('read','2026-12-21T00:00:00Z','2026-12-14')).status,503);
