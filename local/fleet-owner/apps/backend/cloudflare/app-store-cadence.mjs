@@ -1,4 +1,4 @@
-import { backupBytes,BACKUP_LIMIT,collectionDue,compactObservation,latestSuccessfulCapture,MAX_CELLS,retain,sameKey,validateWorkspace } from '../../web/src/features/app-store/domain.ts';
+import { backupBytes,BACKUP_LIMIT,collectionDue,compactObservation,hostedCollectionEligible,latestSuccessfulCapture,MAX_CELLS,retain,sameKey,validateWorkspace } from '../../web/src/features/app-store/domain.ts';
 import { createAppleCaptureService } from '../lib/app-store/routes.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { commitOwnerWorkspaceRecord,readOwnerWorkspaceRecord } from './owner-workspaces.mjs';
@@ -14,7 +14,7 @@ const day=now=>new Date(now).toISOString().slice(0,10);
 const untilTomorrow=now=>Math.floor(now/dayMs)*dayMs+dayMs+1000;
 const iso=now=>new Date(now).toISOString();
 const keysFor=project=>project.keywords.flatMap(term=>project.countries.map(country=>({term,country,platform:project.platform,limit:project.limit})));
-const eligible=project=>project?.hostedAutoRefresh===true&&project.cadenceHours>0&&project.keywords.length*project.countries.length>0&&project.keywords.length*project.countries.length<=MAX_CELLS;
+const eligible=hostedCollectionEligible;
 const configuration=project=>snapshotDigest({id:project.id,createdAt:project.createdAt,appId:project.app.id,cadenceHours:project.cadenceHours,hostedAutoRefresh:project.hostedAutoRefresh,keys:keysFor(project)});
 const lastCollection=(workspace,project)=>[project.lastRunAt,latestSuccessfulCapture(workspace,project)].filter(Boolean).sort().at(-1)??'';
 const validDate=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));

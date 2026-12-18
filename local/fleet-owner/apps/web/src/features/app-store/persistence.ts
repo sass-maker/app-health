@@ -1,5 +1,5 @@
 import { OwnerWorkspaceConflict } from '../../lib/owner-workspace.ts';
-import { retain, type ListingDraft, type Workspace } from './domain.ts';
+import { retain,sameProjectIdentity, type ListingDraft,type Project, type Workspace } from './domain.ts';
 import { ConflictError, type SavedWorkspace } from './storage.ts';
 export interface WorkspaceIO {
   read(): Promise<SavedWorkspace>;
@@ -51,34 +51,27 @@ export class DraftConflictError extends Error {
     this.latest = latest;
   }
 }
+const draftFingerprint=(draft:ListingDraft|undefined)=>draft?JSON.stringify([draft.id,draft.projectId,draft.locale,draft.name,draft.subtitle,draft.keywords,draft.description,draft.updatedAt]):null;
 export function replaceDraft(
   data: Workspace,
   next: ListingDraft,
-  base: string | undefined,
+  base: ListingDraft | undefined,
+  project:Project,
 ): Workspace {
-  const existing = data.drafts.find(
-    (d) => d.projectId === next.projectId && d.locale === next.locale,
-  );
-  if (existing?.updatedAt !== base) throw new DraftConflictError(existing??null);
-  if (!data.projects.some((p) => p.id === next.projectId))
-    throw new Error(
-      'This project was deleted in another tab. Export your on-screen draft before leaving.',
-    );
-  return {
-    ...data,
-    drafts: [
-      ...data.drafts.filter((d) => d.projectId !== next.projectId || d.locale !== next.locale),
-      next,
-    ],
-  };
+  const current=data.projects.find(p=>p.id===next.projectId);
+  if(!current||!sameProjectIdentity(current,project))throw new Error('This project was deleted or replaced on another device. Export your on-screen draft before leaving.');
+  const existing=data.drafts.find(d=>d.projectId===next.projectId&&d.locale===next.locale);
+  if(draftFingerprint(existing)!==draftFingerprint(base))throw new DraftConflictError(existing??null);
+  return {...data,drafts:[...data.drafts.filter(d=>d.projectId!==next.projectId||d.locale!==next.locale),next]};
 }
 export async function persistDraft(
-  change: (update: (data: Workspace) => Workspace) => Promise<void>,
-  next: ListingDraft,
-  base: string | undefined,
-): Promise<string> {
-  await change((data) => replaceDraft(data, next, base));
-  return next.updatedAt;
+  change:(update:(data:Workspace)=>Workspace)=>Promise<void>,
+  next:ListingDraft,
+  base:ListingDraft|undefined,
+  project:Project,
+):Promise<ListingDraft>{
+  await change(data=>replaceDraft(data,next,base,project));
+  return next;
 }
 
 export async function withDraftGuard(

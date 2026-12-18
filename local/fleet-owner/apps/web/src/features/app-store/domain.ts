@@ -108,6 +108,9 @@ export const backupText = (workspace: Workspace) => JSON.stringify(workspace, nu
 export const backupBytes = (workspace: Workspace) =>
   new TextEncoder().encode(backupText(workspace)).length;
 export const MAX_CELLS = 60;
+export function hostedCollectionEligible(project?:Project){
+  return project?.hostedAutoRefresh===true&&project.cadenceHours>0&&project.keywords.length*project.countries.length>0&&project.keywords.length*project.countries.length<=MAX_CELLS;
+}
 export function sameProjectIdentity(left:Project,right:Project){
   return left.id===right.id&&left.createdAt===right.createdAt&&left.app.id===right.app.id;
 }
@@ -157,11 +160,13 @@ export function captureRecovery(data:Workspace,project:Project,observation:Obser
 // Unattended permission belongs to the current hosted owner project, not to
 // portable backup contents. Importing an old backup cannot restore an opt-out.
 export function reconcileHostedImportConsent(current:Workspace,incoming:Workspace):Workspace{
-  return {...incoming,projects:incoming.projects.map(project=>{
+  return validateWorkspace({...incoming,projects:incoming.projects.map(project=>{
     const existing=current.projects.find(item=>sameProjectIdentity(item,project));
     const {hostedAutoRefresh:ignored,...research}=project;
-    return existing?.hostedAutoRefresh!==undefined?{...research,hostedAutoRefresh:existing.hostedAutoRefresh}:research;
-  })};
+    if(existing?.hostedAutoRefresh===undefined)return research;
+    const wouldResume=existing.hostedAutoRefresh&&!hostedCollectionEligible(existing)&&hostedCollectionEligible({...project,hostedAutoRefresh:true});
+    return {...research,hostedAutoRefresh:wouldResume?false:existing.hostedAutoRefresh};
+  })});
 }
 
 export function latestSuccessfulCapture(workspace:Workspace,project?:Project){

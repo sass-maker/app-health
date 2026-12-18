@@ -139,7 +139,7 @@ test('storage retries are bounded and provide valid capture recovery without pro
 });
 test('failed draft commit leaves base unchanged; refreshed retry and subsequent edits save', async () => {
   let current = base();
-  let marker = draft.updatedAt;
+  let marker = draft;
   let reject = true;
   const change = async (update: (data: Workspace) => Workspace) => {
     const next = update(current);
@@ -148,19 +148,19 @@ test('failed draft commit leaves base unchanged; refreshed retry and subsequent 
   };
   const next = { ...draft, name: 'Mine', updatedAt: '2026-10-25T10:01:00.000Z' };
   await assert.rejects(async () => {
-    marker = await persistDraft(change, next, marker);
+    marker = await persistDraft(change, next, marker,project);
   });
-  assert.equal(marker, draft.updatedAt);
+  assert.equal(marker.updatedAt, draft.updatedAt);
   assert.equal(current.drafts[0].name, 'Original');
   reject = false;
-  marker = await persistDraft(change, next, marker);
+  marker = await persistDraft(change, next, marker,project);
   marker = await persistDraft(
     change,
     { ...next, name: 'Edited again', updatedAt: '2026-10-25T10:02:00.000Z' },
-    marker,
+    marker,project,
   );
   assert.equal(current.drafts[0].name, 'Edited again');
-  assert.equal(marker, '2026-10-25T10:02:00.000Z');
+  assert.equal(marker.updatedAt, '2026-10-25T10:02:00.000Z');
 });
 test('true draft conflict exposes saved text and supports explicit keep-mine or load-saved recovery', async () => {
   const other = { ...draft, name: 'Theirs', updatedAt: '2026-10-25T10:01:00.000Z' };
@@ -170,10 +170,10 @@ test('true draft conflict exposes saved text and supports explicit keep-mine or 
   };
   const mine = { ...draft, name: 'Mine', updatedAt: '2026-10-25T10:02:00.000Z' };
   await assert.rejects(
-    () => persistDraft(change, mine, draft.updatedAt),
+    () => persistDraft(change, mine, draft,project),
     (e) => e instanceof DraftConflictError && e.latest?.name === 'Theirs',
   );
-  await persistDraft(change, mine, other.updatedAt);
+  await persistDraft(change, mine, other,project);
   assert.equal(current.drafts[0].name, 'Mine');
 });
 test('navigation, restore and backup actions wait for successful draft flush and stay blocked on failure', async () => {
@@ -417,9 +417,30 @@ test('rebased draft conflicts propagate the latest workspace and deletion requir
   const mine={...draft,name:'Mine',updatedAt:'2026-10-25T10:02:00.000Z'};
   let visible=initial,writes=0;
   const io={read:async()=>latest,write:async(data:Workspace,revision:number)=>{writes++;if(revision===1)throw new ConflictError();return {revision:3,data};}};
-  await assert.rejects(commitWorkspace(io,initial,data=>replaceDraft(data,mine,draft.updatedAt),{onRebase:value=>{visible=value;}}),
+  await assert.rejects(commitWorkspace(io,initial,data=>replaceDraft(data,mine,draft,project),{onRebase:value=>{visible=value;}}),
     error=>error instanceof DraftConflictError&&error.latest===null);
   assert.equal(visible.revision,2);assert.equal(writes,1);assert.deepEqual(visible.data.drafts,[]);
-  const restored=await commitWorkspace(io,visible,data=>replaceDraft(data,mine,undefined));
+  const restored=await commitWorkspace(io,visible,data=>replaceDraft(data,mine,undefined,project));
   assert.equal(restored.data.drafts[0].name,'Mine');
+});
+
+test('backup merge round trips explicit consent and restoration cannot resume a paused project',()=>{
+  for(const enabled of [true,false]){
+    const configured={...project,cadenceHours:24,hostedAutoRefresh:enabled};
+    const current=readBackup(backupText({...base(),projects:[configured]}));
+    assert.deepEqual(importSummary(current,readBackup(backupText(current)),'merge',true).workspace,current);
+  }
+  const incoming={...base(),projects:[{...project,cadenceHours:24,hostedAutoRefresh:true}]};
+  for(const paused of [{...incoming.projects[0],cadenceHours:0},{...incoming.projects[0],keywords:[]},{...incoming.projects[0],countries:[]}]){
+    const restored=importSummary({...base(),projects:[paused]},incoming,'replace',true).workspace;
+    assert.equal(restored.projects[0].hostedAutoRefresh,false);
+  }
+});
+
+test('listing rebases compare complete draft contents and original project identity',()=>{
+  const mine={...draft,name:'Mine'};
+  assert.throws(()=>replaceDraft({...base(),drafts:[{...draft,description:'Imported change at the same timestamp'}]},mine,draft,project),error=>error instanceof DraftConflictError);
+  const replacement={...project,app:{...project.app,id:'2'}};
+  assert.throws(()=>replaceDraft({...base(),projects:[replacement]},mine,draft,project),/replaced/);
+  assert.throws(()=>reconcileProjectEdit(replacement,project,{keywords:['new']}),/replaced/);
 });
