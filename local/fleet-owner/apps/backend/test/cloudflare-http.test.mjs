@@ -578,12 +578,32 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
        chromeVersion:'148.0.0.0',runnerImage:'ubuntu24-fixture',desktop:{score:97,lcp:1200,samples:5,lighthouseVersion:'13.0.0'},
        mobile:{score:90,lcp:2400,samples:5,lighthouseVersion:'13.0.0'}}]};
    const earlyPost=document=>machineRequest(production,performanceObservationsPath,productionPost,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(document)});
+   const metadataWrite=async(action,value)=>production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({binding:'DASHBOARD',name:productionId,method:'test',args:[action,value]})});
+   const nativeAt=new Date(Date.now()-20*86400000).toISOString();
+   assert.equal((await metadataWrite('metadata',{key:'evidence-refresh:psi:portfolio',value:{runId:'native-psi-success',scope:'portfolio',state:'succeeded',lastAttemptAt:nativeAt,lastSuccessAt:nativeAt,finishedAt:nativeAt,resultCount:1}})).status,200);
    const firstRetry={...perfFeed,attemptProjectId:perfFeed.rows[0].projectId,finishedAt:new Date(Date.now()-12*86400000).toISOString(),rows:[]};
    assert.equal((await earlyPost(firstRetry)).status,200);assert.equal((await productionSchedule()).status,204);
    const firstRetryRead=await (await productionRequest('/v1/outcomes/performance')).json();
    assert.equal(firstRetryRead.source.failure.code,'PRODUCTION_COLLECTION_INCOMPLETE');
+   const outOfWindowAt=new Date(Date.now()-11*86400000).toISOString(),outOfWindowObserved=new Date(Date.parse(outOfWindowAt)-6*3600000).toISOString();
+   const unqualifiedFull={...perfFeed,finishedAt:outOfWindowAt,rows:[{...perfFeed.rows[0],observedAt:outOfWindowObserved}]};
+   assert.equal((await earlyPost(unqualifiedFull)).status,200);assert.equal((await productionSchedule()).status,204);
+   const unqualifiedRead=await (await productionRequest('/v1/outcomes/performance')).json();
+   assert.equal(unqualifiedRead.source.state,'failed');assert.equal(unqualifiedRead.source.coverageObservedAt,null);
+   const repairAt=new Date(Date.parse(outOfWindowAt)+3600000).toISOString(),repair={...perfFeed,attemptProjectId:perfFeed.rows[0].projectId,finishedAt:repairAt,rows:[{...perfFeed.rows[0],observedAt:repairAt}]};
+   assert.equal((await earlyPost(repair)).status,200);assert.equal((await productionSchedule()).status,204);
+   const repairedRead=await (await productionRequest('/v1/outcomes/performance')).json();
+   assert.equal(repairedRead.source.state,'stale');assert.equal(repairedRead.source.coverageObservedAt,repairAt);
    const expiredAt=new Date(Date.now()-10*86400000).toISOString(),expiredFull={...perfFeed,finishedAt:expiredAt,rows:[{...perfFeed.rows[0],observedAt:expiredAt}]};
    assert.equal((await earlyPost(expiredFull)).status,200);assert.equal((await productionSchedule()).status,204);
+   const oldExchange=await production.getR2Bucket('COLLECTOR_EXCHANGE'),oldFeedKey=`collectors/${productionId}/${productionSeed.digest}/performance.json`;
+   const oldPublished=await (await oldExchange.get(oldFeedKey)).json();
+   const {fullAttempt:oldFull,selectiveAttempts:oldSelective,completedCoverage:oldCoverage,...legacyPublished}=oldPublished;
+   await oldExchange.put(oldFeedKey,JSON.stringify(legacyPublished));
+   assert.equal((await metadataWrite('deleteMetadata','cloud:production-performance-coverage')).status,200);
+   assert.equal((await productionSchedule()).status,204);
+   const restoredCoverage=await (await productionRequest('/v1/outcomes/performance')).json();
+   assert.equal(restoredCoverage.source.coverageObservedAt,expiredAt);
    const lateAt=new Date(Date.now()-60_000).toISOString(),lateRetry={...perfFeed,attemptProjectId:perfFeed.rows[0].projectId,finishedAt:lateAt,rows:[{...perfFeed.rows[0],observedAt:lateAt}]};
    assert.equal((await earlyPost(lateRetry)).status,200);assert.equal((await productionSchedule()).status,204);
    const lateRead=await (await productionRequest('/v1/outcomes/performance')).json();
@@ -636,6 +656,19 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await productionSchedule()).status,204);
    assert.equal((await metadata('cloud:full-portfolio-attempt:performance')).finishedAt,unseenFull.finishedAt);
    assert.equal((await metadata('evidence-refresh:psi:portfolio')).state,'succeeded');
+   const nextAt=offset=>new Date(Date.parse(unseenAt)+offset).toISOString();
+   const missedFull={...failedPerf,finishedAt:nextAt(1000)};
+   const missedSuccess={...selective,finishedAt:nextAt(2000),rows:[{...selective.rows[0],observedAt:nextAt(2000)}]};
+   const missedFailure={...failedRetry,finishedAt:nextAt(3000)};
+   const followingFull={...failedPerf,finishedAt:nextAt(4000)};
+   for(const document of [missedFull,missedSuccess,missedFailure,followingFull])assert.equal((await postPerformance(document)).status,200);
+   assert.equal((await productionSchedule()).status,204);
+   const latestPortfolio=await metadata('evidence-refresh:psi:portfolio');
+   assert.equal(latestPortfolio.state,'failed');assert.equal(latestPortfolio.lastSuccessAt,missedSuccess.finishedAt);
+   const latestProject=await metadata(`evidence-refresh:psi:${selective.attemptProjectId}`);
+   assert.equal(latestProject.state,'failed');assert.equal(latestProject.lastSuccessAt,missedSuccess.finishedAt);
+   assert.equal((await metadata('cloud:production-performance-coverage')).completedAt,missedSuccess.finishedAt);
+
 
    const feedKey=`collectors/${productionId}/${productionSeed.digest}/domains.json`;
    const observation={format:'app-health.production-observations.v1',stageId:productionId,seedDigest:productionSeed.digest,

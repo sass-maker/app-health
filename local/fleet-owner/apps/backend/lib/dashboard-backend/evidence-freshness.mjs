@@ -79,7 +79,7 @@ export function recordRefreshReceipt(store, run) {
   const key = refreshMetadataKey(run.family, run);
   const previous = store.getMetadata(key)?.value ?? null;
   const receipt = sanitizeRefreshReceipt(run);
-  if (!receipt.lastSuccessAt) receipt.lastSuccessAt = timestamp(previous?.lastSuccessAt);
+  if (!receipt.lastSuccessAt) receipt.lastSuccessAt = latestTimestamp([previous?.lastSuccessAt,run?.lastSuccessAt]);
   return store.setMetadata(key, receipt, { now: receipt.finishedAt ?? receipt.lastAttemptAt });
 }
 

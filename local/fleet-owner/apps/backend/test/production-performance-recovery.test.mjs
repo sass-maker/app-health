@@ -28,6 +28,7 @@ test('selective collection uses exactly one canonical target and retries missing
   assert.deepEqual(timed,[targets[0]]);
   const malformed=Array.from({length:10},(_,index)=>({preset:index<5?'desktop':'mobile-mid',performance_score:98,lcp:1200,lighthouse_version:'unknown'}));
   assert.equal(summarizePerformanceRuns(malformed),null);
+  assert.equal(summarizePerformanceRuns(malformed.map(run=>({...run,lighthouse_version:'13.0.0',lcp:0.5}))),null);
 });
 
 test('only a server-merged selective feed may carry other qualified rows and full-attempt history',()=>{
@@ -43,7 +44,7 @@ test('only a server-merged selective feed may carry other qualified rows and ful
   const qualified=qualify(stored);
   assert.deepEqual(qualified.fullAttempt,fullAttempt);
   assert.equal(qualified.resultCount,1);assert.equal(qualified.targetCount,2);
-  assert.deepEqual(completePerformanceCoverage(qualified),{completedAt:retryAt,oldestObservedAt:fullAt,recovered:true});
+  assert.deepEqual(completePerformanceCoverage(qualified),{completedAt:retryAt,oldestObservedAt:fullAt,recovered:true,targetCount:2});
   const late='2026-12-19T12:00:00.000Z';
   const delayed=qualify({...stored,finishedAt:late,rows:[observed,row(targets[1],late)],selectiveAttempts:{b:{finishedAt:late,resultCount:1,attemptDigest:'c'.repeat(64)}}});
   assert.equal(completePerformanceCoverage(delayed),null);
@@ -75,8 +76,24 @@ test('actual latest full membership survives legacy feeds, overlapping historica
   const afterFailure=performanceAttemptHistory(qualify(failedB),merged,{...retryA,...afterA},'f'.repeat(64));
   const final=qualify({...failedB,rows:[row(targets[0],next),retry],attemptCount:0,attemptDigest:'f'.repeat(64),...afterFailure});
   assert.equal(final.selectiveAttempts.b.resultCount,0);
+  assert.equal(final.selectiveAttempts.b.lastSuccessAt,retryAt);
   assert.equal(final.selectiveAttempts.a.resultCount,1);
   assert.deepEqual(completePerformanceCoverage(final),completePerformanceCoverage(merged));
+  const newFullAt='2026-12-18T13:00:00.000Z',newFull={...full,finishedAt:newFullAt,rows:[]};
+  const afterFull=performanceAttemptHistory(qualify(newFull),final,{...failedB,...afterFailure},'1'.repeat(64));
+  assert.deepEqual(afterFull.completedCoverage,completePerformanceCoverage(merged));
+  assert.equal(afterFull.selectiveAttempts.b.lastSuccessAt,retryAt);
+  assert.equal(afterFull.selectiveAttempts.b.qualifiedSuccess,undefined);
   const stale=buildEvidenceEnvelope({family:'psi',rows:[{observedAt:next},{observedAt:'2026-12-28T12:00:00.000Z'}],receipt:{state:'succeeded',lastSuccessAt:next,lastAttemptAt:next},now:'2026-12-28T12:00:00.000Z',coverageObservedAt:retryAt});
   assert.equal(stale.state,'stale');
+});
+
+test('a full-count result outside its genuine measurement window remains incomplete until selectively repaired',()=>{
+  const staleAt='2026-12-18T03:00:00.000Z',stale=row(targets[0],staleAt),full={...selective,attemptProjectId:undefined,finishedAt:fullAt,rows:[stale,row(targets[1],fullAt)]};
+  const q=qualify(full),h=performanceAttemptHistory(q,null,null,'3'.repeat(64));
+  assert.equal(completePerformanceCoverage({targetCount:2,...h}),null);
+  const old=qualify({...full,attemptCount:2,attemptDigest:'3'.repeat(64),...h});
+  const repair={...selective,attemptProjectId:'a',rows:[row(targets[0],retryAt)]};
+  const repaired=performanceAttemptHistory(qualify(repair),old,{...full,...h},'4'.repeat(64));
+  assert.deepEqual(repaired.completedCoverage,{completedAt:retryAt,oldestObservedAt:fullAt,recovered:true,targetCount:2});
 });

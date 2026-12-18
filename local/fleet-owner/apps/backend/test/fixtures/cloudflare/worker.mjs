@@ -30,6 +30,7 @@ export class DashboardState extends Dashboard {
   }
   test(action, value) {
     if (action === 'readMetadata') return this.store.getMetadata(value);
+    if (action === 'deleteMetadata'){this.database.prepare('DELETE FROM local_metadata WHERE key=?').run(value);return true;}
     if (action === 'metadata') return this.store.setMetadata(value.key,value.value);
     if (action === 'events') return this.store.listEvents();
     if (action === 'append') return this.store.append(value);

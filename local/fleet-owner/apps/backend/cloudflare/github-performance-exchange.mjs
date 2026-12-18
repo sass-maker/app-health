@@ -101,7 +101,7 @@ export async function collectorExchange(request, env, origin) {
   const now = new Date().toISOString();
   let qualified;
   try {
-    if (document?.family !== family || document.attemptCount !== undefined || document.attemptDigest !== undefined || document.fullAttempt !== undefined || document.selectiveAttempts !== undefined) throw new Error('Wrong family');
+    if (document?.family !== family || document.attemptCount !== undefined || document.attemptDigest !== undefined || document.fullAttempt !== undefined || document.selectiveAttempts !== undefined || document.completedCoverage !== undefined) throw new Error('Wrong family');
     qualified = qualifiedCollectorFeed(document, manifest, now);
   } catch { return jsonResponse(400, { error: 'Invalid collector observations' }); }
   const feed = { format: document.format, stageId: identity, seedDigest: digest,

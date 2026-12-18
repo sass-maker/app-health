@@ -75,7 +75,7 @@ export function summarizePerformanceRuns(runs) {
     const cohort = runs.filter(run => run.preset === preset);
     if (cohort.length !== PERFORMANCE_TARGET.samplesPerPreset
       || cohort.some(run => !Number.isFinite(run.performance_score) || run.performance_score < 0 || run.performance_score > 100
-        || !Number.isFinite(run.lcp) || run.lcp <= 0 || run.lcp>600_000 || typeof run.lighthouse_version!=='string'||run.lighthouse_version.length>64||!/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(run.lighthouse_version)
+        || !Number.isFinite(run.lcp) || run.lcp < 1 || run.lcp>600_000 || typeof run.lighthouse_version!=='string'||run.lighthouse_version.length>64||!/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(run.lighthouse_version)
         || run.lighthouse_version !== cohort[0].lighthouse_version)) return null;
     result[property] = {
       score: median(cohort.map(run => run.performance_score)),

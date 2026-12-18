@@ -114,7 +114,7 @@ export class DashboardState extends StoreState {
     if(hostedCollectorSeed(this.env,this.runtime())!==seedDigest||!collectorFamilies.includes(family))return null;
     return this.store.getMetadata(`cloud:staging-attempt:${family}`)?.value??null;
   }
-  applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt, resultCount=Object.keys(records).length,attemptProjectId,fullAttempt,selectiveAttempts={} }) {
+  applyStagingCollectorFeed(seedDigest, { family, records, targetCount, finishedAt, resultCount=Object.keys(records).length,attemptProjectId,fullAttempt,selectiveAttempts={},completedCoverage }) {
     return this.transaction(() => {
       const runtime = this.runtime();
       const expectedSeed = hostedCollectorSeed(this.env, runtime);
@@ -123,7 +123,9 @@ export class DashboardState extends StoreState {
       const key = `cloud:staging-observations:${family}`;
       const attempt = `cloud:staging-attempt:${family}`;
       const previous = this.store.getMetadata(attempt)?.value;
-      if (previous && Date.parse(previous) >= Date.parse(finishedAt)) return false;
+      const coverageKey='cloud:production-performance-coverage';
+      const backfill=family==='performance'&&ownerEnvironment(this.env.OWNER_STORE_ID)==='production'&&previous===finishedAt&&!this.store.getMetadata(coverageKey);
+      if (previous && Date.parse(previous) >= Date.parse(finishedAt)&&!backfill) return false;
       const merged = newerCollectorRecords(this.store.getMetadata(key)?.value ?? {}, records, family, this.now());
       if (merged) this.store.setMetadata(key, merged, { now: finishedAt });
       if(family==='sitemap-inventory'){const accepted=merged??this.store.getMetadata(key)?.value??{};
@@ -134,12 +136,13 @@ export class DashboardState extends StoreState {
       const source=family==='sitemap-inventory'?'sitemap-inventory':OUTCOME_SOURCES[family];
       const fullKey='cloud:full-portfolio-attempt:performance';
       const productionPerformance=tier==='production'&&family==='performance';
-      const fullRun=(at,count)=>({
+      const fullRun=(at,count,qualifiedComplete=true,lastSuccessAt)=>({
         family:source,scope:'portfolio',runId:`${tier}-${family}-${Date.parse(at)}`,
-        state: !targetCount?'unavailable':count<targetCount?'failed':'succeeded',
+        state: !targetCount?'unavailable':count<targetCount||!qualifiedComplete?'failed':'succeeded',
         startedAt:at,finishedAt:at,resultCount:count,
-        ...(count<targetCount?{code:`${tier.toUpperCase()}_COLLECTION_INCOMPLETE`}:{}),
-        summary:`${label} runner returned ${count} of ${targetCount} targets`,
+        ...(count<targetCount||!qualifiedComplete?{code:`${tier.toUpperCase()}_COLLECTION_INCOMPLETE`}:{}),
+        summary:`${label} runner returned ${count} of ${targetCount} targets${count===targetCount&&!qualifiedComplete?'; complete same-window evidence is unverified':''}`,
+        ...(lastSuccessAt?{lastSuccessAt}:{}),
       });
       if(productionPerformance){
         let original=this.store.getMetadata(fullKey)?.value;
@@ -147,15 +150,16 @@ export class DashboardState extends StoreState {
         if(!original&&portfolio&&portfolio.runId===`production-performance-${Date.parse(portfolio.finishedAt)}`){
           original=portfolio;this.store.setMetadata(fullKey,original,{now:finishedAt});
         }
-        if(!attemptProjectId){
-          recordRefreshReceipt(this.store,fullRun(finishedAt,resultCount));
-          original=readRefreshReceipt(this.store,source);
-          this.store.setMetadata(fullKey,original,{now:finishedAt});
-          // Older full exchange objects without membership metadata are safe
-          // only when their actual count equals all retained canonical rows.
-          if(!fullAttempt)fullAttempt={finishedAt,resultCount,readings:Object.keys(records).length===resultCount?Object.fromEntries(Object.entries(records).map(([id,row])=>[id,row.observedAt])):{}};
-        }else if(fullAttempt&&(!original||Date.parse(fullAttempt.finishedAt)>Date.parse(original.finishedAt))){
-          recordRefreshReceipt(this.store,fullRun(fullAttempt.finishedAt,fullAttempt.resultCount));
+        if(!attemptProjectId&&!fullAttempt){
+          // Older full exchange objects prove membership only when the
+          // actual count equals all retained canonical rows.
+          fullAttempt={finishedAt,resultCount,readings:Object.keys(records).length===resultCount?Object.fromEntries(Object.entries(records).map(([id,row])=>[id,row.observedAt])):{}};
+        }
+        const qualifiedFull=completePerformanceCoverage({targetCount,fullAttempt});
+        const priorSuccess=completedCoverage&&fullAttempt&&Date.parse(completedCoverage.completedAt)<Date.parse(fullAttempt.finishedAt)?completedCoverage.completedAt:undefined;
+        if(!attemptProjectId||fullAttempt&&(!original||Date.parse(fullAttempt.finishedAt)>Date.parse(original.finishedAt))){
+          const at=fullAttempt?.finishedAt??finishedAt,count=fullAttempt?.resultCount??resultCount;
+          recordRefreshReceipt(this.store,fullRun(at,count,!!qualifiedFull,priorSuccess));
           original=readRefreshReceipt(this.store,source);
           this.store.setMetadata(fullKey,original,{now:finishedAt});
         }
@@ -167,23 +171,23 @@ export class DashboardState extends StoreState {
           recordRefreshReceipt(this.store,{
             family:source,scope:'project',projectId,runId:`production-performance-retry-${Date.parse(at)}`,
             label:'Selective Lighthouse retry',state:count===1?'succeeded':'failed',startedAt:at,finishedAt:at,resultCount:count,
-            code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`Production selective retry returned ${count} of 1 target`,
+            code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`Production selective retry returned ${count} of 1 target`,lastSuccessAt:projectAttempt.lastSuccessAt,
           });
         }
         const coverage=completePerformanceCoverage({targetCount,fullAttempt,selectiveAttempts});
-        if(!coverage&&!this.store.getMetadata('cloud:production-performance-coverage'))this.store.setMetadata('cloud:production-performance-coverage',{oldestObservedAt:null},{now:finishedAt});
-        if(coverage){
-          this.store.setMetadata('cloud:production-performance-coverage',coverage,{now:finishedAt});
-          if(coverage.recovered){
-            const at=coverage.completedAt;
-            recordRefreshReceipt(this.store,{family:source,scope:'portfolio',runId:`production-performance-recovered-${Date.parse(at)}`,
-              label:`Recovered ${targetCount}/${targetCount} canonical targets via selective retry (1/1)`,
-              state:'succeeded',startedAt:at,finishedAt:at,resultCount:1});
-          }
-        }else if(attemptProjectId&&readRefreshReceipt(this.store,source)?.state!=='succeeded'){
+        const storedCoverage=this.store.getMetadata(coverageKey)?.value;
+        const historical=completedCoverage&&(!storedCoverage?.completedAt||Date.parse(completedCoverage.completedAt)>=Date.parse(storedCoverage.completedAt))?completedCoverage:storedCoverage;
+        const latestCoverage=coverage&&(!historical?.completedAt||Date.parse(coverage.completedAt)>=Date.parse(historical.completedAt))?coverage:historical;
+        this.store.setMetadata(coverageKey,latestCoverage??{oldestObservedAt:null},{now:finishedAt});
+        if(coverage?.recovered){
+          const at=coverage.completedAt;
+          recordRefreshReceipt(this.store,{family:source,scope:'portfolio',runId:`production-performance-recovered-${Date.parse(at)}`,
+            label:`Recovered ${targetCount}/${targetCount} canonical targets via selective retry (1/1)`,
+            state:'succeeded',startedAt:at,finishedAt:at,resultCount:1});
+        }else if(attemptProjectId&&!(latestCoverage?.completedAt&&readRefreshReceipt(this.store,source)?.state==='succeeded'&&original?.runId?.startsWith('production-performance-'))){
           const fullSummary=original?`Latest full runner returned ${original.resultCount} of ${targetCount} targets.`:'No qualified full production attempt.';
           recordRefreshReceipt(this.store,{family:source,scope:'portfolio',runId:`production-performance-partial-retry-${Date.parse(finishedAt)}`,
-            label:'Portfolio coverage remains incomplete',state:'failed',startedAt:finishedAt,finishedAt,resultCount,
+            label:'Portfolio coverage remains incomplete',state:'failed',startedAt:finishedAt,finishedAt,resultCount,lastSuccessAt:latestCoverage?.completedAt,
             code:'PRODUCTION_COLLECTION_INCOMPLETE',summary:`${fullSummary} Selective retry returned ${resultCount} of 1 target; complete same-window coverage is unverified.`});
         }
       }else recordRefreshReceipt(this.store,fullRun(finishedAt,resultCount));
@@ -324,7 +328,8 @@ export class DashboardState extends StoreState {
       generatedAt: this.now(), observations: [...readinessObservations(projections.projects, payload, clarityByProject), ...httpEvidence] }));
     const inventoryReceipt=readRefreshReceipt(this.store,'sitemap-inventory');
     const inventorySource=()=>buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:this.now()});
-    const performanceCoverageAt=runtime.productionSeedDigest?this.store.getMetadata('cloud:production-performance-coverage')?.value?.oldestObservedAt:undefined;
+    const productionCoverage=runtime.productionSeedDigest?this.store.getMetadata('cloud:production-performance-coverage'):null;
+    const performanceCoverageAt=productionCoverage?(productionCoverage.value?.oldestObservedAt??null):runtime.productionSeedDigest&&this.store.getMetadata('cloud:staging-attempt:performance')?null:undefined;
     const outcome = url.pathname.match(/^\/v1\/outcomes\/(domains|search|seo-audit|geo-awareness|ai-awareness|performance)$/);
     if (outcome) {const result=outcomeProjection(payload, outcome[1], {
       receipt: readRefreshReceipt(this.store, OUTCOME_SOURCES[outcome[1]]), now: this.now(),
