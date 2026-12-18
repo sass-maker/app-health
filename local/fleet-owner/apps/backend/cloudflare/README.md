@@ -429,6 +429,26 @@ API semantics: [DO SQLite](https://developers.cloudflare.com/durable-objects/api
 [Access JWTs](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/).
 
 
+## Hosted community and website evidence
+
+Set `SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS=1` only on the verified active
+production owner runtime. Existing daily/weekly brand profile schedule settings
+are retained. Only active canonical catalog projects are eligible, and weekly
+work opens on UTC Mondays using the native cadence. Owners can collect evidence
+manually using the existing private project brand routes. The Durable Object
+runs one project scope at a time, with at most one retry after interrupted work;
+owned interrupted source runs are recorded as errors and historical observations
+remain available. Disabling a schedule or changing the profile prevents an
+in-flight scheduled response from publishing obsolete findings.
+
+The HTTP adapter accepts only the fixed public Hacker News, Reddit and Reddit
+Insights snapshot routes, plus the project's approved canonical HTTPS website
+surface. It refuses redirects, credentials, unrelated hosts and queries outside
+the approved website. Each collection uses at most 16 requests, 10 seconds and
+2 MB per response, with no provider retries or authenticated consumer sessions.
+Unavailable sources produce explicit failures and retain prior evidence. The
+private brand interface continues to show saved findings and owner edits.
+
 ## Private Fleet owner MCP reader
 
 The named `FleetOwnerMcp` Worker entrypoint is available only over a named

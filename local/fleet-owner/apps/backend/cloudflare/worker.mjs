@@ -27,6 +27,10 @@ export default {
     if(env.SITE_HEALTH_WRITER_ROLE==='active'&&ownerEnvironment(env.OWNER_STORE_ID)==='production'){
       try{await env.APP_STORE.getByName(env.OWNER_STORE_ID).scheduleAutomaticResearch();}
       catch{console.warn('App Store automatic research scheduling unavailable');}
+      if(env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS==='1'){
+        try{await env.BRAND.getByName(env.OWNER_STORE_ID).scheduleHostedBrand();}
+        catch{console.warn('Hosted brand scheduling unavailable');}
+      }
     }
     await syncStagingCollectorFeed(env);
   },

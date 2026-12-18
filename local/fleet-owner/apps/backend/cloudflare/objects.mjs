@@ -3,7 +3,7 @@ import { DurableObject } from 'cloudflare:workers';
 import dashboardSchema from '../lib/dashboard-backend/migrations/001-initial.sql';
 import brandSchema from '../lib/brand-evidence/schema.sql';
 import { SqlDashboardStore } from '../lib/dashboard-backend/store-core.mjs';
-import { SqlBrandEvidenceStore } from '../lib/brand-evidence/store-core.mjs';
+import { HostedBrandEvidenceStore,HostedBrandCadence } from './brand-cadence.mjs';
 import { SqlAppStoreStore } from '../lib/app-store/store-core.mjs';
 import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
 import { createBrandEvidenceRoutes } from '../lib/brand-evidence/routes-core.mjs';
@@ -513,18 +513,47 @@ export class DashboardState extends StoreState {
 
 }
 export class BrandState extends StoreState {
+  #brandAlarmRunning=false;
   constructor(ctx, env) {
     super(ctx, env); this.kind='brand';
-    this.store = new SqlBrandEvidenceStore({ database:this.database, transaction:this.transaction, schemaSql:brandSchema });
+    this.store = new HostedBrandEvidenceStore({ database:this.database, transaction:this.transaction, schemaSql:brandSchema });
     this.growth = new GrowthCycleStore(this.store);
+    this.brandCadence=new HostedBrandCadence({store:this.store,database:this.database,transaction:this.transaction,allowed:()=>this.hostedBrandAllowed(),catalog:()=>this.hostedBrandCatalog(),now:()=>this.brandNow()});
+  }
+  brandNow(){return Date.now();}
+  async hostedBrandAllowed(){return this.env.SITE_HEALTH_PRODUCTION_BRAND_COLLECTIONS==='1'&&ownerEnvironment(this.env.OWNER_STORE_ID)==='production'&&await this.writerAvailable();}
+  async hostedBrandCatalog(){
+    const runtime=await this.env.DASHBOARD.getByName(this.env.OWNER_STORE_ID).runtime();
+    if(!productionWriterActive(this.env,runtime))unavailable('Hosted brand collection unavailable');
+    const catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload;
+    if(!Array.isArray(catalog.projects))unavailable('Hosted brand catalog unavailable');
+    return catalog.projects;
+  }
+  async scheduleHostedBrand(){
+    if(!await this.hostedBrandAllowed())return false;
+    if(await this.ctx.storage.getAlarm()===null)await this.ctx.storage.setAlarm(this.brandNow()+1000);
+    return true;
+  }
+  async alarm(){
+    if(this.#brandAlarmRunning)return;
+    this.#brandAlarmRunning=true;
+    try{
+      if(!await this.hostedBrandAllowed()){await this.ctx.storage.deleteAlarm();return;}
+      await this.ctx.storage.setAlarm(this.brandNow()+60_000);
+      const next=await this.brandCadence.step(at=>this.ctx.storage.setAlarm(at));
+      if(next===null)await this.ctx.storage.deleteAlarm();else await this.ctx.storage.setAlarm(next);
+    }catch{console.warn('Hosted brand collection will retry');await this.ctx.storage.setAlarm(this.brandNow()+300_000);}
+    finally{this.#brandAlarmRunning=false;}
   }
   async handleRoute(request, projects) {
     const url = new URL(request.url), method = request.method;
+    const enabled=await this.hostedBrandAllowed();
     const routes = createBrandEvidenceRoutes({ store:this.store, env:this.env,
-      checkReadiness: () => ({ready:false,reason:'Durable cloud AI checks are not qualified; saved evidence retained'}),
-      scheduleDescription: 'Cloud scheduling is not qualified; existing schedules remain on the native owner service.',
-      refreshBrandEvidence: async () => unavailable('Durable cloud brand collection is not qualified; saved evidence retained'),
-      prepareCommunityBrief: async () => unavailable('Cloud community brief collector is not qualified; drafts retained'),
+      checkReadiness: () => ({ready:false,reason:'Hosted AI checks unavailable; saved evidence retained'}),
+      communityReadiness:profile=>Boolean(enabled&&profile),
+      scheduleDescription: enabled?'Public community and website collection runs on each saved daily or weekly production schedule.':'Hosted brand collection disabled; saved evidence retained.',
+      refreshBrandEvidence: ({projectId,scope,trigger})=>this.brandCadence.refresh(projectId,scope,trigger),
+      prepareCommunityBrief: async () => unavailable('Cloud community brief model collector unavailable; drafts retained'),
     });
     return await routeResponse((response,helpers) => method === 'GET'
       ? routes.read(url,projects,response,helpers.json)

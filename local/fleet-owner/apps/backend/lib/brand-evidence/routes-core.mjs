@@ -22,6 +22,7 @@ export function createBrandEvidenceRoutes({
   refreshBrandEvidence,
   prepareCommunityBrief,
   checkReadiness = (profile) => resolveCheckSource(profile, env),
+  communityReadiness = profile=>Boolean(profile),
   scheduleDescription = 'Runs while the Site Health backend is open.',
   now = () => new Date().toISOString(),
 }) {
@@ -54,7 +55,7 @@ export function createBrandEvidenceRoutes({
       readiness: (() => {
         const source = checkReadiness(store.getProfile(match.projectId));
         return { api: { ready: source.ready, reason: source.reason ?? null },
-          community: { ready: Boolean(store.getProfile(match.projectId)) },
+          community: { ready: communityReadiness(store.getProfile(match.projectId)) },
           schedule: scheduleDescription };
       })(),
     });
