@@ -45,8 +45,8 @@ function providerResults(document, target, now) {
     // manufacture separate plausible results.
     const identity = new URL(hit.url);
     identity.hash = '';
-    identity.searchParams.sort();
-    identity.search = identity.searchParams.toString();
+    const encodedPairs = [...identity.searchParams].map(pair => new URLSearchParams([pair]).toString());
+    identity.search = encodedPairs.sort().join('&');
     if (canonicalIdentities.has(identity.href)) throw Error('duplicate-result-evidence');
     canonicalIdentities.add(identity.href);
     const captured = hit.source?.captured_at;

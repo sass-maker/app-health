@@ -226,6 +226,8 @@ test('separate provider receipts, applicable stale legacy coverage, and zero qua
   stored.runs.at(-1).observedAt=laterAt;delete stored.runs.at(-1).attemptedAt;
   store.setMetadata('cloud:geo-freeserp',stored);
   assert.equal(geoProviderStatus(store,identity,seed).latest.observedAt,null);
+  const replay=await replayGeoProvider(bucket,store,identity,seed,empty,stored.runs.at(-1));
+  assert.equal(replay.observedAt,null);assert.equal(replay.created,false);
   assert.equal(overlayGeoProvider(store,baseline,laterAt,policyDigest,projects).hostedGeo.observedAt,null);
   assert.equal(readRefreshReceipt(store,'geo').runId,'owner');
   recordRefreshReceipt(store,{family:'geo',runId:'owner-next',state:'succeeded',startedAt:laterAt,finishedAt:laterAt,resultCount:44});
@@ -286,11 +288,12 @@ test('canonical-equivalent fragment, hostname and encoded-query results stay unm
      [root+'/watch#one',root+'/watch#two'],
      ['https://'+target.rootDomain.toUpperCase()+'/watch',root+'/watch'],
      [root+'/watch?q=%31&v=2',root+'/watch?v=2&q=1'],
+     [root+'/watch?q=%31&q=2',root+'/watch?q=2&q=1'],
    ][index]??[root+'/watch?v=1',root+'/watch?v=2'];
    const results=urls.map(url=>({url,source:{index:'FreeSerp Global',captured_at:capture,digest}}));
    return Response.json({ok:true,...geoProviderSettings,filters:{lang:'en'},query,count:2,results});
  }});
- assert.equal(calls,47);
- assert.ok(batch.observations.slice(0,3).every(row=>row.class===null&&row.reason==='duplicate-result-evidence'&&row.attempts===2));
- assert.ok(batch.observations.slice(3).every(row=>row.class==='A'));
+ assert.equal(calls,48);
+ assert.ok(batch.observations.slice(0,4).every(row=>row.class===null&&row.reason==='duplicate-result-evidence'&&row.attempts===2));
+ assert.ok(batch.observations.slice(4).every(row=>row.class==='A'));
 });

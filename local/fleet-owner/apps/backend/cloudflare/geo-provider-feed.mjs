@@ -121,7 +121,7 @@ export function completeGeoProvider(store, batch, digest, projects, now) {
   const existing = current.runs.find(row => row.runId === batch.runId);
   if (existing) {
     if (existing.digest !== digest) fail('Another GEO provider batch is published', 409);
-    return { ...existing, created: false };
+    return { ...publicReceipt(existing), created: false };
   }
   const admission = current.admission;
   if (admission?.pendingDigest !== digest || admission.manifest.runId !== batch.runId) fail('GEO provider reservation changed', 409);
@@ -161,7 +161,7 @@ export async function readGeoProviderBatch(bucket, store, identity, seedDigest, 
 export async function replayGeoProvider(bucket, store, identity, seedDigest, input, existing) {
   const accepted = await readGeoProviderBatch(bucket, store, identity, seedDigest, existing.date);
   if (!accepted || snapshotDigest(input) !== existing.digest) fail('Another GEO provider batch is published', 409);
-  return { ...existing, created: false };
+  return { ...publicReceipt(existing), created: false };
 }
 function publicReceipt(row) {
   return row.observations > 0 ? row : { ...row, observedAt: null, attemptedAt: row.attemptedAt ?? null };
