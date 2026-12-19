@@ -47,7 +47,7 @@ async function harness({projects=[project('fixture')],role='active',token=true,s
  let mf=new Miniflare(options);
  const auth=await new SignJWT({email:'owner@fixture.example'}).setProtectedHeader({alg:'RS256',kid:'fixture'}).setSubject('owner').setIssuer(issuer).setAudience('audience').setIssuedAt().setExpirationTime('10m').sign(keys.privateKey);
  const rpc=async(method,...args)=>{const response=await mf.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({method,args,name:bindings.OWNER_STORE_ID})});const result=await response.json();if(!response.ok)throw new Error(result.error);return result.result;};
- const api=async(path,body)=>{const response=await mf.dispatchFetch(origin+'/api/dashboard'+path,{method:body===undefined?'GET':'POST',headers:{'cf-access-jwt-assertion':auth,...(body===undefined?{}:{origin,'content-type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});return {status:response.status,body:await response.json()};};
+ const api=async(path,body,raw=false)=>{const response=await mf.dispatchFetch(origin+'/api/dashboard'+path,{method:body===undefined?'GET':'POST',headers:{'cf-access-jwt-assertion':auth,...(body===undefined?{}:{origin,'content-type':'application/json'})},...(body===undefined?{}:{body:raw?body:JSON.stringify(body)})});return {status:response.status,body:await response.json()};};
  let bucket=await mf.getR2Bucket('EVIDENCE');
  const evidence=(family,payload)=>writeEvidence(bucket,{schema:'site-health.cloud-evidence.v1',family,source:'synthetic-fixture',provenance:'source-observation',observedAt:state.clock,payload});
  const manifest={catalog:await evidence('catalog',{projects,collections:[]}),dashboard:await evidence('dashboard',{generatedAt:state.clock,outcomes:{domains:[],search:[],performance:[],seoAudit:[],geoAwareness:[],aiAwareness:[]},readinessObservations:seeded}),clarityPolicy:await evidence('policy',clarityPolicy(projects)),uiLibrary:await evidence('ui-library',{siteHealth:{total:3,current:2,stale:1},projects:[],coverage:null}),capabilities:await evidence('capabilities',{skills:[],sources:{}}),spend:await evidence('spend',{state:'not-measured'}),collectors};
@@ -65,6 +65,9 @@ test('hosted production spend updates through the durable writer and owner reads
  const f=await harness({production:true,spendAnalytics:true});try{
   assert.equal((await f.api('/v1/spend')).body.state,'not-collected');
   assert.equal((await f.mf.dispatchFetch(origin+'/api/dashboard/v1/spend/refresh',{method:'POST',headers:{origin,'content-type':'application/json'},body:'{}'})).status,401);
+  assert.equal((await f.api('/v1/spend/refresh','{',true)).status,400);
+  assert.equal((await f.api('/v1/spend/refresh',{extra:'x'.repeat(2048)})).status,413);
+  assert.equal((await f.api('/v1/spend/refresh',{family:'other'})).status,400);
   assert.equal(await f.bucket.get('test-spend-query-count'),null);
   const refresh=await f.api('/v1/spend/refresh',{});assert.equal(refresh.status,200);
   const current=(await f.api('/v1/spend')).body;
@@ -79,6 +82,14 @@ test('hosted production spend updates through the durable writer and owner reads
   assert.equal(await f.rpc('scheduleHostedSpend'),false);
   assert.equal(await (await f.bucket.get('test-spend-query-count')).text(),'2');
   assert.equal((await (await f.bucket.get(`evidence/spend/${f.manifest.spend.digest}.json`)).json()).payload.state,'not-measured');
+ }finally{await f.close();}
+});
+test('production spend with no native analytics binding explicitly reports configuration unavailable',async()=>{
+ const f=await harness({production:true});try{
+  const snapshot=(await f.api('/v1/spend')).body;
+  assert.equal(snapshot.state,'unavailable');assert.match(snapshot.alert.reasons[0].detail,/binding is unavailable/u);
+  assert.equal((await f.api('/v1/spend/refresh',{})).status,503);
+  assert.equal(await f.bucket.get('test-spend-query-count'),null);
  }finally{await f.close();}
 });
 test('production named Fleet Social refresh completes through the real queue without browser credentials',async()=>{

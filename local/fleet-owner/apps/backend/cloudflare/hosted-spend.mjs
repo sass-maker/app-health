@@ -57,7 +57,7 @@ function observation(now, through, values) {
 // Reserve the UTC day before the first async operation. Restarts, overlapping
 // cron invocations, and repeated failures cannot amplify the two-query budget.
 // The active production seed is the only writer identity.
-export async function refreshHostedSpend({ binding, store, seedDigest, now, authorized }) {
+export async function refreshHostedSpend({ binding, store, seedDigest, now, clock = () => now, authorized }) {
   if (typeof binding?.query !== 'function' || !authorized()) return false;
   const previous = store.getMetadata(key)?.value;
   const sameSeed = previous?.seedDigest === seedDigest;
@@ -71,12 +71,21 @@ export async function refreshHostedSpend({ binding, store, seedDigest, now, auth
   const reservation = { seedDigest, attempt, lastGood:last, daily:retainedDays,
     previousMonth: sameMonth ? previous.previousMonth ?? null : last ?? (sameSeed ? previous.previousMonth ?? null : null) };
   store.setMetadata(key, reservation);
-  const start = retainedDays.length ? `${retainedDays.at(-1).date}T00:00:00.000Z` : monthStart(now);
+  const previousDayStart = retainedDays.length ? Date.parse(retainedDays.at(-1).date) : null;
+  const start = previousDayStart === null ? monthStart(now) : new Date(
+    Date.parse(last.period.end) + 1 === previousDayStart + day ? previousDayStart + day : previousDayStart,
+  ).toISOString();
   const params = { start, end: now };
+  const stillOwned = () => {
+    if (!authorized() || clock().slice(0,10) !== attempt.date) return false;
+    const current = store.getMetadata(key)?.value;
+    return current?.seedDigest === seedDigest && current.attempt?.startedAt === now;
+  };
   let lastGood = reservation.lastGood, daily = retainedDays, state = 'unavailable';
   try {
+    if (!stillOwned()) return false;
     const workers = await query(binding, queries.workers, params, ['requests', 'cpuMs']);
-    if (!authorized()) return false;
+    if (!stillOwned()) return false;
     const d1 = await query(binding, queries.d1, params, ['reads', 'writes']);
     // Include the partial current date only when both sources returned it.
     const paired = workers.slice(0,Math.min(workers.length,d1.length));
@@ -88,16 +97,14 @@ export async function refreshHostedSpend({ binding, store, seedDigest, now, auth
     daily = nextDays;
     state = 'succeeded';
   } catch { /* Preserve the last good result and expose failed refresh state. */ }
-  if (!authorized()) return false;
-  const current = store.getMetadata(key)?.value;
-  if (current?.seedDigest !== seedDigest || current.attempt?.startedAt !== now) return false;
+  if (!stillOwned()) return false;
   store.setMetadata(key, { ...reservation, attempt: { ...attempt, state }, lastGood, daily });
   return state === 'succeeded';
 }
 
 // The imported snapshot stays immutable. A new billing month never carries
 // the old month's estimated subtotal forward as though it were current.
-export function hostedSpendSnapshot({ store, baseline, seedDigest, now }) {
+export function hostedSpendSnapshot({ store, baseline, seedDigest, now, bindingAvailable = true }) {
   if (!seedDigest) return baseline;
   const stored = store.getMetadata(key)?.value;
   const record = stored?.seedDigest === seedDigest ? stored : null;
@@ -106,7 +113,8 @@ export function hostedSpendSnapshot({ store, baseline, seedDigest, now }) {
   const attempt = record?.attempt?.date?.slice(0,7) === now.slice(0,7) ? record.attempt : null;
   const recentRunning = attempt?.state === 'running' && Date.parse(now) - Date.parse(attempt.startedAt) < 15 * 60 * 1000;
   const failed = attempt?.state === 'unavailable' || attempt?.state === 'running' && !recentRunning;
-  const refreshMessage = !attempt ? 'Current UTC month analytics have not yet been collected.'
+  const refreshMessage = !bindingAvailable ? 'Cloudflare Analytics SQL binding is unavailable.'
+    : !attempt ? 'Current UTC month analytics have not yet been collected.'
     : recentRunning ? 'Cloudflare analytics refresh is running.'
     : failed ? 'Latest Cloudflare analytics refresh did not complete successfully.'
     : 'Actual billing and additional charges have not been collected.';
@@ -118,14 +126,15 @@ export function hostedSpendSnapshot({ store, baseline, seedDigest, now }) {
     provider: provider.provider, spendState: 'unknown', evidenceStatus: 'unavailable', costs: [], quotas: [],
     evidenceGaps: ['No recurring hosted billing evidence for this provider. Historical evidence is retained.'],
   }));
-  const stale = currentMonth && (failed || Date.parse(now) - Date.parse(lastGood.observedAt) > 36 * 60 * 60 * 1000);
+  const stale = currentMonth && (!bindingAvailable || failed || Date.parse(now) - Date.parse(lastGood.observedAt) > 36 * 60 * 60 * 1000);
+  const effectiveAttempt = attempt?.state==='running'&&!recentRunning ? {...attempt,state:'unavailable'} : attempt;
   return {
-    schemaVersion: 'site-health.spend-snapshot.v1', scope: 'portfolio', state: currentMonth && !stale ? 'partial' : attempt ? 'unavailable' : 'not-collected',
+    schemaVersion: 'site-health.spend-snapshot.v1', scope: 'portfolio', state: currentMonth && !stale ? 'partial' : attempt || !bindingAvailable ? 'unavailable' : 'not-collected',
     observedAt: currentMonth ? lastGood.observedAt : null, runId: attempt ? `hosted-spend:${attempt.startedAt}` : null,
-    historicalObservedAt: baseline.observedAt ?? null, latestAttempt: attempt,
+    historicalObservedAt: baseline.observedAt ?? null, latestAttempt: effectiveAttempt,
     providers: [{ ...cloudflare, ...(stale ? { evidenceStatus: 'stale' } : {}) }, ...otherProviders],
     alert: { severity: 'warning', reasons: [
-      { provider: 'cloudflare', detail: stale ? 'Last good monthly analytics retained after missed or unsuccessful refresh.' : refreshMessage },
+      { provider: 'cloudflare', detail: stale ? `Last good monthly analytics retained. ${refreshMessage}` : refreshMessage },
     ] },
   };
 }

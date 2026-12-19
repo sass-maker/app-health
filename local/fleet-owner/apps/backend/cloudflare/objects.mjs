@@ -488,7 +488,7 @@ export class DashboardState extends StoreState {
     if(!this.activeWriter()||ownerEnvironment(this.env.OWNER_STORE_ID)!=='production')return false;
     const seedDigest=this.runtime().productionSeedDigest;
     const authorized=()=>this.activeWriter()&&this.runtime().productionSeedDigest===seedDigest;
-    return refreshHostedSpend({binding:this.env.ANALYTICS_SQL,store:this.dashboardStore(),seedDigest,now:this.now(),authorized});
+    return refreshHostedSpend({binding:this.env.ANALYTICS_SQL,store:this.dashboardStore(),seedDigest,now:this.now(),clock:()=>this.now(),authorized});
   }
   // Named owner MCP binding only. Inputs cannot select a store, a route, or
   // persistence mode. This method never runs collectors or writes checkpoints.
@@ -624,10 +624,12 @@ export class DashboardState extends StoreState {
     if((method==='GET'&&url.pathname==='/v1/spend')||(method==='POST'&&url.pathname==='/v1/spend/refresh')){
       if(method==='POST'){
         if(!this.activeWriter()||ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!this.env.ANALYTICS_SQL)unavailable('Hosted spend analytics unavailable');
+        const input=await readJson(request,1024);
+        if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length)fail('Refresh accepts an empty JSON object');
         await this.scheduleHostedSpend();
       }
       const baseline=(await readEvidence(this.env.EVIDENCE,runtime.spend,'spend')).payload;
-      return jsonResponse(200,hostedSpendSnapshot({store:this.dashboardStore(),baseline,seedDigest:runtime.productionSeedDigest,now:this.now()}));
+      return jsonResponse(200,hostedSpendSnapshot({store:this.dashboardStore(),baseline,seedDigest:runtime.productionSeedDigest,now:this.now(),bindingAvailable:typeof this.env.ANALYTICS_SQL?.query==='function'}));
     }
     const projections = this.dashboardStore().rebuildProjections({projects,persistCheckpoint:this.activeWriter()});
     const readiness = url.pathname.match(/^\/v1\/readiness\/([^/]+)$/);

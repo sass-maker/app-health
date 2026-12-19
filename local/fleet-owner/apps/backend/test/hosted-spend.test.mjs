@@ -92,6 +92,11 @@ test('a missing open-day source publishes through yesterday without fabricating 
   assert.deepEqual(snapshot.providers[0].quotas.map(row=>row.used),[100,200,300,400]);
   assert.equal(snapshot.providers[0].estimatedCosts.reduce((sum,row)=>sum+row.amountUsd,0),5);
   assert.equal(await f.refresh({now:'2027-01-02T12:00:00.000Z'}),false);
+  const original=f.binding.query;
+  f.binding.query=async request=>{assert.equal(request.params.start,'2027-01-02T00:00:00.000Z');return original(request);};
+  const third='2027-01-03T00:05:00.000Z';assert.equal(await f.refresh({now:third}),true);
+  const retained=f.read({now:third});assert.equal(retained.providers[0].period.end,'2027-01-02T23:59:59.999Z');
+  assert.deepEqual(retained.providers[0].quotas.map(row=>row.used),[200,400,600,800]);
 });
 
 test('success in the next month preserves the previous month snapshot with its original evidence time',async()=>{
@@ -118,6 +123,18 @@ test('concurrent scheduled attempt and restart cannot amplify queries', async ()
   assert.equal(f.writes(), 2);
 });
 
+test('a prior day query finishing after midnight cannot consume the next day budget',async()=>{
+  const f=fixture();let time='2026-12-19T23:59:00.000Z',release;
+  const blocked=new Promise(resolve=>{release=resolve;}),original=f.binding.query;
+  f.binding.query=async request=>{if(request.params.end===time)await blocked;return original(request);};
+  const old=f.refresh({now:time,clock:()=>time});time='2026-12-20T00:01:00.000Z';
+  f.binding.query=original;
+  assert.equal(await f.refresh({now:time,clock:()=>time}),true);
+  release();assert.equal(await old,false);
+  assert.equal(f.calls.filter(call=>call.params.end===time).length,2);
+  assert.equal(f.calls.filter(call=>call.params.end==='2026-12-19T23:59:00.000Z').length,1);
+});
+
 test('a healthy current reading remains visible during refresh, while abandoned attempts become stale',async()=>{
   const f=fixture();await f.refresh();
   const original=f.binding.query;let release;const blocked=new Promise(resolve=>{release=resolve;});
@@ -126,6 +143,18 @@ test('a healthy current reading remains visible during refresh, while abandoned 
   const running=f.read({now:next});assert.equal(running.state,'partial');assert.equal(running.latestAttempt.state,'running');
   assert.match(running.alert.reasons[0].detail,/running/u);
   const abandoned=f.read({now:'2026-12-20T15:16:00.000Z'});assert.equal(abandoned.state,'unavailable');assert.equal(abandoned.providers[0].evidenceStatus,'stale');
+  assert.equal(abandoned.latestAttempt.state,'unavailable');assert.match(abandoned.alert.reasons[0].detail,/did not complete/u);
+  release();await pending;
+});
+
+test('missing native binding is explicit and stale evidence retains the refresh outcome',async()=>{
+  const f=fixture();const unconfigured=f.read({bindingAvailable:false});
+  assert.equal(unconfigured.state,'unavailable');assert.match(unconfigured.alert.reasons[0].detail,/binding is unavailable/u);
+  await f.refresh();const original=f.binding.query;let release;
+  const blocked=new Promise(resolve=>{release=resolve;});f.binding.query=async request=>{await blocked;return original(request);};
+  const next='2026-12-21T15:00:00.000Z',pending=f.refresh({now:next});
+  const running=f.read({now:next});assert.equal(running.providers[0].evidenceStatus,'stale');assert.match(running.alert.reasons[0].detail,/retained.*running/u);
+  const abandoned=f.read({now:'2026-12-21T15:16:00.000Z'});assert.equal(abandoned.latestAttempt.state,'unavailable');assert.match(abandoned.alert.reasons[0].detail,/retained.*did not complete/u);
   release();await pending;
 });
 
