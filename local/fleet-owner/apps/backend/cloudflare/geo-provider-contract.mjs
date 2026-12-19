@@ -5,11 +5,14 @@ export const geoProvider = 'freeserp-global';
 export const geoProviderTargetFormat = 'app-health.geo-freeserp-targets.v1';
 export const geoProviderBatchFormat = 'app-health.geo-freeserp-batch.v1';
 export const tavilyProvider = 'tavily-search';
+export const tavilyRichProvider = 'tavily-search-v2';
+export const isTavilyProvider = source => source === tavilyProvider || source === tavilyRichProvider;
 export const invalidGeoProvider = 'provider-config-unavailable';
 export const geoProviderQueryCount = 44;
 const providerDefinitions = Object.freeze({
   [geoProvider]: Object.freeze({ source: geoProvider, targetFormat: geoProviderTargetFormat, batchFormat: geoProviderBatchFormat, label: 'FreeSerp Global', metadataKey: 'cloud:geo-freeserp', receiptFamily: 'geo-freeserp' }),
   [tavilyProvider]: Object.freeze({ source: tavilyProvider, targetFormat: 'app-health.geo-tavily-targets.v1', batchFormat: 'app-health.geo-tavily-batch.v1', label: 'Tavily Search', metadataKey: 'cloud:geo-tavily', receiptFamily: 'geo-tavily' }),
+  [tavilyRichProvider]: Object.freeze({ source: tavilyRichProvider, targetFormat: 'app-health.geo-tavily-targets.v2', batchFormat: 'app-health.geo-tavily-batch.v2', label: 'Tavily Search (v2)', metadataKey: 'cloud:geo-tavily-v2', receiptFamily: 'geo-tavily-v2' }),
 });
 export function geoProviderDefinition(source = geoProvider) {
   if (!Object.hasOwn(providerDefinitions, source)) fail('Unknown GEO search provider');
@@ -19,6 +22,7 @@ export const knownGeoProvider = source => Object.hasOwn(providerDefinitions, sou
 export const geoProviderReceiptFamily = source => knownGeoProvider(source) ? providerDefinitions[source].receiptFamily : source===invalidGeoProvider?'geo-provider-config-unavailable':'geo';
 
 export const geoProviderResponseLimit = 256 * 1024;
+export const tavilyRichResponseLimit = 2 * 1024 * 1024;
 export const geoProviderBatchLimit = 512 * 1024;
 export const geoProviderObservationLimit = 11 * 1024;
 export const geoProviderEndpoint = 'https://freeserp.ai/api.php';
@@ -36,8 +40,15 @@ const date = (value) => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/u.test(v
 const runId = (value) => typeof value === 'string' && /^[1-9]\d{0,19}:[1-9]\d{0,5}$/u.test(value);
 const compact = (value) => String(value ?? '').toLowerCase().replace(/[^a-z0-9]/gu, '');
 const stem = (word) => word.length > 5 ? word.replace(/(?:ing|ed|s)$/u, '') : word.length > 3 ? word.replace(/s$/u, '') : word;
-function words(value) {
-  return new Set(String(value ?? '').toLowerCase().match(/[a-z0-9]+/gu)?.filter(word => word.length > 1 && !stopWords.has(word)).map(stem) ?? []);
+const intentForms = Object.freeze({ discovery: 'discover', discovering: 'discover', discovered: 'discover', find: 'discover', finder: 'discover', finding: 'discover', planner: 'plan', planners: 'plan', planning: 'plan', planned: 'plan' });
+const genericIntentModifiers = new Set(['meaningful']);
+const intentActions = new Set(['discover', 'plan']);
+function intentStem(word) {
+  if (Object.hasOwn(intentForms, word)) return intentForms[word];
+  return word.length > 4 && word.endsWith('ies') ? word.slice(0, -3) + 'y' : stem(word);
+}
+function words(value, enriched = false) {
+  return new Set(String(value ?? '').toLowerCase().match(/[a-z0-9]+/gu)?.filter(word => word.length > 1 && !stopWords.has(word)).map(word => enriched ? intentStem(word) : stem(word)) ?? []);
 }
 
 export function geoResultUrl(value) {
@@ -64,11 +75,12 @@ export function tavilyWebResult(value) {
 function ownsRoot(url, target) {
   return url.hostname === target.rootDomain || url.hostname.endsWith('.' + target.rootDomain);
 }
-function isProductListing(url, target) {
+function isProductListing(url, target, canonicalOnly = false) {
   if (url.hostname === 'sassmaker.com' && url.pathname.replace(/\/$/u, '') === '/p/' + target.product) return true;
   if (target.repositoryUrl && url.hostname === 'github.com') {
     const canonical = new URL(target.repositoryUrl).pathname.replace(/\/$/u, '').toLowerCase();
-    return url.pathname.toLowerCase() === canonical || url.pathname.toLowerCase().startsWith(canonical + '/');
+    const path = url.pathname.replace(/\/$/u, '').toLowerCase();
+    return path === canonical || (!canonicalOnly && path.startsWith(canonical + '/'));
   }
   const directories = {
     'launchpadly.co': '/startup/',
@@ -81,27 +93,66 @@ function isProductListing(url, target) {
   const slug = url.pathname.replace(/\/$/u, '').slice(prefix.length);
   return url.pathname.startsWith(prefix) && [target.product, target.rootDomain.split('.')[0]].includes(slug);
 }
-export function geoProviderPlausible(target, hit) {
+// Slice already-lowercased text using the same token alphabet as its matcher.
+const wordCharacter = /[a-z0-9]/u;
+const domainCharacter = /[a-z0-9.-]/u;
+function completeTokenWindow(text, offset, limit, character = wordCharacter) {
+  let start = offset;
+  let end = Math.min(limit, text.length);
+  while (start > 0 && start < end && character.test(text[start - 1]) && character.test(text[start])) start++;
+  while (end > start && end < text.length && character.test(text[end - 1]) && character.test(text[end])) end--;
+  return text.slice(start, end);
+}
+function boundedMetadata(value, limit, enriched, character) {
+  const text = String(value ?? '');
+  if (!enriched) return text.slice(0, limit);
+  const normalized = text.slice(0, limit + 1).toLowerCase();
+  return completeTokenWindow(normalized, 0, limit, character);
+}
+export function geoProviderPlausible(target, hit, provider = geoProvider) {
   const url = new URL(geoResultUrl(hit.url));
   if (ownsRoot(url, target) || isProductListing(url, target)) return true;
-  const text = [url.hostname, url.pathname, String(hit.title ?? '').slice(0, 300), String(hit.snippet ?? '').slice(0, 1800)].join(' ');
+  const enriched = provider === tavilyRichProvider;
+  const character = target.kind === 'exact-domain' ? domainCharacter : wordCharacter;
+  const fields = [url.hostname, url.pathname, boundedMetadata(hit.title, 300, enriched, character), boundedMetadata(hit.snippet, 1800, enriched, character)];
+  const text = fields.join(' ');
   if (target.kind === 'exact-domain') {
     return text.toLowerCase().split(/[^a-z0-9.-]+/u).some(part => part === target.rootDomain || part.endsWith('.' + target.rootDomain));
   }
   if (target.kind === 'brand') {
-    return target.brandNames.some(name => compact(text).includes(name));
+    const evidence = enriched ? fields : [text];
+    return target.brandNames.some(name => evidence.some(field => compact(field).includes(name)));
   }
-  const queryWords = words(target.query);
-  const resultWords = words(text);
-  const overlap = [...queryWords].filter(word => resultWords.has(word)).length;
-  // Requiring several intent words deliberately prefers unmeasured over a false C.
-  return overlap >= Math.max(2, Math.ceil(queryWords.size * 0.6));
+  const queryWords = words(target.query, enriched);
+  if (enriched && queryWords.size > 2) {
+    for (const modifier of genericIntentModifiers) queryWords.delete(modifier);
+  }
+  const anchors = enriched ? [...queryWords].filter(word => !intentActions.has(word)) : [];
+  const matches = (value) => {
+    const resultWords = words(value, enriched);
+    const overlap = [...queryWords].filter(word => resultWords.has(word)).length;
+    // Several distinct intent terms must co-occur before a result supports an absence.
+    return overlap >= Math.max(2, Math.ceil(queryWords.size * 0.6)) && (!anchors.length || anchors.some(word => resultWords.has(word)));
+  };
+  if (matches(text)) return true;
+  if (!enriched || typeof hit.raw_content !== 'string') return false;
+  // Rich retry can corroborate relevance in nearby page text. Do not pool unrelated
+  // words from distant sections or retain raw page content in evidence.
+  // Keep one lookahead character to detect a token crossing the evidence cutoff.
+  const raw = hit.raw_content.slice(0, 12_001).toLowerCase();
+  const limit = Math.min(raw.length, 12_000);
+  for (let offset = 0; offset < limit; offset += 200) {
+    const end = Math.min(offset + 400, limit);
+    if (matches(completeTokenWindow(raw, offset, end))) return true;
+  }
+  return false;
 }
-export function geoProviderClass(target, results) {
-  if (results.filter(result => result.plausible).length < 2) return null;
+export function geoProviderClass(target, results, provider = geoProvider) {
+  const sufficient = results.filter(result => result.plausible).length >= 2;
+  if (!sufficient && provider !== tavilyRichProvider) return null;
   if (results.slice(0, 3).some(result => ownsRoot(new URL(result.url), target))) return 'A';
-  if (results.some(result => ownsRoot(new URL(result.url), target) || (result.plausible && isProductListing(new URL(result.url), target)))) return 'B';
-  return 'C';
+  if (results.some(result => ownsRoot(new URL(result.url), target) || (result.plausible && isProductListing(new URL(result.url), target, !sufficient)))) return 'B';
+  return sufficient ? 'C' : null;
 }
 
 function publicRepository(project) {
@@ -140,7 +191,7 @@ export function validateGeoProviderManifest(manifest) {
 function validateResult(result, target, index, now, provider) {
   const common = result && result.rank === index + 1 && typeof result.plausible === 'boolean' && typeof result.queryRedacted === 'boolean' && geoResultUrl(result.url) === result.url;
   if (!common) fail('Invalid GEO result evidence');
-  if (provider === tavilyProvider) {
+  if (isTavilyProvider(provider)) {
     if (!exactKeys(result, 'plausible,queryRedacted,rank,score,url') || !Number.isFinite(result.score) || result.score < 0 || result.score > 1 || !tavilyWebResult(result.url)) fail('Invalid Tavily result evidence');
   } else if (!exactKeys(result, 'captureAt,captureDigest,plausible,queryRedacted,rank,url') || !iso(result.captureAt) || Date.parse(result.captureAt) > now + 300_000 || typeof result.captureDigest !== 'string' || !/^(?:sha1:[A-Z2-7]{32}|sha256:[a-f0-9]{64})$/u.test(result.captureDigest)) fail('Invalid GEO result evidence');
   const url = new URL(result.url);
@@ -148,14 +199,15 @@ function validateResult(result, target, index, now, provider) {
 }
 const stopReasons = ['provider-rate-limited','provider-outage','provider-auth-unavailable','provider-quota-exhausted','provider-credit-unverified'];
 function validateObservation(row, target, admittedAt, now, provider) {
-  const keys=provider===tavilyProvider?'attempts,class,observedAt,product,qid,query,reason,responseDigest,results':'attempts,class,observedAt,product,qid,query,reason,results';
+  const keys=provider===tavilyRichProvider?'attempts,class,observedAt,product,qid,query,reason,responseDigest,results,retrieval':isTavilyProvider(provider)?'attempts,class,observedAt,product,qid,query,reason,responseDigest,results':'attempts,class,observedAt,product,qid,query,reason,results';
   if (!exactKeys(row, keys) || row.product !== target.product || row.qid !== target.qid || row.query !== target.query || ![0, 1, 2].includes(row.attempts) || !iso(row.observedAt) || Date.parse(row.observedAt) < Date.parse(admittedAt) - 60_000 || Date.parse(row.observedAt) > now + 300_000 || !Array.isArray(row.results) || row.results.length > geoProviderSettings.size) fail('Invalid GEO observation');
   if (new TextEncoder().encode(JSON.stringify(row)).length > geoProviderObservationLimit) fail('GEO observation exceeds the evidence limit');
-  if (provider === tavilyProvider && (row.responseDigest !== null && !validDigest(row.responseDigest) || row.results.length && !validDigest(row.responseDigest) || ['insufficient-results','insufficient-plausible-results'].includes(row.reason)&&!validDigest(row.responseDigest))) fail('Invalid Tavily response digest');
+  if (isTavilyProvider(provider) && (row.responseDigest !== null && !validDigest(row.responseDigest) || row.results.length && !validDigest(row.responseDigest) || ['insufficient-results','insufficient-plausible-results'].includes(row.reason)&&!validDigest(row.responseDigest))) fail('Invalid Tavily response digest');
+  if (provider === tavilyRichProvider && (row.attempts === 0 ? row.retrieval !== null : !['snippet', 'raw-content-requested'].includes(row.retrieval) || (row.retrieval === 'raw-content-requested' && (row.attempts !== 2 || !['category','problem'].includes(target.kind))))) fail('Invalid Tavily retrieval mode');
   row.results.forEach((result, index) => validateResult(result, target, index, now, provider));
   const unredacted = row.results.filter(result => !result.queryRedacted);
   if (new Set(unredacted.map(result => result.url)).size !== unredacted.length) fail('Duplicate unredacted GEO result URL');
-  const qualified = geoProviderClass(target, row.results);
+  const qualified = geoProviderClass(target, row.results, provider);
   if (row.class !== qualified || (qualified !== null && (row.reason !== null || row.attempts < 1))) fail('GEO class conflicts with evidence');
   if (qualified === null) {
     if (!geoProviderReasons.includes(row.reason)) fail('Unqualified GEO observation requires a failure reason');

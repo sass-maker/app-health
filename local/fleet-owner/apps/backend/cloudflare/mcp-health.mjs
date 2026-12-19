@@ -1,3 +1,5 @@
+import { localMcpSummary } from '../../../../../packages/contracts/src/operations.ts';
+
 // Connection identities owned by the production MCP monitor. Portfolio membership
 // is always supplied by the current App Health catalog, including on reads.
 const publicChecks = [
@@ -78,8 +80,8 @@ export const mcpConnections = [
   hosted('domain-inbox', 'domain-inbox', 'Fleet Mail · account MCP', 'protected', directOAuth),
 ];
 
-// Device-only adapters cannot be exercised by a cloud runner. Their entries
-// convey applicability and remain explicitly unmeasured in this feed.
+// Device runtimes remain unmeasured in the cloud. A separately qualified CI
+// step can establish source and fixture health without contacting the device.
 export const localMcpConnections = [
   ['codevetter', 'CodeVetter'],
   ['pace', 'Pace'],
@@ -96,6 +98,25 @@ export const localMcpConnections = [
   ['techdata', 'TechData'],
   ['domain-inbox', 'Fleet Mail'],
 ];
+
+// Pin the identity of each existing CI workflow and its adapter-specific step.
+// GitHub Actions receipts report source/fixture qualification, never device state.
+const localCiSources = new Map([
+  ['codevetter', ['Codevetter/codevetter', 'ci.yml', 'Rust core, CLI, and MCP contracts']],
+  ['pace', ['HeyPace/pace', 'ci.yml', 'Test Pace MCP catalogue over stdio']],
+  ['posttrainllm', ['PostTrainLLM/posttrainllm', 'ci.yml', 'Verify local MCP stdio client']],
+  ['fleet-social', ['sass-maker/fleet-social', 'ci.yml', 'Run uv run --extra mcp pytest -q']],
+  ['free-ai', ['sass-maker/saas-maker', 'mcp-ci.yml', 'Run pnpm check']],
+  ['knowledge-base', ['sass-maker/knowledge-base', 'ci.yml', 'Run pnpm test:coverage']],
+  ['rolepatch', ['Significant-Hobbies/rolepatch', 'ci.yml', 'Run pnpm quality']],
+  ['app-health', ['sass-maker/app-health', 'ci.yml', 'Run pnpm run test:backend:ci']],
+  ['anchor', ['Significant-Hobbies/anchor', 'native-review.yml', 'Verify shared package']],
+  ['meme-lab', ['Significant-Hobbies/meme-lab', 'ci.yml', 'Run pnpm test']],
+  ['nutrition-formula-engine', ['Significant-Hobbies/nutrition-formula-engine', 'ci.yml', 'Run uv run --locked --python 3.12 --project mcp python -B -m unittest discover -s mcp -v']],
+  ['daddyrad', ['sass-maker/saas-maker', 'daddyrad-mcp-ci.yml', 'Run node apps/mcp/local/daddyrad/scripts/check.mjs']],
+  ['techdata', ['High-Signal-App/techdata', 'ci.yml', 'Run pnpm run test']],
+  ['domain-inbox', ['sass-maker/fleet-mail', 'ci.yml', 'Run pnpm test']],
+]);
 
 export const mcpHealthMetadataKey = 'cloud:mcp-health';
 export const mcpHealthLimit = 48 * 1024;
@@ -116,9 +137,48 @@ const allowedPaginationSkip = ({ id, skipReason }) =>
   ['pagination', 'first-party-pagination', 'authenticated-pagination'].includes(id) &&
   skipReason === 'pagination_dataset_too_small';
 
+function qualifyLocalCi(rows, receiptAt, now, identity) {
+  if (!Array.isArray(rows) || rows.length !== localCiSources.size) invalid();
+  const seen = new Set();
+  const runs = new Map();
+  const isSha = (value) => typeof value === 'string' && /^[a-f0-9]{40}$/u.test(value);
+  const isRunId = (value) => typeof value === 'string' && /^[1-9][0-9]{0,19}$/u.test(value);
+  return rows.map((row) => {
+    if (!exactKeys(row, 'checkedAt,projectId,repo,runId,runRevision,sourceRevision,status,step,workflow')) invalid();
+    const source = localCiSources.get(row.projectId);
+    if (!source || seen.has(row.projectId) || row.repo !== source[0] || row.workflow !== source[1] ||
+        !['passed', 'failed', 'stale', 'unverified'].includes(row.status) ||
+        (row.step !== null && row.step !== source[2]) ||
+        (row.sourceRevision !== null && !isSha(row.sourceRevision)) ||
+        (row.runRevision !== null && !isSha(row.runRevision)) ||
+        (row.runId !== null && !isRunId(row.runId)) ||
+        ((row.runId === null) !== (row.runRevision === null)) ||
+        (row.step !== null && row.runId === null) ||
+        typeof row.checkedAt !== 'string' || !Number.isFinite(Date.parse(row.checkedAt)) ||
+        new Date(row.checkedAt).toISOString() !== row.checkedAt ||
+        Date.parse(row.checkedAt) > Date.parse(now) + 60_000 ||
+        Math.abs(Date.parse(row.checkedAt) - Date.parse(receiptAt)) > 3_600_000) invalid();
+    const exact = row.sourceRevision !== null && row.sourceRevision === row.runRevision &&
+      row.runId !== null && row.step === source[2];
+    if ((row.status === 'passed' || row.status === 'failed') && !exact) invalid();
+    if (row.runId !== null) {
+      if (row.repo === 'sass-maker/saas-maker' && row.runId === identity.runId) invalid();
+      const key = `${row.repo}/${row.runId}`;
+      const run = JSON.stringify([row.workflow, row.runRevision]);
+      if (runs.has(key) && runs.get(key) !== run) invalid();
+      runs.set(key, run);
+    }
+    seen.add(row.projectId);
+    return {projectId:row.projectId, repo:row.repo, workflow:row.workflow, checkedAt:row.checkedAt,
+      sourceRevision:row.sourceRevision,runId:row.runId,runRevision:row.runRevision,status:row.status,step:row.step};
+  }).sort((a,b)=>a.projectId.localeCompare(b.projectId));
+}
+
 export function qualifyMcpHealth(input, identity, now = new Date().toISOString()) {
   if (
-    !exactKeys(input, 'checkedAt,checks,runAttempt,runId,schemaVersion,sourceRevision,summary') ||
+    !exactKeys(input, Object.hasOwn(input ?? {}, 'localQualification')
+      ? 'checkedAt,checks,localQualification,runAttempt,runId,schemaVersion,sourceRevision,summary'
+      : 'checkedAt,checks,runAttempt,runId,schemaVersion,sourceRevision,summary') ||
     input.schemaVersion !== 1 ||
     !identity ||
     input.runId !== identity.runId ||
@@ -191,23 +251,76 @@ export function qualifyMcpHealth(input, identity, now = new Date().toISOString()
     runId: input.runId,
     runAttempt: input.runAttempt,
     sourceRevision: input.sourceRevision,
+    ...(Object.hasOwn(input, 'localQualification')
+      ? { localQualification: qualifyLocalCi(input.localQualification, input.checkedAt, now, identity) }
+      : {}),
   };
 }
 
-export function mcpHealthPublication(previous, receipt, seedDigest) {
-  const next = { seedDigest, receipt };
-  if (!previous || previous.seedDigest !== seedDigest) return { state: 'accepted', next };
-  const last = previous.receipt;
-  if (last.runId === receipt.runId && last.runAttempt === receipt.runAttempt) {
-    return { state: JSON.stringify(last) === JSON.stringify(receipt) ? 'unchanged' : 'conflict' };
+function receiptCiIdentities(receipt) {
+  const monitorKey = `sass-maker/saas-maker/${receipt.runId}`;
+  const identities = new Map([[monitorKey, ['mcp-production-monitor.yml', receipt.sourceRevision]]]);
+  for (const row of receipt.localQualification ?? []) {
+    if (row.runId === null) continue;
+    const key = `${row.repo}/${row.runId}`;
+    // The authenticated monitor identity is authoritative even when a legacy
+    // local row incorrectly reused that run ID.
+    if (key === monitorKey) continue;
+    const known = identities.get(key);
+    if (known && (known[0] !== row.workflow ||
+        (known[1] !== null && row.runRevision !== null && known[1] !== row.runRevision))) {
+      // Conflicting legacy rows establish ambiguity, never a qualified identity.
+      identities.set(key, [null, null]);
+    } else {
+      identities.set(key, [row.workflow, row.runRevision ?? known?.[1] ?? null]);
+    }
   }
-  if (
-    BigInt(last.runId) > BigInt(receipt.runId) ||
-    (last.runId === receipt.runId && last.runAttempt > receipt.runAttempt)
-  )
-    return { state: 'conflict' };
-  if (Date.parse(last.checkedAt) >= Date.parse(receipt.checkedAt)) return { state: 'conflict' };
-  return { state: 'accepted', next };
+  return identities;
+}
+
+// Retain the 512 most recently observed run identities for same-seed replay
+// protection. This bounds the existing metadata row without an extra write or
+// scheduled job. Identical runs remain recent while the collector observes them.
+const ciIdentityLimit = 512;
+function recordCiIdentities(known, receipt) {
+  for (const [key, [workflow, revision]] of receiptCiIdentities(receipt)) {
+    const identity = known.get(key);
+    if (identity && (identity[0] !== workflow ||
+        (identity[1] !== null && revision !== null && identity[1] !== revision))) return false;
+    known.delete(key);
+    known.set(key, [workflow, revision ?? identity?.[1] ?? null]);
+  }
+  return true;
+}
+
+function reconcileCiIdentities(previous, receipt) {
+  const known = new Map(previous?.ciIdentities ?? []);
+  if (previous && !recordCiIdentities(known, previous.receipt)) return null;
+  if (!recordCiIdentities(known, receipt)) return null;
+  return [...known].slice(-ciIdentityLimit);
+}
+
+export function mcpHealthPublication(previous, receipt, seedDigest) {
+  const sameSeed = previous?.seedDigest === seedDigest ? previous : null;
+  if (sameSeed) {
+    const last = sameSeed.receipt;
+    if (last.runId === receipt.runId && last.runAttempt === receipt.runAttempt) {
+      return { state: JSON.stringify(last) === JSON.stringify(receipt) ? 'unchanged' : 'conflict' };
+    }
+    if (
+      BigInt(last.runId) > BigInt(receipt.runId) ||
+      (last.runId === receipt.runId && last.runAttempt > receipt.runAttempt)
+    )
+      return { state: 'conflict' };
+    if (Date.parse(last.checkedAt) >= Date.parse(receipt.checkedAt)) return { state: 'conflict' };
+  }
+  const ciIdentities = reconcileCiIdentities(sameSeed, receipt);
+  if (!ciIdentities) return { state: 'conflict' };
+  return { state: 'accepted', next: {
+    seedDigest, receipt,
+    ...(ciIdentities.length > 1 || sameSeed?.ciIdentities || sameSeed?.receipt.localQualification || receipt.localQualification
+      ? { ciIdentities } : {}),
+  } };
 }
 
 export function mcpHealthRows(receipt, activeIds, now) {
@@ -279,6 +392,7 @@ export function mcpHealthRows(receipt, activeIds, now) {
     });
   for (const [projectId, name] of localMcpConnections) {
     if (!active.has(projectId)) continue;
+    const qualification = receipt?.localQualification?.find(row=>row.projectId===projectId);
     rows.push({
       id: `mcp:local:${projectId}`,
       projectId,
@@ -288,8 +402,10 @@ export function mcpHealthRows(receipt, activeIds, now) {
       freshness: 'missing',
       health: 'unavailable',
       checks: [],
-      summary: 'Device-local adapter · runtime unmeasured.',
-      limitations: 'The production runner cannot exercise a device-local stdio or GUI adapter.',
+      summary: localMcpSummary(qualification, Date.parse(now), mcpHealthMaximumAgeMs),
+      ...(qualification ? { localQualification: { status: qualification.status, checkedAt: qualification.checkedAt } } : {}),
+      limitations: 'CI qualifies the adapter source and fixture execution. Actual device-local runtime is unmeasured.',
+      ...(qualification?.runId ? { evidenceUrl: `https://github.com/${qualification.repo}/actions/runs/${qualification.runId}` } : {}),
     });
   }
   return rows;

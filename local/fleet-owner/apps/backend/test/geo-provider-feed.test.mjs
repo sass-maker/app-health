@@ -4,7 +4,7 @@ import { outcomeProjection } from '../lib/dashboard-backend/outcome-projection.m
 import { readRefreshReceipt, recordRefreshReceipt } from '../lib/dashboard-backend/evidence-freshness.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { readinessObservations } from '../lib/dashboard-backend/readiness.mjs';
-import { geoProvider, geoProviderBatchFormat, geoProviderSettings, tavilyProvider, tavilyProviderSettings, geoProviderDefinition, geoProviderPlausible, geoProviderClass, geoResultUrl, qualifyGeoProviderBatch } from '../cloudflare/geo-provider-contract.mjs';
+import { geoProvider, geoProviderBatchFormat, geoProviderSettings, tavilyProvider, tavilyRichProvider, tavilyProviderSettings, geoProviderDefinition, geoProviderPlausible, geoProviderClass, geoResultUrl, qualifyGeoProviderBatch } from '../cloudflare/geo-provider-contract.mjs';
 import { admitGeoProvider, reserveGeoProvider, persistGeoProvider, completeGeoProvider, readGeoProviderBatch, replayGeoProvider, geoProviderStatus, recoverGeoProvider, overlayGeoProvider } from '../cloudflare/geo-provider-feed.mjs';
 import { collectGeoProvider } from '../../../scripts/run-production-geo.mjs';
 
@@ -372,4 +372,209 @@ test('explicit providers pending before publication keep seeded root and legacy 
   const projected=overlayGeoProvider(store,seeded,at,policyDigest,projects,tavilyProvider);
   assert.equal(projected.outcomes.geoAwareness[1].coverage.observed,0);assert.deepEqual(projected.outcomes.geoAwareness[1].coverage.legacy,legacy);
   assert.deepEqual(projected.outcomes.geoAwareness[2].coverage.legacy,seeded.outcomes.geoAwareness[2].coverage);
+});
+
+test('Tavily v2 recovers proven positive listing and category relevance without rewriting the prior 42/44 panel', async () => {
+  const store = storeFixture(), bucket = bucketFixture();
+  const fixtureProjects = structuredClone(projects);
+  fixtureProjects[0].domains = ['karte.cc'];
+  fixtureProjects[0].repositoryUrl = 'https://github.com/sarthakagrawal927/linkchat';
+  const fixturePolicy = structuredClone(policy);
+  fixturePolicy.roots[0].rootDomain = 'karte.cc';
+  fixturePolicy.roots[0].queries[0].text = 'karte.cc';
+  fixturePolicy.roots[1].queries[2].text = 'meaningful hobby discovery planner';
+  const fixtureDigest = snapshotDigest(fixturePolicy);
+  const oldSource = admitGeoProvider(store, fixturePolicy, fixtureDigest, fixtureProjects, catalogDigest, '123:1', now, tavilyProvider);
+  const hit = (url, title = '', content = '') => ({ url, title, content, score: 0.9 });
+  const lookup = (source, calls) => async (address, options) => {
+    assert.equal(address, 'https://api.tavily.com/search');
+    const body = JSON.parse(options.body);
+    const target = source.targets.find(row => row.query === body.query);
+    assert.ok(target);
+    for (const [key, value] of Object.entries(tavilyProviderSettings)) assert.equal(body[key], value);
+    calls.push(target.qid);
+    let results = [hit('https://' + target.rootDomain + '/'), hit('https://' + target.rootDomain + '/docs')];
+    if (body.query === 'karte.cc') results = [hit(fixtureProjects[0].repositoryUrl), hit('https://www.dict.cc/')];
+    if (body.query === 'meaningful hobby discovery planner') results = [
+      hit('https://lifedesk.me/hobby-project-planner', 'Hobby project planner'),
+      hit('https://insiderbits.com/apps/hobby-finder-app', 'Hobby finder app'),
+      hit('https://unrelated.net/discover-planning', 'Discover journey planning'),
+    ];
+    return Response.json({ query: body.query, usage: { credits: 1 }, results });
+  };
+  async function publish(source, batch) {
+    const reserved = reserveGeoProvider(store, batch, batch.runId, identity, seed, fixtureDigest, catalogDigest, now, source);
+    await persistGeoProvider(bucket, reserved.batch, reserved.digest);
+    return completeGeoProvider(store, reserved.batch, reserved.digest, fixtureProjects, now);
+  }
+  const oldCalls = [];
+  const oldBatch = await collectGeoProvider(oldSource, { apiKey: 'fixture', now: () => at, pause: async () => {}, fetcher: lookup(oldSource, oldCalls) });
+  assert.equal(oldCalls.length, 46);
+  const oldReceipt = await publish(tavilyProvider, oldBatch);
+  assert.equal(oldReceipt.observations, 42);
+  const newSource = admitGeoProvider(store, fixturePolicy, fixtureDigest, fixtureProjects, catalogDigest, '124:1', now, tavilyRichProvider);
+  const newCalls = [];
+  const newBatch = await collectGeoProvider(newSource, { apiKey: 'fixture', now: () => at, pause: async () => {}, fetcher: lookup(newSource, newCalls) });
+  assert.equal(newCalls.length, 44);
+  assert.equal(newBatch.observations.find(row => row.query === 'karte.cc').class, 'B');
+  const category = newBatch.observations.find(row => row.query === 'meaningful hobby discovery planner');
+  assert.equal(category.class, 'C');
+  assert.deepEqual(category.results.map(row => row.plausible), [true, true, false]);
+  const invalidMode = structuredClone(newBatch);
+  for (const kind of ['brand', 'exact-domain']) {
+    const target = newSource.targets.find(row => row.kind === kind);
+    const row = invalidMode.observations.find(item => item.qid === target.qid);
+    row.attempts = 2;
+    row.retrieval = 'raw-content-requested';
+    assert.throws(() => qualifyGeoProviderBatch(invalidMode, newSource, now), /retrieval mode/);
+    row.attempts = 1;
+    row.retrieval = 'snippet';
+  }
+  const newReceipt = await publish(tavilyRichProvider, newBatch);
+  assert.equal(newReceipt.observations, 44);
+  assert.equal(readRefreshReceipt(store, 'geo-tavily').state, 'failed');
+  assert.equal(readRefreshReceipt(store, 'geo-tavily-v2').state, 'succeeded');
+  assert.equal(snapshotDigest(await readGeoProviderBatch(bucket, store, identity, seed, oldBatch.date, tavilyProvider)), oldReceipt.digest);
+  assert.equal(snapshotDigest(await readGeoProviderBatch(bucket, store, identity, seed, newBatch.date, tavilyRichProvider)), newReceipt.digest);
+  const dashboard = overlayGeoProvider(store, { generatedAt: at, outcomes: { geoAwareness: [] } }, at, fixtureDigest, fixtureProjects, tavilyRichProvider);
+  assert.equal(dashboard.hostedGeo.source, tavilyRichProvider);
+  assert.equal(dashboard.hostedGeo.priorIndependentBatch.source, tavilyProvider);
+  assert.equal(dashboard.hostedGeo.priorIndependentBatch.observations, 42);
+  assert.equal(dashboard.outcomes.geoAwareness[0].retainedProviderGeo.hostedImport.source, tavilyProvider);
+  assert.equal(admitGeoProvider(store, fixturePolicy, fixtureDigest, fixtureProjects, catalogDigest, '125:1', now, tavilyRichProvider).admitted, false);
+});
+
+test('Tavily v2 only enriches insufficient relevance on the same exact query and never pools distant page terms', async () => {
+  const manifest = admitGeoProvider(storeFixture(), policy, policyDigest, projects, catalogDigest, '124:1', now, tavilyRichProvider);
+  const target = manifest.targets.find(row => row.kind === 'category');
+  target.query = 'meaningful hobby discovery planner';
+  const calls = [];
+  const batch = await collectGeoProvider(manifest, { apiKey: 'fixture', now: () => at, pause: async () => {}, fetcher: async (address, options) => {
+    const body = JSON.parse(options.body);
+    const current = manifest.targets.find(row => row.query === body.query);
+    assert.equal(address, 'https://api.tavily.com/search');
+    assert.ok(current);
+    for (const [key, value] of Object.entries(tavilyProviderSettings)) {
+      if (key !== 'include_raw_content') assert.equal(body[key], value);
+    }
+    calls.push({ query: body.query, mode: body.include_raw_content });
+    const results = current === target ? [
+      { url: 'https://competitor.net/one', title: 'First', content: 'A guide', raw_content: body.include_raw_content ? 'Find new hobbies with this guide. private-marker' : null, score: 0.9 },
+      { url: 'https://competitor.net/two', title: 'Second', content: 'A guide', raw_content: body.include_raw_content ? 'A planner for hobbies. private-marker' : null, score: 0.8 },
+      { url: 'https://unrelated.net/', title: 'Unrelated', content: '', raw_content: body.include_raw_content ? 'hobbies ' + 'x'.repeat(600) + 'planning' : null, score: 0.7 },
+    ] : [0, 1].map(index => ({ url: 'https://' + current.rootDomain + '/' + index, title: current.query, content: current.query, score: 0.9 }));
+    return Response.json({ query: body.query, usage: { credits: 1 }, results });
+  } });
+  const row = batch.observations.find(item => item.qid === target.qid);
+  assert.equal(calls.length, 45);
+  assert.deepEqual(calls.filter(call => call.query === target.query).map(call => call.mode), [false, 'text']);
+  assert.equal(row.attempts, 2);
+  assert.equal(row.retrieval, 'raw-content-requested');
+  assert.equal(row.class, 'C');
+  assert.deepEqual(row.results.map(result => result.plausible), [true, true, false]);
+  assert.doesNotMatch(JSON.stringify(batch), /private-marker|raw_content/);
+  const invalid = structuredClone(batch);
+  invalid.observations.find(item => item.qid === target.qid).attempts = 1;
+  assert.throws(() => qualifyGeoProviderBatch(invalid, manifest, now), /retrieval mode/);
+});
+
+test('a lone canonical root listing qualifies v2, but a lone issue or pull request does not', () => {
+  const target = admit(storeFixture()).targets[0];
+  for (const url of [target.repositoryUrl, target.repositoryUrl + '/', 'https://' + target.rootDomain + '/']) {
+    const rows = [{ rank: 1, url, plausible: true }];
+    assert.equal(geoProviderClass(target, rows, tavilyProvider), null);
+    assert.equal(geoProviderClass(target, rows, tavilyRichProvider), url.startsWith('https://' + target.rootDomain) ? 'A' : 'B');
+  }
+  for (const path of ['/issues/1', '/pull/2', '/tree/main']) {
+    const listing = { rank: 1, url: target.repositoryUrl + path, plausible: true };
+    assert.equal(geoProviderClass(target, [listing], tavilyRichProvider), null);
+    assert.equal(geoProviderClass(target, [listing, { rank: 2, url: 'https://elsewhere.net/', plausible: true }], tavilyProvider), 'B');
+  }
+});
+
+test('raw proximity windows cannot turn partial word boundaries into matching intent tokens', () => {
+  const target = { ...admit(storeFixture()).targets[2], query: 'meaningful hobby discovery planner' };
+  const hit = { url: 'https://unrelated.net/', title: 'astronomy', snippet: '' };
+  const boundary = 'hobby astronomy'.padEnd(396, ' ') + 'planet';
+  const endBoundary = ' '.repeat(11_700) + 'hobby astronomy'.padEnd(296, ' ') + 'planet';
+  assert.equal(geoProviderPlausible(target, { ...hit, raw_content: boundary }, tavilyRichProvider), false);
+  assert.equal(geoProviderPlausible(target, { ...hit, raw_content: endBoundary }, tavilyRichProvider), false);
+  assert.equal(geoProviderPlausible(target, { ...hit, raw_content: 'hobby astronomy'.padEnd(396, ' ') + 'plan' }, tavilyRichProvider), true);
+  for (const content of ['hobby astronomy'.padEnd(396, ' ') + 'planİng', ' '.repeat(11_700) + 'hobby astronomy'.padEnd(296, ' ') + 'planİng']) {
+    assert.equal(geoProviderPlausible(target, { ...hit, raw_content: content }, tavilyRichProvider), false);
+  }
+});
+
+
+test('title and snippet metadata never manufacture a complete token or skip a necessary retry', async () => {
+  for (const [field, limit] of [['title', 300], ['content', 1800]]) {
+    const manifest = admitGeoProvider(storeFixture(), policy, policyDigest, projects, catalogDigest, '124:1', now, tavilyRichProvider);
+    const target = manifest.targets.find(row => row.kind === 'category');
+    target.query = 'meaningful hobby discovery planner';
+    const calls = [];
+    const partial = 'hobby astronomy'.padEnd(limit - 4, ' ') + 'planet';
+    const complete = 'hobby astronomy'.padEnd(limit - 4, ' ') + 'plan';
+    const hit = { url: 'https://unrelated.net/', title: '', snippet: '' };
+    const metadataKey = field === 'content' ? 'snippet' : field;
+    assert.equal(geoProviderPlausible(target, { ...hit, [metadataKey]: partial }, tavilyRichProvider), false);
+    assert.equal(geoProviderPlausible(target, { ...hit, [metadataKey]: complete }, tavilyRichProvider), true);
+    const batch = await collectGeoProvider(manifest, { apiKey: 'fixture', now: () => at, pause: async () => {}, fetcher: async (_address, options) => {
+      const body = JSON.parse(options.body);
+      const current = manifest.targets.find(row => row.query === body.query);
+      calls.push({ query: body.query, raw: body.include_raw_content });
+      const results = current === target ? [
+        { url: 'https://competitor.net/hobby-planner', title: 'Hobby planning', content: '', score: 0.9 },
+        { url: 'https://unrelated.net/', title: '', content: '', [field]: partial, score: 0.8 },
+      ] : [0, 1].map(index => ({ url: 'https://' + current.rootDomain + '/' + index, title: current.query, content: current.query, score: 0.9 }));
+      return Response.json({ query: body.query, usage: { credits: 1 }, results });
+    } });
+    const reading = batch.observations.find(row => row.qid === target.qid);
+    assert.equal(reading.class, null);
+    assert.equal(reading.reason, 'insufficient-plausible-results');
+    assert.equal(reading.retrieval, 'raw-content-requested');
+    assert.equal(batch.observations.filter(row => row.class !== null).length, 43);
+    assert.deepEqual(calls.filter(call => call.query === target.query).map(call => call.raw), [false, 'text']);
+  }
+});
+
+
+test('brand evidence stays within each field and exact domains cannot be manufactured at punctuation or Unicode cutoffs', async () => {
+  const manifest = admitGeoProvider(storeFixture(), policy, policyDigest, projects, catalogDigest, '124:1', now, tavilyRichProvider);
+  const brand = manifest.targets.find(row => row.kind === 'brand');
+  brand.query = 'codevetter';
+  brand.brandNames = ['codevetter'];
+  const domain = manifest.targets.find(row => row.kind === 'exact-domain');
+  domain.query = 'example.com';
+  domain.rootDomain = 'example.com';
+  const unrelated = 'https://unrelated.net/';
+  const incompleteBrand = { title: 'code proj'.padStart(300) + 'ect', content: 'vetter' };
+  assert.equal(geoProviderPlausible(brand, { url: unrelated, title: incompleteBrand.title, snippet: incompleteBrand.content }, tavilyRichProvider), false);
+  assert.equal(geoProviderPlausible(brand, { url: unrelated, title: 'Code Vetter', snippet: '' }, tavilyRichProvider), true);
+  const incompleteDomain = (limit, continuation) => 'İ' + 'example.com'.padStart(limit - 2) + continuation;
+  for (const [field, limit] of [['title', 300], ['snippet', 1800]]) {
+    for (const continuation of ['.evil', '-evil']) {
+      assert.equal(geoProviderPlausible(domain, { url: unrelated, [field]: incompleteDomain(limit, continuation) }, tavilyRichProvider), false);
+    }
+    assert.equal(geoProviderPlausible(domain, { url: unrelated, [field]: 'example.com'.padStart(limit) }, tavilyRichProvider), true);
+  }
+  const calls = [];
+  const batch = await collectGeoProvider(manifest, { apiKey: 'fixture', now: () => at, pause: async () => {}, fetcher: async (_address, options) => {
+    const body = JSON.parse(options.body);
+    const current = manifest.targets.find(row => row.query === body.query);
+    calls.push({ query: body.query, raw: body.include_raw_content });
+    const fixtures = current === brand ? [incompleteBrand, incompleteBrand] : current === domain ? [
+      { title: incompleteDomain(300, '.evil'), content: '' },
+      { title: '', content: incompleteDomain(1800, '-evil') },
+    ] : null;
+    const results = fixtures ? fixtures.map((fixture, index) => ({ url: unrelated + index, score: 0.9, ...fixture })) :
+      [0, 1].map(index => ({ url: 'https://' + current.rootDomain + '/' + index, title: current.query, content: current.query, score: 0.9 }));
+    return Response.json({ query: body.query, usage: { credits: 1 }, results });
+  } });
+  for (const target of [brand, domain]) {
+    const reading = batch.observations.find(row => row.qid === target.qid);
+    assert.equal(reading.class, null);
+    assert.equal(reading.reason, 'insufficient-plausible-results');
+    assert.deepEqual(calls.filter(call => call.query === target.query).map(call => call.raw), [false, false]);
+  }
+  assert.equal(batch.observations.filter(row => row.class !== null).length, 42);
 });

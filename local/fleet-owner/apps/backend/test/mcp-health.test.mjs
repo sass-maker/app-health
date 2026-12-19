@@ -116,3 +116,128 @@ test('maximum bounded receipt preserves useful failure detail without invalidati
   assert.match(snapshot.feeds[0].summary,/95 more failures/);
   assert.ok(snapshot.feeds[0].summary.length<2000);
 });
+
+
+test('qualifies cloud CI evidence for local adapters without claiming device runtime or accepting foreign runs',()=>{
+  const entries=[
+    ['codevetter','Codevetter/codevetter','ci.yml','Rust core, CLI, and MCP contracts'],
+    ['pace','HeyPace/pace','ci.yml','Test Pace MCP catalogue over stdio'],
+    ['posttrainllm','PostTrainLLM/posttrainllm','ci.yml','Verify local MCP stdio client'],
+    ['fleet-social','sass-maker/fleet-social','ci.yml','Run uv run --extra mcp pytest -q'],
+    ['free-ai','sass-maker/saas-maker','mcp-ci.yml','Run pnpm check'],
+    ['knowledge-base','sass-maker/knowledge-base','ci.yml','Run pnpm test:coverage'],
+    ['rolepatch','Significant-Hobbies/rolepatch','ci.yml','Run pnpm quality'],
+    ['app-health','sass-maker/app-health','ci.yml','Run pnpm run test:backend:ci'],
+    ['anchor','Significant-Hobbies/anchor','native-review.yml','Verify shared package'],
+    ['meme-lab','Significant-Hobbies/meme-lab','ci.yml','Run pnpm test'],
+    ['nutrition-formula-engine','Significant-Hobbies/nutrition-formula-engine','ci.yml','Run uv run --locked --python 3.12 --project mcp python -B -m unittest discover -s mcp -v'],
+    ['daddyrad','sass-maker/saas-maker','daddyrad-mcp-ci.yml','Run node apps/mcp/local/daddyrad/scripts/check.mjs'],
+    ['techdata','High-Signal-App/techdata','ci.yml','Run pnpm run test'],
+    ['domain-inbox','sass-maker/fleet-mail','ci.yml','Run pnpm test'],
+  ];
+  const localQualification=entries.map(([projectId,repo,workflow,step],index)=>({
+    projectId,repo,workflow,step,checkedAt,sourceRevision:'a'.repeat(40),runRevision:'a'.repeat(40),runId:String(123456789+index),status:'passed'
+  }));
+  localQualification[8]={...localQualification[8],runRevision:'b'.repeat(40),status:'stale'};
+  const qualified=qualifyMcpHealth(raw(passed,{localQualification}),identity,now);
+  assert.equal(qualified.localQualification.length,14);
+  const rows=mcpHealthRows(qualified,['codevetter','anchor'],now);
+  const local=rows.find(row=>row.id==='mcp:local:codevetter');
+  assert.equal(local.health,'unavailable');assert.equal(local.freshness,'missing');
+  assert.match(local.summary,/CI fixture qualification: passed at observed main revision/);
+  assert.equal(local.evidenceUrl,'https://github.com/Codevetter/codevetter/actions/runs/123456789');
+  assert.match(rows.find(row=>row.id==='mcp:local:anchor').summary,/stale or from a different revision/);
+  const aged=mcpHealthRows(qualified,['codevetter'],new Date(Date.parse(checkedAt)+37*3_600_000).toISOString());
+  assert.match(aged.find(row=>row.id==='mcp:local:codevetter').summary,/CI fixture qualification: stale/);
+  const catalog = { projects: ['codevetter','anchor'].map(id => ({ id, name:id, lifecycle: { status:'active' }, purpose: { audience:'internal' }, classification: { kind:'web' } })) };
+  const snapshot=readOperationsSnapshot(buildOperationsSnapshot({catalog,mcpHealth:rows,now}));
+  const snapshotLocal=snapshot.feeds.find(row=>row.id==='mcp:local:codevetter');
+  assert.deepEqual(snapshotLocal.localQualification,{status:'passed',checkedAt});
+  const future=Date.parse(checkedAt)+37*3_600_000;
+  const agedSnapshot=currentOperationsSnapshot(snapshot,future);
+  const agedLocal=agedSnapshot.feeds.find(row=>row.id==='mcp:local:codevetter');
+  assert.match(agedLocal.summary,/CI fixture qualification: stale/);
+  assert.equal(agedLocal.health,'unavailable');assert.equal(agedLocal.freshness,'missing');
+  assert.ok(!agedSnapshot.observations.some(row=>row.feedId===agedLocal.id));
+  for (const status of ['wrong', ['passed']]) {
+    assert.throws(()=>readOperationsSnapshot({...snapshot,feeds:snapshot.feeds.map(row=>row.id===snapshotLocal.id?{...row,localQualification:{status,checkedAt}}:row)}),/Invalid operations snapshot/);
+  }
+  const seedDigest='d'.repeat(64);
+  const previous=mcpHealthPublication(null,qualified,seedDigest).next;
+  const laterIdentity={...identity,runId:'50469068620'};
+  const later=(rows)=>qualifyMcpHealth(raw(passed,{...laterIdentity,checkedAt:now,localQualification:rows.map(row=>({...row,checkedAt:now}))}),laterIdentity,now);
+  assert.equal(mcpHealthPublication(previous,later(localQualification),seedDigest).state,'accepted');
+  const reusedOldMonitor=localQualification.map(row=>row.projectId==='free-ai'?{...row,runId:identity.runId}:row);
+  assert.equal(mcpHealthPublication(previous,later(reusedOldMonitor),seedDigest).state,'conflict');
+  const reusedKnownRun=localQualification.map(row=>row.projectId==='daddyrad'
+    ? {...row,runId:localQualification[4].runId}
+    : row.projectId==='free-ai'?{...row,runId:'1234567999'}:row);
+  assert.equal(mcpHealthPublication(previous,later(reusedKnownRun),seedDigest).state,'conflict');
+  const revisedKnownRun=localQualification.map(row=>row.projectId==='codevetter'
+    ? {...row,runRevision:'c'.repeat(40),sourceRevision:'c'.repeat(40)}:row);
+  assert.equal(mcpHealthPublication(previous,later(revisedKnownRun),seedDigest).state,'conflict');
+  assert.equal(mcpHealthPublication(previous,later(revisedKnownRun),'e'.repeat(64)).state,'accepted');
+  const intervening=localQualification.map(row=>row.projectId==='free-ai'
+    ? {...row,runId:null,runRevision:null,status:'unverified',step:null}:row);
+  const acceptedIntervening=mcpHealthPublication(previous,later(intervening),seedDigest);
+  assert.equal(acceptedIntervening.state,'accepted');
+  const finalIdentity={...identity,runId:'50469068621'};
+  const after=raw(passed,{...finalIdentity,checkedAt:new Date(Date.parse(now)+1).toISOString(),
+    localQualification:reusedKnownRun.map(row=>({...row,checkedAt:now}))});
+  assert.equal(mcpHealthPublication(acceptedIntervening.next,qualifyMcpHealth(after,finalIdentity,now),seedDigest).state,'conflict');
+  const firstMonitorOnly=mcpHealthPublication(null,qualifyMcpHealth(raw(),identity,now),seedDigest);
+  assert.equal(firstMonitorOnly.next.ciIdentities,undefined);
+  const secondMonitorOnly=mcpHealthPublication(firstMonitorOnly.next,qualifyMcpHealth(raw(passed,{...laterIdentity,checkedAt:now}),laterIdentity,now),seedDigest);
+  assert.equal(secondMonitorOnly.state,'accepted');
+  assert.deepEqual(new Map(secondMonitorOnly.next.ciIdentities).get('sass-maker/saas-maker/'+identity.runId),['mcp-production-monitor.yml',identity.sourceRevision]);
+  const reusedFirstMonitor=raw(passed,{...finalIdentity,checkedAt:new Date(Date.parse(now)+1).toISOString(),
+    localQualification:reusedOldMonitor.map(row=>({...row,checkedAt:now}))});
+  assert.equal(mcpHealthPublication(secondMonitorOnly.next,qualifyMcpHealth(reusedFirstMonitor,finalIdentity,now),seedDigest).state,'conflict');
+  const corruptLegacyMonitor={...qualified,localQualification:qualified.localQualification.map(row=>
+    row.projectId==='free-ai'?{...row,runId:identity.runId,runRevision:null,status:'unverified',step:null}:row)};
+  assert.equal(mcpHealthPublication({seedDigest,receipt:corruptLegacyMonitor},later(reusedOldMonitor),seedDigest).state,'conflict');
+  const repairedMonitor=mcpHealthPublication({seedDigest,receipt:corruptLegacyMonitor},later(localQualification),seedDigest);
+  assert.equal(repairedMonitor.state,'accepted');
+  assert.deepEqual(new Map(repairedMonitor.next.ciIdentities).get('sass-maker/saas-maker/'+identity.runId),['mcp-production-monitor.yml',identity.sourceRevision]);
+  const ambiguousLegacy={...qualified,localQualification:qualified.localQualification.map(row=>
+    row.projectId==='daddyrad'?{...row,runId:localQualification[4].runId,runRevision:null,status:'unverified',step:null}:row)};
+  assert.equal(mcpHealthPublication({seedDigest,receipt:ambiguousLegacy},later(localQualification),seedDigest).state,'conflict');
+  const changedFixtureRuns=localQualification.map(row=>row.projectId==='free-ai'?{...row,runId:'1234567999'}:row);
+  const repairedAmbiguity=mcpHealthPublication({seedDigest,receipt:ambiguousLegacy},later(changedFixtureRuns),seedDigest);
+  assert.equal(repairedAmbiguity.state,'accepted');
+  assert.deepEqual(new Map(repairedAmbiguity.next.ciIdentities).get('sass-maker/saas-maker/'+localQualification[4].runId),[null,null]);
+  const unknownLegacy={...qualified,localQualification:qualified.localQualification.map(row=>
+    row.projectId==='codevetter'?{...row,runRevision:null,status:'unverified',step:null}:row)};
+  const upgraded=mcpHealthPublication({seedDigest,receipt:unknownLegacy},later(localQualification),seedDigest);
+  assert.equal(upgraded.state,'accepted');
+  assert.equal(new Map(upgraded.next.ciIdentities).size,16);
+  assert.deepEqual(new Map(upgraded.next.ciIdentities).get('Codevetter/codevetter/123456789'),['ci.yml','a'.repeat(40)]);
+  const manyOldIdentities=Array.from({length:512},(_,i)=>[`Codevetter/codevetter/${i+1}`,['ci.yml','a'.repeat(40)]]);
+  const bounded=mcpHealthPublication({...previous,ciIdentities:manyOldIdentities},later(localQualification),seedDigest);
+  assert.equal(bounded.state,'accepted');
+  assert.equal(bounded.next.ciIdentities.length,512);
+  assert.equal(new Map(bounded.next.ciIdentities).has('Codevetter/codevetter/1'),false);
+  assert.equal(new Map(bounded.next.ciIdentities).has('Codevetter/codevetter/123456789'),true);
+  const oldFormat=qualifyMcpHealth(raw(passed,{...finalIdentity,checkedAt:new Date(Date.parse(now)+1).toISOString()}),finalIdentity,now);
+  const retained=mcpHealthPublication(acceptedIntervening.next,oldFormat,seedDigest);
+  assert.equal(retained.state,'accepted');
+  assert.equal(new Map(retained.next.ciIdentities).has('sass-maker/saas-maker/123456793'),true);
+  const priorClaimsNewMonitor=qualifyMcpHealth(raw(passed,{localQualification:localQualification.map(row=>row.projectId==='free-ai'?{...row,runId:laterIdentity.runId}:row)}),identity,now);
+  assert.equal(mcpHealthPublication({seedDigest,receipt:priorClaimsNewMonitor},later(localQualification),seedDigest).state,'conflict');
+  const contradictoryRun = localQualification.map(row=>row.projectId==='daddyrad'
+    ? {...row,runId:localQualification[4].runId} : row);
+  const ownMonitorRun = localQualification.map(row=>row.projectId==='free-ai'
+    ? {...row,runId:identity.runId} : row);
+  const invalidRows=[
+    localQualification.slice(1),
+    contradictoryRun,
+    ownMonitorRun,
+    [{...localQualification[0],status:'unverified',runRevision:null,step:null},...localQualification.slice(1)],
+    [{...localQualification[0],repo:'untrusted/repo'},...localQualification.slice(1)],
+    [{...localQualification[0],runRevision:'b'.repeat(40)},...localQualification.slice(1)],
+    [{...localQualification[0],step:'Different workflow step'},...localQualification.slice(1)],
+    [{...localQualification[0],checkedAt:'2099-01-01T00:00:00.000Z'},...localQualification.slice(1)],
+  ];
+  for(const rows of invalidRows) assert.throws(()=>qualifyMcpHealth(raw(passed,{localQualification:rows}),identity,now),/Invalid MCP health receipt/);
+  assert.equal(qualifyMcpHealth(raw(),identity,now).localQualification,undefined);
+});

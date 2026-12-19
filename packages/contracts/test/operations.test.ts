@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   currentOperationsSnapshot,
+  localMcpSummary,
   readOperationsSnapshot,
   type OperationsSnapshot,
 } from '../src/operations.js';
@@ -227,4 +228,85 @@ it('ages hosted MCP checks into an actionable stale warning and preserves existi
   expect(
     currentOperationsSnapshot(aged, Date.parse(observed) + 37 * 3_600_000).observations,
   ).toEqual(aged.observations);
+});
+
+it('reports fixture qualification separately from device-local runtime and expires it with the clock', () => {
+  const checkedAt = new Date(observed).toISOString();
+  const clock = Date.parse(checkedAt);
+  const maximumAgeMs = 36 * 3_600_000;
+  expect(localMcpSummary(undefined, clock, maximumAgeMs)).toContain(
+    'CI fixture qualification has not been collected.',
+  );
+  const statuses = [
+    ['passed', 'passed at observed main revision'],
+    ['failed', 'failed at observed main revision'],
+    ['stale', 'stale or from a different revision'],
+    ['unverified', 'unverified'],
+  ] as const;
+  for (const [status, message] of statuses) {
+    const qualification = { checkedAt, status };
+    expect(localMcpSummary(qualification, clock, maximumAgeMs)).toBe(
+      `Device-local adapter · runtime unmeasured. CI fixture qualification: ${message}. Checked ${checkedAt}.`,
+    );
+    expect(localMcpSummary(qualification, clock + maximumAgeMs + 1, maximumAgeMs)).toContain(
+      'stale or from a different revision',
+    );
+    expect(localMcpSummary(qualification, clock - 60_001, maximumAgeMs)).toContain(
+      'stale or from a different revision',
+    );
+  }
+  const value = fixture();
+  value.families.push({
+    id: 'mcp-health',
+    name: 'MCP health',
+    producer: 'Fleet MCP monitor',
+    collector: 'Actions',
+    connected: true,
+    limitations: 'Fixture evidence',
+  });
+  const local = {
+    ...value.feeds[0],
+    id: 'mcp:local:one',
+    familyId: 'mcp-health',
+    collectedAt: null,
+    observedAt: null,
+    freshness: 'missing' as const,
+    health: 'unavailable' as const,
+    summary: localMcpSummary({ checkedAt, status: 'passed' }, clock, maximumAgeMs),
+    maximumAgeMs,
+    localQualification: { checkedAt, status: 'passed' as const },
+  };
+  value.feeds.push(local);
+  const parsed = readOperationsSnapshot(value);
+  expect(parsed.feeds.at(-1)?.localQualification).toEqual(local.localQualification);
+  expect(currentOperationsSnapshot(parsed, clock).feeds.at(-1)).toEqual(local);
+  const aged = currentOperationsSnapshot(parsed, clock + maximumAgeMs + 1);
+  expect(aged.feeds.at(-1)).toMatchObject({
+    freshness: 'missing',
+    health: 'unavailable',
+    observedAt: null,
+    summary: expect.stringContaining('CI fixture qualification: stale'),
+  });
+  expect(aged.observations.some((row) => row.feedId === local.id)).toBe(false);
+
+  for (const invalid of [
+    { ...local, localQualification: null },
+    { ...local, localQualification: [] },
+    { ...local, localQualification: { status: 'passed' } },
+    { ...local, localQualification: { status: 'passed', checkedAt, extra: true } },
+    { ...local, localQualification: { status: 'passed', checkedAt: 123 } },
+    { ...local, localQualification: { status: 'passed', checkedAt: 'invalid' } },
+    { ...local, localQualification: { status: 'passed', checkedAt: observed } },
+    { ...local, localQualification: { status: ['passed'], checkedAt } },
+    { ...local, localQualification: { status: 'wrong', checkedAt } },
+    { ...local, id: 'mcp:hosted:one' },
+    { ...local, familyId: 'github-ci' },
+    { ...local, observedAt: checkedAt },
+    { ...local, freshness: 'current' },
+    { ...local, health: 'healthy' },
+  ]) {
+    expect(() =>
+      readOperationsSnapshot({ ...value, feeds: [...value.feeds.slice(0, -1), invalid] }),
+    ).toThrow();
+  }
 });

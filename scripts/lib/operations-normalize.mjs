@@ -390,6 +390,7 @@ function normalizeMcpHealth(builder, rows) {
       summary: row.summary,
       limitations: row.limitations,
       ...(row.evidenceUrl ? { evidenceUrl: row.evidenceUrl } : {}),
+      ...(row.localQualification ? { localQualification: row.localQualification } : {}),
     });
     if (
       row.scope !== 'local' &&
