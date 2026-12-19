@@ -98,7 +98,18 @@ export class HostedBrandCadence {
   refresh(projectId,scope,trigger='manual',expectedDigest=null){
     if(!['community','api'].includes(scope))throw new BrandEvidenceError('Unsupported hosted brand scope');
     return this.acquire(projectId,scope,trigger,expectedDigest,async options=>{
-      if(scope==='api')return {projectId,api:await runApiModelCheck({store:this.store,projectId,trigger,env:this.env,...options,maxPrompts:16,stopOnError:error=>error?.code==='HOSTED_AI_UNAVAILABLE'})};
+      if(scope==='api'){
+        let toleratedGatewayError=false;
+        const stopOnError=error=>{
+          if(error?.code!=='HOSTED_AI_UNAVAILABLE')return false;
+          if(error.statusCode===502&&!toleratedGatewayError&&this.aiBudget.available()){
+            toleratedGatewayError=true;
+            return false; // Keep the failed observation; run only untouched prompts.
+          }
+          return true;
+        };
+        return {projectId,api:await runApiModelCheck({store:this.store,projectId,trigger,env:this.env,...options,maxPrompts:16,stopOnError})};
+      }
       options.assertCurrent();const community=await collectCommunityEvidence({store:this.store,projectId,...options});
       options.assertCurrent();const website=await collectWebsiteEvidence({store:this.store,projectId,...options});
       return {projectId,community,website};

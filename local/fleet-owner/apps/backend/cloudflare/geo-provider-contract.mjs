@@ -4,13 +4,26 @@ import { validDigest } from '../lib/hosted-owner-identity.mjs';
 export const geoProvider = 'freeserp-global';
 export const geoProviderTargetFormat = 'app-health.geo-freeserp-targets.v1';
 export const geoProviderBatchFormat = 'app-health.geo-freeserp-batch.v1';
+export const tavilyProvider = 'tavily-search';
 export const geoProviderQueryCount = 44;
+const providerDefinitions = Object.freeze({
+  [geoProvider]: Object.freeze({ source: geoProvider, targetFormat: geoProviderTargetFormat, batchFormat: geoProviderBatchFormat, label: 'FreeSerp Global', metadataKey: 'cloud:geo-freeserp', receiptFamily: 'geo-freeserp' }),
+  [tavilyProvider]: Object.freeze({ source: tavilyProvider, targetFormat: 'app-health.geo-tavily-targets.v1', batchFormat: 'app-health.geo-tavily-batch.v1', label: 'Tavily Search', metadataKey: 'cloud:geo-tavily', receiptFamily: 'geo-tavily' }),
+});
+export function geoProviderDefinition(source = geoProvider) {
+  if (!Object.hasOwn(providerDefinitions, source)) fail('Unknown GEO search provider');
+  return providerDefinitions[source];
+}
+export const geoProviderReceiptFamily = source => Object.hasOwn(providerDefinitions, source) ? providerDefinitions[source].receiptFamily : 'geo';
+
 export const geoProviderResponseLimit = 256 * 1024;
 export const geoProviderBatchLimit = 512 * 1024;
 export const geoProviderObservationLimit = 11 * 1024;
 export const geoProviderEndpoint = 'https://freeserp.ai/api.php';
 export const geoProviderSettings = Object.freeze({ index: 'web', lang: 'en', size: 10, ranking: 'bm25_trust', sort: 'relevance', from: 0 });
-export const geoProviderReasons = Object.freeze(['provider-unavailable', 'invalid-response', 'insufficient-results', 'insufficient-plausible-results', 'duplicate-result-evidence', 'provider-rate-limited', 'provider-outage', 'not-attempted-provider-paused']);
+export const tavilyProviderEndpoint = 'https://api.tavily.com/search';
+export const tavilyProviderSettings = Object.freeze({ search_depth: 'fast', topic: 'general', max_results: 10, chunks_per_source: 3, language: 'en', filter_by_language: false, auto_parameters: false, include_answer: false, include_raw_content: false, include_images: false, include_usage: true });
+export const geoProviderReasons = Object.freeze(['provider-unavailable', 'invalid-response', 'insufficient-results', 'insufficient-plausible-results', 'duplicate-result-evidence', 'provider-rate-limited', 'provider-outage', 'provider-auth-unavailable', 'provider-quota-exhausted', 'not-attempted-provider-paused']);
 const kinds = ['brand', 'exact-domain', 'category', 'problem'];
 const stopWords = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with', 'by', 'that', 'can', 'be', 'is', 'your', 'you', 'from', 'how', 'what', 'are', 'as', 'at']);
 const fail = (message) => { throw Object.assign(new Error(message), { statusCode: 400 }); };
@@ -103,7 +116,7 @@ function validTarget(target) {
   return target.repositoryUrl === null || (typeof target.repositoryUrl === 'string' && publicRepository({ repositoryVisibility: 'public', repositoryUrl: target.repositoryUrl }) === target.repositoryUrl);
 }
 export function validateGeoProviderManifest(manifest) {
-  if (manifest?.format !== geoProviderTargetFormat || manifest.source !== geoProvider || typeof manifest.admitted !== 'boolean') fail('GEO collector targets unavailable');
+  if (!manifest || !Object.hasOwn(providerDefinitions, manifest.source) || manifest.format !== geoProviderDefinition(manifest.source).targetFormat || typeof manifest.admitted !== 'boolean') fail('GEO collector targets unavailable');
   if (!manifest.admitted) {
     if (!exactKeys(manifest,'admitted,format,reason,source') || !['already-published','published-without-measurement','admitted-without-publication'].includes(manifest.reason)) fail('Invalid GEO admission decision');
     return manifest;
@@ -112,16 +125,22 @@ export function validateGeoProviderManifest(manifest) {
   return manifest;
 }
 
-function validateResult(result, target, index, now) {
-  if (!exactKeys(result, 'captureAt,captureDigest,plausible,queryRedacted,rank,url') || result.rank !== index + 1 || typeof result.plausible !== 'boolean' || typeof result.queryRedacted !== 'boolean' || geoResultUrl(result.url) !== result.url || (result.queryRedacted && new URL(result.url).search !== '') || !iso(result.captureAt) || Date.parse(result.captureAt) > now + 300_000 || typeof result.captureDigest !== 'string' || !/^(?:sha1:[A-Z2-7]{32}|sha256:[a-f0-9]{64})$/u.test(result.captureDigest)) fail('Invalid GEO result evidence');
+function validateResult(result, target, index, now, provider) {
+  const common = result && result.rank === index + 1 && typeof result.plausible === 'boolean' && typeof result.queryRedacted === 'boolean' && geoResultUrl(result.url) === result.url;
+  if (!common) fail('Invalid GEO result evidence');
+  if (provider === tavilyProvider) {
+    if (!exactKeys(result, 'plausible,queryRedacted,rank,score,url') || !Number.isFinite(result.score) || result.score < 0 || result.score > 1) fail('Invalid Tavily result evidence');
+  } else if (!exactKeys(result, 'captureAt,captureDigest,plausible,queryRedacted,rank,url') || !iso(result.captureAt) || Date.parse(result.captureAt) > now + 300_000 || typeof result.captureDigest !== 'string' || !/^(?:sha1:[A-Z2-7]{32}|sha256:[a-f0-9]{64})$/u.test(result.captureDigest)) fail('Invalid GEO result evidence');
   const url = new URL(result.url);
   if ((ownsRoot(url, target) || isProductListing(url, target)) && !result.plausible) fail('Qualified GEO result must be plausible');
 }
-function validateObservation(row, target, admittedAt, now) {
-  if (!exactKeys(row, 'attempts,class,observedAt,product,qid,query,reason,results') || row.product !== target.product || row.qid !== target.qid || row.query !== target.query || ![0, 1, 2].includes(row.attempts) || !iso(row.observedAt) || Date.parse(row.observedAt) < Date.parse(admittedAt) - 60_000 || Date.parse(row.observedAt) > now + 300_000 || !Array.isArray(row.results) || row.results.length > geoProviderSettings.size) fail('Invalid GEO observation');
+const stopReasons = ['provider-rate-limited','provider-outage','provider-auth-unavailable','provider-quota-exhausted'];
+function validateObservation(row, target, admittedAt, now, provider) {
+  const keys=provider===tavilyProvider?'attempts,class,observedAt,product,qid,query,reason,responseDigest,results':'attempts,class,observedAt,product,qid,query,reason,results';
+  if (!exactKeys(row, keys) || row.product !== target.product || row.qid !== target.qid || row.query !== target.query || ![0, 1, 2].includes(row.attempts) || !iso(row.observedAt) || Date.parse(row.observedAt) < Date.parse(admittedAt) - 60_000 || Date.parse(row.observedAt) > now + 300_000 || !Array.isArray(row.results) || row.results.length > geoProviderSettings.size) fail('Invalid GEO observation');
   if (new TextEncoder().encode(JSON.stringify(row)).length > geoProviderObservationLimit) fail('GEO observation exceeds the evidence limit');
-  row.results.forEach((result, index) => validateResult(result, target, index, now));
-  // Distinct ranked URLs can share a path after credential-safe query removal.
+  if (provider === tavilyProvider && (row.responseDigest !== null && !validDigest(row.responseDigest) || row.results.length && !validDigest(row.responseDigest) || ['insufficient-results','insufficient-plausible-results'].includes(row.reason)&&!validDigest(row.responseDigest))) fail('Invalid Tavily response digest');
+  row.results.forEach((result, index) => validateResult(result, target, index, now, provider));
   const unredacted = row.results.filter(result => !result.queryRedacted);
   if (new Set(unredacted.map(result => result.url)).size !== unredacted.length) fail('Duplicate unredacted GEO result URL');
   const qualified = geoProviderClass(target, row.results);
@@ -129,25 +148,25 @@ function validateObservation(row, target, admittedAt, now) {
   if (qualified === null) {
     if (!geoProviderReasons.includes(row.reason)) fail('Unqualified GEO observation requires a failure reason');
     if (row.reason === 'not-attempted-provider-paused') {
-      if (row.attempts !== 0 || row.results.length) fail('Paused GEO query cannot have search evidence');
-    } else if (row.reason === 'provider-rate-limited' || row.reason === 'provider-outage') {
-      if (row.attempts < 1 || row.results.length) fail('Paused provider query cannot have search evidence');
+      if (row.attempts !== 0 || row.results.length || row.responseDigest) fail('Paused GEO query cannot have search evidence');
+    } else if (stopReasons.includes(row.reason)) {
+      if (row.attempts < 1 || row.results.length || row.responseDigest) fail('Paused provider query cannot have search evidence');
     } else if (row.attempts !== 2) fail('Unqualified GEO observation requires a bounded retry');
   }
   if (row.results.length && row.reason !== null && row.reason !== (row.results.length < 2 ? 'insufficient-results' : 'insufficient-plausible-results')) fail('GEO failure reason conflicts with evidence');
 }
 export function qualifyGeoProviderBatch(input, manifest, now) {
-  if (!exactKeys(input, 'date,format,observations,ownerStoreId,policyDigest,runId,seedDigest,source') || input.format !== geoProviderBatchFormat || input.source !== geoProvider || input.date !== manifest.date || input.ownerStoreId !== manifest.ownerStoreId || input.seedDigest !== manifest.seedDigest || input.policyDigest !== manifest.policyDigest || input.runId !== manifest.runId || !Array.isArray(input.observations) || input.observations.length !== geoProviderQueryCount) fail('Invalid GEO provider batch');
+  if (!exactKeys(input, 'date,format,observations,ownerStoreId,policyDigest,runId,seedDigest,source') || input.format !== geoProviderDefinition(manifest.source).batchFormat || input.source !== manifest.source || input.date !== manifest.date || input.ownerStoreId !== manifest.ownerStoreId || input.seedDigest !== manifest.seedDigest || input.policyDigest !== manifest.policyDigest || input.runId !== manifest.runId || !Array.isArray(input.observations) || input.observations.length !== geoProviderQueryCount) fail('Invalid GEO provider batch');
   const observations = new Map(input.observations.map(row => [row?.qid, row]));
   if (observations.size !== geoProviderQueryCount) fail('Duplicate GEO provider observations');
   let providerPaused = false;
   let previousReason = null;
   for (const target of manifest.targets) {
     const row = observations.get(target.qid);
-    validateObservation(row, target, manifest.admittedAt, now);
+    validateObservation(row, target, manifest.admittedAt, now, manifest.source);
     if (providerPaused !== (row.reason === 'not-attempted-provider-paused')) fail('GEO provider pause sequence is invalid');
     if (row.reason === 'provider-outage' && row.attempts === 1 && !['provider-unavailable','invalid-response'].includes(previousReason)) fail('GEO provider outage sequence is invalid');
-    if (row.reason === 'provider-rate-limited' || row.reason === 'provider-outage') providerPaused = true;
+    if (stopReasons.includes(row.reason)) providerPaused = true;
     previousReason = row.reason;
   }
   const result = { ...input, observations: manifest.targets.map(target => observations.get(target.qid)) };

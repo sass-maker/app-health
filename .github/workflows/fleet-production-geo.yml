@@ -29,7 +29,9 @@ jobs:
           node-version: '24.20.0'
       - name: Admit private GEO target panel with GitHub OIDC
         run: node local/fleet-owner/scripts/github-performance-exchange.mjs targets "$RUNNER_TEMP/fleet-geo-targets.json"
-      - name: Query FreeSerp Global independent index
+      - name: Query approved independent search provider
+        env:
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
         run: node local/fleet-owner/scripts/run-production-geo.mjs "$RUNNER_TEMP/fleet-geo-targets.json" "$RUNNER_TEMP/fleet-geo-observations.json"
       - name: Publish qualified independent-index observations with GitHub OIDC
         run: |

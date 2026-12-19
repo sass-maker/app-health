@@ -1,3 +1,4 @@
+import { geoProvider, geoProviderDefinition, geoProviderReceiptFamily } from './geo-provider-contract.mjs';
 import { admitGeoProvider,reserveGeoProvider,persistGeoProvider,completeGeoProvider,readGeoProviderBatch,replayGeoProvider,geoProviderStatus,recoverGeoProvider } from './geo-provider-feed.mjs';
 import { geoBatchLimit,readGeoPolicy,qualifyGeoBatch,reserveGeoBatch,persistGeoBatch,completeGeoBatch,geoImportStatus,readGeoBatch,replayAcceptedGeoBatch } from './geo-import.mjs';
 import { admitSurfaceRun,prepareCohort,enrollCohort,dueFollowups,reserveFollowup,commitFollowup,hostedCohortSummaries,cohortDetails,overlayHostedCohorts } from './index-followups.mjs';
@@ -364,22 +365,23 @@ export class DashboardState extends StoreState {
   }
   async geoProviderExchange(seedDigest,runId,action,input){
     const runtime=this.runtime(),policyDigest=this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,identity=this.env.OWNER_STORE_ID;
-    const authorized=()=>this.env.SITE_HEALTH_PRODUCTION_GEO_COLLECTIONS==='1'&&hostedCollectorSeed(this.env,this.runtime())===seedDigest&&ownerEnvironment(identity)==='production'&&this.runtime().catalog?.digest===runtime.catalog?.digest&&this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST===policyDigest;
+    const source=geoProviderDefinition(this.env.SITE_HEALTH_PRODUCTION_GEO_PROVIDER).source;
+    const authorized=()=>geoProviderDefinition(this.env.SITE_HEALTH_PRODUCTION_GEO_PROVIDER).source===source&&this.env.SITE_HEALTH_PRODUCTION_GEO_COLLECTIONS==='1'&&hostedCollectorSeed(this.env,this.runtime())===seedDigest&&ownerEnvironment(identity)==='production'&&this.runtime().catalog?.digest===runtime.catalog?.digest&&this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST===policyDigest;
     if(!authorized())unavailable('GEO provider collection unavailable');
     const catalog=await this.indexCatalog(runtime);
     const policy=await readGeoPolicy(this.env.EVIDENCE,{identity,seedDigest,policyDigest,catalog});
     const store=this.dashboardStore(),now=Date.parse(this.now()),catalogDigest=runtime.catalog.digest;
     if(action==='targets'){
-      await recoverGeoProvider(this.env.EVIDENCE,store,identity,seedDigest,policyDigest,catalogDigest,now,this.transaction,catalog.projects,authorized);
+      await recoverGeoProvider(this.env.EVIDENCE,store,identity,seedDigest,policyDigest,catalogDigest,now,this.transaction,catalog.projects,authorized,source);
       return this.transaction(()=>{
         if(!authorized())unavailable('GEO provider authorization changed');
-        return admitGeoProvider(store,policy,policyDigest,catalog.projects,catalogDigest,runId,now);
+        return admitGeoProvider(store,policy,policyDigest,catalog.projects,catalogDigest,runId,now,source);
       });
     }
     if(action!=='observations')fail('Unknown GEO provider exchange',404);
     const reservation=this.transaction(()=>{
       if(!authorized())unavailable('GEO provider authorization changed');
-      return reserveGeoProvider(store,input,runId,identity,seedDigest,policyDigest,catalogDigest,now);
+      return reserveGeoProvider(store,input,runId,identity,seedDigest,policyDigest,catalogDigest,now,source);
     });
     if(reservation.existing)return replayGeoProvider(this.env.EVIDENCE,store,identity,seedDigest,input,reservation.existing);
     await persistGeoProvider(this.env.EVIDENCE,reservation.batch,reservation.digest);
@@ -392,10 +394,19 @@ export class DashboardState extends StoreState {
     if(!productionSeedMatches(this.env,runtime))return jsonResponse(404,{error:'GEO provider unavailable'});
     if(request.method!=='GET')return jsonResponse(405,{error:'Use GET'});
     const url=new URL(request.url),store=this.dashboardStore(),identity=this.env.OWNER_STORE_ID,seedDigest=runtime.productionSeedDigest;
-    if(!url.search)return jsonResponse(200,geoProviderStatus(store,identity,seedDigest));
-    const requestedSeed=url.searchParams.get('seedDigest')??seedDigest;
-    if((url.searchParams.size!==1&&url.searchParams.size!==2)||!url.searchParams.has('date')||(url.searchParams.size===2&&!url.searchParams.has('seedDigest'))||!validDigest(requestedSeed))return jsonResponse(400,{error:'Use one GEO provider date and optional historical seed digest'});
-    const batch=await readGeoProviderBatch(this.env.EVIDENCE,store,identity,requestedSeed,url.searchParams.get('date'));
+    const currentSource=geoProviderDefinition(this.env.SITE_HEALTH_PRODUCTION_GEO_PROVIDER).source;
+    const params=url.searchParams;
+    if([...params.keys()].some(key=>!['source','date','seedDigest'].includes(key)||params.getAll(key).length!==1))return jsonResponse(400,{error:'Invalid GEO provider read parameters'});
+    // Date-only links already published by FreeSerp must continue to resolve there.
+    const source=params.get('source')??(params.has('date')?geoProvider:currentSource);
+    geoProviderDefinition(source);
+    if(!params.has('date')){
+      if(params.has('seedDigest'))return jsonResponse(400,{error:'Historical seed requires an exact date'});
+      return jsonResponse(200,geoProviderStatus(store,identity,seedDigest,source));
+    }
+    const requestedSeed=params.get('seedDigest')??seedDigest;
+    if(!validDigest(requestedSeed))return jsonResponse(400,{error:'Invalid historical seed digest'});
+    const batch=await readGeoProviderBatch(this.env.EVIDENCE,store,identity,requestedSeed,params.get('date'),source);
     return jsonResponse(batch?200:404,batch??{error:'GEO provider batch not found'});
   }
   indexFollowupsEnabled(runtime=this.runtime()){
@@ -487,7 +498,7 @@ export class DashboardState extends StoreState {
     if(!Array.isArray(catalog.projects)||!Array.isArray(catalog.collections))unavailable('Fleet owner catalog unavailable');
     if(args.tool==='list_project_collections')return mcpCollectionsResult(catalog.collections,args);
     const baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
-    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,catalog.projects);
+    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,catalog.projects,this.env.SITE_HEALTH_PRODUCTION_GEO_PROVIDER);
     if(args.tool==='list_domain_outcomes'){
       const receipt=readRefreshReceipt(store,'drank');
       return mcpDomainResult(outcomeProjection(payload,'domains',{receipt,now:at}),receipt,args,at);
@@ -511,7 +522,7 @@ export class DashboardState extends StoreState {
     if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!productionWriterActive(this.env,runtime))unavailable('Fleet production metric read unavailable');
     if(!Array.isArray(catalogIds)||catalogIds.length>60||new Set(catalogIds).size!==catalogIds.length||catalogIds.some(id=>typeof id!=='string'||!/^[a-z0-9][a-z0-9-]{0,99}$/u.test(id)))fail('Invalid active catalog IDs');
     const at=this.now(),catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload,baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
-    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,catalog.projects),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,catalog.projects,this.env.SITE_HEALTH_PRODUCTION_GEO_PROVIDER),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
     const selected=projections.projects.filter(project=>isCurrentBrandProject(project)&&catalogIds.includes(project.id));
     const readiness=await this.readOnlyReadiness(store,runtime,payload,projections,selected,at);
     if(!productionWriterActive(this.env,store.getMetadata('cloud:runtime')?.value))unavailable('Fleet production metric read unavailable');
@@ -524,12 +535,12 @@ export class DashboardState extends StoreState {
     const at=this.now(),catalog=(await readEvidence(this.env.EVIDENCE,runtime.catalog,'catalog')).payload,baseline=(await readEvidence(this.env.EVIDENCE,runtime.dashboard,'dashboard')).payload;
     const current=catalog.projects.filter(isCurrentBrandProject),requestedKinds=new Map(requested.map(row=>[row.id,row.kind]));
     if(current.length!==requested.length||current.some(row=>!requestedKinds.has(row.id)))unavailable('Fleet production catalog membership differs');
-    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,catalog.projects),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
+    const payload=overlayStagingObservations(store,baseline,at,this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,catalog.projects,this.env.SITE_HEALTH_PRODUCTION_GEO_PROVIDER),projections=store.rebuildProjections({projects:catalog.projects,persistCheckpoint:false,now:at});
     const selected=projections.projects.filter(project=>requestedKinds.has(project.id));
     const readiness=await this.readOnlyReadiness(store,runtime,payload,projections,selected,at);
     const productionCoverage=store.getMetadata('cloud:production-performance-coverage');
     const coverageObservedAt=productionCoverage?(productionCoverage.value?.oldestObservedAt??null):store.getMetadata('cloud:staging-attempt:performance')?null:undefined;
-    const sources=Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source])=>{const receipt=readRefreshReceipt(store,source==='geo'&&payload.hostedGeo?.source==='freeserp-global'?'geo-freeserp':source);return [source,{...outcomeProjection(payload,family,{receipt,now:at,latestPeriod:family==='search',coverageObservedAt:family==='performance'?coverageObservedAt:undefined}).source,refreshState:['failed','unavailable'].includes(receipt?.state)?receipt.state:'idle'}];}));
+    const sources=Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source])=>{const receipt=readRefreshReceipt(store,source==='geo'?geoProviderReceiptFamily(payload.hostedGeo?.source):source);return [source,{...outcomeProjection(payload,family,{receipt,now:at,latestPeriod:family==='search',coverageObservedAt:family==='performance'?coverageObservedAt:undefined}).source,refreshState:['failed','unavailable'].includes(receipt?.state)?receipt.state:'idle'}];}));
     const inventoryReceipt=readRefreshReceipt(store,'sitemap-inventory');sources['sitemap-inventory']={...buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:at}),refreshState:['failed','unavailable'].includes(inventoryReceipt?.state)?inventoryReceipt.state:'idle'};
     for(const family of HTTP_FAMILIES){
       const receipt=readRefreshReceipt(store,family),source=family==='clarity'?'clarity':family==='usage'?'app-health.browser-report':'app-health.provider-revenue';
@@ -620,7 +631,7 @@ export class DashboardState extends StoreState {
     if (url.pathname === '/v1/capabilities') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.capabilities, 'capabilities')).payload);
     if (url.pathname === '/v1/spend') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.spend, 'spend')).payload);
     const baseline = (await readEvidence(this.env.EVIDENCE, runtime?.dashboard, 'dashboard')).payload;
-    let payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.dashboardStore(), baseline, this.now(),this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,projects) : baseline;
+    let payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.dashboardStore(), baseline, this.now(),this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,projects,this.env.SITE_HEALTH_PRODUCTION_GEO_PROVIDER) : baseline;
     if(runtime.productionSeedDigest&&url.pathname==='/v1/outcomes/search')payload=overlayHostedCohorts(payload,this.dashboardStore(),await this.indexCatalog(runtime),this.indexFollowupsEnabled(runtime));
     let clarityByProject=payload.clarityByProject??{};
     if(url.pathname==='/v1/readiness'&&runtime.clarityPolicy){try{clarityByProject={...clarityByProject,...await httpClarityProjections(this.dashboardStore(),this.env.EVIDENCE,projections.projects,runtime,this.now())};}catch{}}
@@ -634,13 +645,13 @@ export class DashboardState extends StoreState {
     const performanceCoverageAt=productionCoverage?(productionCoverage.value?.oldestObservedAt??null):runtime.productionSeedDigest&&this.dashboardStore().getMetadata('cloud:staging-attempt:performance')?null:undefined;
     const outcome = url.pathname.match(/^\/v1\/outcomes\/(domains|search|seo-audit|geo-awareness|ai-awareness|performance)$/);
     if (outcome) {const result=outcomeProjection(payload, outcome[1], {
-      receipt: readRefreshReceipt(this.dashboardStore(), outcome[1]==='geo-awareness'&&payload.hostedGeo?.source==='freeserp-global'?'geo-freeserp':OUTCOME_SOURCES[outcome[1]]), now: this.now(),
+      receipt: readRefreshReceipt(this.dashboardStore(), outcome[1]==='geo-awareness'?geoProviderReceiptFamily(payload.hostedGeo?.source):OUTCOME_SOURCES[outcome[1]]), now: this.now(),
       latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && outcome[1] === 'search',
       coverageObservedAt:outcome[1]==='performance'?performanceCoverageAt:undefined,
     });if(outcome[1]==='search')result.inventorySource=inventorySource();return jsonResponse(200,result);}
     if (url.pathname === '/v1/evidence-status') return jsonResponse(200, { schemaVersion: 'site-health.evidence-status.v1', generatedAt: this.now(),
       sources:{...Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source]) => [source, outcomeProjection(payload, family, {
-        receipt: readRefreshReceipt(this.dashboardStore(),source==='geo'&&payload.hostedGeo?.source==='freeserp-global'?'geo-freeserp':source), now: this.now(), latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && family === 'search',
+        receipt: readRefreshReceipt(this.dashboardStore(),source==='geo'?geoProviderReceiptFamily(payload.hostedGeo?.source):source), now: this.now(), latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && family === 'search',
         coverageObservedAt:family==='performance'?performanceCoverageAt:undefined,
       }).source])),'sitemap-inventory':inventorySource()},
       campaigns: this.dashboardStore().getMetadata('campaign-reconciliation:portfolio')?.value??payload.campaigns??null, weeklyReview:this.dashboardStore().getMetadata('cloud:weekly-review-latest')?.value??null, capabilities: runtime.collectors ?? {} });

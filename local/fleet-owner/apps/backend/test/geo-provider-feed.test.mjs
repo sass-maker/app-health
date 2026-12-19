@@ -4,7 +4,7 @@ import { outcomeProjection } from '../lib/dashboard-backend/outcome-projection.m
 import { readRefreshReceipt, recordRefreshReceipt } from '../lib/dashboard-backend/evidence-freshness.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { readinessObservations } from '../lib/dashboard-backend/readiness.mjs';
-import { geoProvider, geoProviderBatchFormat, geoProviderSettings, geoProviderPlausible, geoProviderClass, geoResultUrl, qualifyGeoProviderBatch } from '../cloudflare/geo-provider-contract.mjs';
+import { geoProvider, geoProviderBatchFormat, geoProviderSettings, tavilyProvider, tavilyProviderSettings, geoProviderDefinition, geoProviderPlausible, geoProviderClass, geoResultUrl, qualifyGeoProviderBatch } from '../cloudflare/geo-provider-contract.mjs';
 import { admitGeoProvider, reserveGeoProvider, persistGeoProvider, completeGeoProvider, readGeoProviderBatch, replayGeoProvider, geoProviderStatus, recoverGeoProvider, overlayGeoProvider } from '../cloudflare/geo-provider-feed.mjs';
 import { collectGeoProvider } from '../../../scripts/run-production-geo.mjs';
 
@@ -296,4 +296,49 @@ test('canonical-equivalent fragment, hostname and encoded-query results stay unm
  assert.equal(calls,48);
  assert.ok(batch.observations.slice(0,4).every(row=>row.class===null&&row.reason==='duplicate-result-evidence'&&row.attempts===2));
  assert.ok(batch.observations.slice(4).every(row=>row.class==='A'));
+});
+
+
+test('Tavily admission and immutable data remain separate from earlier FreeSerp and owner evidence', async()=>{
+  const store=storeFixture(),bucket=bucketFixture(),previous=admit(store),old=batchFor(previous,true),oldReservation=reserve(store,old);
+  await persistGeoProvider(bucket,oldReservation.batch,oldReservation.digest);
+  completeGeoProvider(store,oldReservation.batch,oldReservation.digest,projects,now);
+  const active=admitGeoProvider(store,policy,policyDigest,projects,catalogDigest,'124:1',now,tavilyProvider);
+  assert.equal(active.source,tavilyProvider);assert.equal(active.format,geoProviderDefinition(tavilyProvider).targetFormat);assert.equal(active.targets.length,44);
+  assert.throws(()=>reserveGeoProvider(store,old,old.runId,identity,seed,policyDigest,catalogDigest,now,tavilyProvider),/Wrong GEO provider/);
+  const calls=[];
+  const collected=await collectGeoProvider(active,{apiKey:'fixture-key',now:()=>at,pause:async()=>{},fetcher:async(address,options)=>{
+    assert.equal(address,'https://api.tavily.com/search');assert.equal(options.method,'POST');assert.equal(options.redirect,'error');assert.equal(options.headers.authorization,'Bearer fixture-key');
+    const body=JSON.parse(options.body),target=active.targets.find(row=>row.query===body.query);assert.ok(target);
+    for(const [key,value] of Object.entries(tavilyProviderSettings))assert.equal(body[key],value);
+    calls.push(target.qid);
+    return Response.json({query:body.query.toUpperCase(),usage:{credits:1},results:[0,1].map(rank=>({url:`https://${target.rootDomain}/${rank}?private=secret-marker`,title:target.query,content:'private text never stored',score:0.95-rank*0.1}))});
+  }});
+  assert.equal(calls.length,44);assert.equal(collected.source,tavilyProvider);assert.equal(collected.format,geoProviderDefinition(tavilyProvider).batchFormat);
+  assert.ok(collected.observations.every(row=>row.class==='A'&&row.attempts===1&&/^[a-f0-9]{64}$/.test(row.responseDigest)&&row.results.every(result=>typeof result.score==='number'&&!('captureAt' in result)&&!('captureDigest' in result))));
+  assert.doesNotMatch(JSON.stringify(collected),/fixture-key|secret-marker|private text/);
+  const reserved=reserveGeoProvider(store,collected,collected.runId,identity,seed,policyDigest,catalogDigest,now,tavilyProvider);
+  await persistGeoProvider(bucket,reserved.batch,reserved.digest);const receipt=completeGeoProvider(store,reserved.batch,reserved.digest,projects,now);
+  assert.equal(receipt.medianCaptureAgeDays,null);assert.equal(receipt.observations,44);
+  assert.deepEqual(await readGeoProviderBatch(bucket,store,identity,seed,old.date),old);
+  assert.deepEqual(await readGeoProviderBatch(bucket,store,identity,seed,collected.date,tavilyProvider),collected);
+  const base={generatedAt:at,hostedGeo:{date:active.date,source:'owner-qualified-web-search'},outcomes:{geoAwareness:[]}};
+  const current=overlayGeoProvider(store,base,at,policyDigest,projects,tavilyProvider);
+  assert.equal(current.hostedGeo.source,tavilyProvider);assert.equal(current.hostedGeo.priorIndependentBatch.source,geoProvider);assert.equal(current.hostedGeo.ownerRootBatch.source,'owner-qualified-web-search');assert.equal(current.outcomes.geoAwareness[0].topThree.series.length,1);assert.equal(current.outcomes.geoAwareness[0].medianCaptureAgeDays,null);
+  assert.equal(readRefreshReceipt(store,'geo-tavily').state,'succeeded');assert.equal(readRefreshReceipt(store,'geo-freeserp').state,'failed');
+});
+
+test('Tavily stops on quota or auth denial and a malformed cell cannot poison later unaffected queries',async()=>{
+  const active=admitGeoProvider(storeFixture(),policy,policyDigest,projects,catalogDigest,'125:1',now,tavilyProvider);
+  await assert.rejects(collectGeoProvider(active,{apiKey:'',fetcher:()=>assert.fail('missing key must not make a request')}),/authorization missing/);
+  for(const [status,reason] of [[401,'provider-auth-unavailable'],[429,'provider-rate-limited'],[432,'provider-quota-exhausted']]){
+    let calls=0;const result=await collectGeoProvider(active,{apiKey:'fixture',now:()=>at,pause:async()=>{},fetcher:async()=>{calls++;return new Response(null,{status});}});
+    assert.equal(calls,1);assert.equal(result.observations[0].reason,reason);assert.ok(result.observations.slice(1).every(row=>row.attempts===0));
+  }
+  let calls=0;const result=await collectGeoProvider(active,{apiKey:'fixture',now:()=>at,pause:async()=>{},fetcher:async(_url,options)=>{
+    calls++;const query=JSON.parse(options.body).query,target=active.targets.find(row=>row.query===query);
+    if(target===active.targets[0])return Response.json({query,usage:{credits:1},results:[{url:'https://tavily.com/knowledge/company/test',score:.9,title:'synthesized record',content:'test'}]});
+    return Response.json({query,usage:{credits:1},results:[0,1].map(rank=>({url:`https://${target.rootDomain}/${rank}`,title:query,content:query,score:.9}))});
+  }});
+  assert.equal(calls,45);assert.equal(result.observations[0].reason,'invalid-response');assert.equal(result.observations[0].attempts,2);assert.ok(result.observations.slice(1).every(row=>row.class==='A'));
 });
