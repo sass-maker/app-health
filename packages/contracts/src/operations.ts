@@ -128,7 +128,8 @@ function validLocalCi(value: unknown): value is LocalCiQualification {
     typeof value.checkedAt === 'string' &&
     Number.isFinite(Date.parse(value.checkedAt)) &&
     new Date(value.checkedAt).toISOString() === value.checkedAt &&
-    ['passed', 'failed', 'stale', 'unverified'].includes(String(value.status))
+    typeof value.status === 'string' &&
+    ['passed', 'failed', 'stale', 'unverified'].includes(value.status)
   );
 }
 function validFeed(value: unknown): value is OperationsFeed {

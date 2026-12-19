@@ -159,7 +159,9 @@ test('qualifies cloud CI evidence for local adapters without claiming device run
   assert.match(agedLocal.summary,/CI fixture qualification: stale/);
   assert.equal(agedLocal.health,'unavailable');assert.equal(agedLocal.freshness,'missing');
   assert.ok(!agedSnapshot.observations.some(row=>row.feedId===agedLocal.id));
-  assert.throws(()=>readOperationsSnapshot({...snapshot,feeds:snapshot.feeds.map(row=>row.id===snapshotLocal.id?{...row,localQualification:{status:'wrong',checkedAt}}:row)}),/Invalid operations snapshot/);
+  for (const status of ['wrong', ['passed']]) {
+    assert.throws(()=>readOperationsSnapshot({...snapshot,feeds:snapshot.feeds.map(row=>row.id===snapshotLocal.id?{...row,localQualification:{status,checkedAt}}:row)}),/Invalid operations snapshot/);
+  }
   const contradictoryRun = localQualification.map(row=>row.projectId==='daddyrad'
     ? {...row,runId:localQualification[4].runId} : row);
   const ownMonitorRun = localQualification.map(row=>row.projectId==='free-ai'
