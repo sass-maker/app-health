@@ -484,10 +484,10 @@ const GEO_CLASS_NOTES: Record<string, string> = {
 };
 
 function independentGeoSource(source: unknown) {
-  return source === "freeserp-global" || source === "tavily-search";
+  return source === "freeserp-global" || source === "tavily-search" || source === "provider-config-unavailable";
 }
 function geoProviderLabel(source: unknown) {
-  return source === "tavily-search" ? "Tavily Search" : "FreeSerp Global";
+  return source === "tavily-search" ? "Tavily Search" : source === "provider-config-unavailable" ? "GEO provider configuration" : "FreeSerp Global";
 }
 function independentGeo(row: JsonRecord) {
   return independentGeoSource(row.hostedImport?.source);
@@ -517,6 +517,8 @@ const GEO_UNAVAILABLE_NOTES: Record<string, string> = {
   "provider-rate-limited": "Provider rate-limited; collection paused",
   "provider-auth-unavailable": "Provider authorization unavailable; collection paused",
   "provider-quota-exhausted": "Provider credits unavailable; collection paused",
+  "provider-credit-unverified": "Provider credit amount unverified; collection paused",
+  "provider-publication-pending": "No qualified provider batch published",
   "provider-outage": "Provider unavailable; collection paused",
   "not-attempted-provider-paused": "Not attempted after provider pause",
 };
@@ -548,10 +550,10 @@ function geoQueryLedger(row: JsonRecord) {
 
 function geoResult(row: JsonRecord) {
   return element("div", { class: "geo-result" }, [
-    ...(row.hostedImport ? [element("p", { class: "measurement-boundary-note" }, [independentGeo(row) ? `${geoProviderLabel(row.hostedImport.source)} independent-index rankings · ` : row.hostedImport.scope==="historical-policy"?"Retained previous-policy web search · ":"Owner-qualified live web search · ", element("a", { href: geoBatchHref(row), target: "_blank", rel: "noreferrer" }, ["View exact batch and evidence ↗"])])] : []),
+    ...(row.hostedImport ? [element("p", { class: "measurement-boundary-note" }, [independentGeo(row) ? `${geoProviderLabel(row.hostedImport.source)} independent-index rankings · ` : row.hostedImport.scope==="historical-policy"?"Retained previous-policy web search · ":"Owner-qualified live web search · ", row.hostedImport.date?element("a", { href: geoBatchHref(row), target: "_blank", rel: "noreferrer" }, ["View exact batch and evidence ↗"]):"No qualified batch published"])] : []),
     ...(row.retainedGeo?.hostedImport ? [element("p",{class:"measurement-boundary-note"},["Separate owner-qualified web-search panel · ",element("a",{href:geoBatchHref(row.retainedGeo),target:"_blank",rel:"noreferrer"},["View owner-qualified batch ↗"])])] : []),
     ...(row.retainedProviderGeo?.hostedImport ? [element("p",{class:"measurement-boundary-note"},["Prior FreeSerp Global independent-index panel · ",element("a",{href:geoBatchHref(row.retainedProviderGeo),target:"_blank",rel:"noreferrer"},["View prior provider batch ↗"])])] : []),
-    ...(independentGeo(row) ? [element("p",{class:"measurement-boundary-note"},[`Live query of ${geoProviderLabel(row.hostedImport?.source)}. `,independentGeoAge(row),row.oldestCaptureAt ? ` Oldest returned capture: ${formatted(row.oldestCaptureAt)}.` : ""])] : []),
+    ...(independentGeo(row) && row.hostedImport?.date ? [element("p",{class:"measurement-boundary-note"},[`Live query of ${geoProviderLabel(row.hostedImport?.source)}. `,independentGeoAge(row),row.oldestCaptureAt ? ` Oldest returned capture: ${formatted(row.oldestCaptureAt)}.` : ""])] : []),
     ...(row.coverage?.expected > 0 ? [element("p", { class: "measurement-boundary-note" }, [
       `${row.coverage.scope === "root-search" ? "Current root panel" : "Legacy panel"}: ${row.coverage.observed}/${row.coverage.expected} queries observed${row.coverage.complete ? " · complete" : " · incomplete; missing queries are unmeasured"}.${row.coverage.legacy?.expected > 0 ? ` Separate legacy coverage: ${row.coverage.legacy.observed}/${row.coverage.legacy.expected}${row.coverage.legacy.observedAt ? ` observed ${formatted(row.coverage.legacy.observedAt)}` : " · never observed"}.` : ""}`,
     ])] : []),
@@ -899,13 +901,13 @@ async function renderAiAwareness() {
     { id: "absent", label: "Absent", value: row => geoClassCount(row,"C"), display: row => countOf(geoClassCount(row,"C"), geoMeasuredTotal(row)) },
     signalColumn("topThree", "Top-three rate", "%"),
   ], geoResult);
-  updateCoverage("geo-awareness", geo, ["not-measured", "not-configured", "unavailable"], "unmeasured", ["partial"]);
+  updateCoverage("geo-awareness", geo, ["not-measured", "not-configured", "unavailable", "retained"], "unmeasured", ["partial"]);
   const rootBatch=geo.source?.rootBatch,rootStatus=document.querySelector<HTMLElement>("[data-geo-root-batch]");
   if(rootStatus){
     rootStatus.hidden=!rootBatch;
     if(rootBatch)rootStatus.replaceChildren(
-      document.createTextNode(`${independentGeoSource(rootBatch.source)?`Latest ${geoProviderLabel(rootBatch.source)} ${rootBatch.observations===0?"attempt":"panel"}`:rootBatch.scope==="historical-policy"?"Retained previous-policy root panel":"Latest qualified root panel"} · ${rootBatch.observations}/${rootBatch.coverage.expected} queries across ${rootBatch.roots} roots · ${rootBatch.date} · ${rootBatch.state} · ${independentGeoSource(rootBatch.source)?`${geoProviderLabel(rootBatch.source)} independent-index rankings. ${independentGeoAge(rootBatch)}`:"owner-qualified live web search"} `),
-      element("a",{href:geoBatchLink(rootBatch),target:"_blank",rel:"noreferrer"},["View exact batch ↗"]),
+      document.createTextNode(rootBatch.date?`${independentGeoSource(rootBatch.source)?`Latest ${geoProviderLabel(rootBatch.source)} ${rootBatch.observations===0?"attempt":"panel"}`:rootBatch.scope==="historical-policy"?"Retained previous-policy root panel":"Latest qualified root panel"} · ${rootBatch.observations}/${rootBatch.coverage.expected} queries across ${rootBatch.roots} roots · ${rootBatch.date} · ${rootBatch.state} · ${independentGeoSource(rootBatch.source)?`${geoProviderLabel(rootBatch.source)} independent-index rankings. ${independentGeoAge(rootBatch)}`:"owner-qualified live web search"} `:`${geoProviderLabel(rootBatch.source)} · ${rootBatch.state} · 0/${rootBatch.coverage.expected} queries published · No qualified batch yet. `),
+      ...(rootBatch.date?[element("a",{href:geoBatchLink(rootBatch),target:"_blank",rel:"noreferrer"},["View exact batch ↗"])]:[]),
       ...(rootBatch.priorIndependentBatch ? [document.createTextNode(" · Prior FreeSerp Global panel "+rootBatch.priorIndependentBatch.date+" · "),element("a",{href:geoBatchLink(rootBatch.priorIndependentBatch),target:"_blank",rel:"noreferrer"},["View prior provider batch ↗"])] : []),
       ...(rootBatch.ownerRootBatch ? [document.createTextNode(" · Separate owner-qualified web-search panel "+rootBatch.ownerRootBatch.date+" · "),element("a",{href:"/api/dashboard/v1/geo-observatory?date="+encodeURIComponent(rootBatch.ownerRootBatch.date),target:"_blank",rel:"noreferrer"},["View owner-qualified batch ↗"])] : [])
     );

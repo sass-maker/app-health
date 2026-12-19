@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import {
   geoProvider, geoProviderDefinition, geoProviderEndpoint, geoProviderSettings, geoProviderResponseLimit, geoProviderObservationLimit, tavilyProvider, tavilyProviderEndpoint, tavilyProviderSettings,
-  geoResultUrl, geoProviderPlausible, geoProviderClass, validateGeoProviderManifest, qualifyGeoProviderBatch,
+  geoResultUrl, tavilyWebResult, geoProviderPlausible, geoProviderClass, validateGeoProviderManifest, qualifyGeoProviderBatch,
 } from '../apps/backend/cloudflare/geo-provider-contract.mjs';
 
 const requestIntervalMs = 1050;
@@ -56,11 +56,12 @@ function rankedResults(hits, transform) {
 }
 function tavilyResults(document, target) {
   const normalizeQuery=value=>value.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase();
-  if (!document || typeof document.query !== 'string' || normalizeQuery(document.query)!==normalizeQuery(target.query) || !Array.isArray(document.results) || document.results.length > tavilyProviderSettings.max_results || document.usage?.credits !== 1) throw Error('invalid-response');
+  if(document?.usage?.credits!==1)throw Error('provider-credit-unverified');
+  if (typeof document.query !== 'string' || normalizeQuery(document.query)!==normalizeQuery(target.query) || !Array.isArray(document.results) || document.results.length > tavilyProviderSettings.max_results) throw Error('invalid-response');
   return rankedResults(document.results,(hit,url,rank)=>{
     if (!Number.isFinite(hit.score) || hit.score<0 || hit.score>1 || typeof hit.title!=='string' || typeof hit.content!=='string') throw Error('invalid-response');
     // Fast general search excludes Tavily's synthesized company records. If the provider contract changes, decline the cell rather than re-rank a mixed list.
-    if(new URL(hit.url).hostname==='tavily.com'&&new URL(hit.url).pathname.startsWith('/knowledge/'))throw Error('invalid-response');
+    if(!tavilyWebResult(url))throw Error('invalid-response');
     return { rank,url,queryRedacted:new URL(hit.url).search!==new URL(url).search,score:hit.score,plausible:geoProviderPlausible(target,{...hit,snippet:hit.content}) };
   });
 }
@@ -97,7 +98,11 @@ async function observe(target, fetcher, now, provider, apiKey) {
       source.search=new URLSearchParams({...geoProviderSettings,q:target.query,agent:'AppHealth-GEO/1.0',project:'App Health',website:'https://health.sassmaker.com'});
       url=source.href;
     }
-    const body=await readProviderResponse(await fetcher(url,options));
+    const response=await fetcher(url,options);
+    const body=await readProviderResponse(response).catch(error=>{
+      if(provider===tavilyProvider&&response.ok)throw Error('provider-credit-unverified');
+      throw error;
+    });
     results=provider===tavilyProvider?tavilyResults(body.document,target):providerResults(body.document,target,Date.parse(now()));
     if(results.length<2)reason='insufficient-results';
     responseDigest=body.responseDigest;
@@ -105,7 +110,7 @@ async function observe(target, fetcher, now, provider, apiKey) {
     if(Buffer.byteLength(JSON.stringify(bound))>geoProviderObservationLimit)throw Error('invalid-response');
   }catch(error){
     results=[]; responseDigest=null;
-    reason=['provider-rate-limited','provider-auth-unavailable','provider-quota-exhausted','duplicate-result-evidence'].includes(error.message)?error.message:error.message==='provider-unavailable'||error instanceof TypeError&&error.message==='fetch failed'||['AbortError','TimeoutError'].includes(error.name)?'provider-unavailable':'invalid-response';
+    reason=['provider-rate-limited','provider-auth-unavailable','provider-quota-exhausted','provider-credit-unverified','duplicate-result-evidence'].includes(error.message)?error.message:error.message==='provider-unavailable'||error instanceof TypeError&&error.message==='fetch failed'||['AbortError','TimeoutError'].includes(error.name)?'provider-unavailable':'invalid-response';
   }
   const classification=geoProviderClass(target,results);
   if(classification===null&&reason===null)reason='insufficient-plausible-results';
@@ -128,7 +133,7 @@ export async function collectGeoProvider(manifest, { fetcher = fetch, now = () =
     if(consecutiveOutages>=2)return {...result,reason:'provider-outage'};
     return result;
   }
-  const stops = result => ['provider-rate-limited','provider-outage','provider-auth-unavailable','provider-quota-exhausted'].includes(result.reason);
+  const stops = result => ['provider-rate-limited','provider-outage','provider-auth-unavailable','provider-quota-exhausted','provider-credit-unverified'].includes(result.reason);
   for (const target of manifest.targets) {
     if (providerPaused) {
       observations.push({ product:target.product,qid:target.qid,query:target.query,observedAt:now(),class:null,reason:'not-attempted-provider-paused',results:[],attempts:0,...(provider===tavilyProvider?{responseDigest:null}:{}) });

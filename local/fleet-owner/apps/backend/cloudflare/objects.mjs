@@ -394,11 +394,10 @@ export class DashboardState extends StoreState {
     if(!productionSeedMatches(this.env,runtime))return jsonResponse(404,{error:'GEO provider unavailable'});
     if(request.method!=='GET')return jsonResponse(405,{error:'Use GET'});
     const url=new URL(request.url),store=this.dashboardStore(),identity=this.env.OWNER_STORE_ID,seedDigest=runtime.productionSeedDigest;
-    const currentSource=geoProviderDefinition(this.env.SITE_HEALTH_PRODUCTION_GEO_PROVIDER).source;
     const params=url.searchParams;
     if([...params.keys()].some(key=>!['source','date','seedDigest'].includes(key)||params.getAll(key).length!==1))return jsonResponse(400,{error:'Invalid GEO provider read parameters'});
     // Date-only links already published by FreeSerp must continue to resolve there.
-    const source=params.get('source')??(params.has('date')?geoProvider:currentSource);
+    const source=params.get('source')??(params.has('date')?geoProvider:geoProviderDefinition(this.env.SITE_HEALTH_PRODUCTION_GEO_PROVIDER).source);
     geoProviderDefinition(source);
     if(!params.has('date')){
       if(params.has('seedDigest'))return jsonResponse(400,{error:'Historical seed requires an exact date'});

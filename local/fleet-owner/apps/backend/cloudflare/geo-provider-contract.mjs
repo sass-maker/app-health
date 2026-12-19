@@ -5,6 +5,7 @@ export const geoProvider = 'freeserp-global';
 export const geoProviderTargetFormat = 'app-health.geo-freeserp-targets.v1';
 export const geoProviderBatchFormat = 'app-health.geo-freeserp-batch.v1';
 export const tavilyProvider = 'tavily-search';
+export const invalidGeoProvider = 'provider-config-unavailable';
 export const geoProviderQueryCount = 44;
 const providerDefinitions = Object.freeze({
   [geoProvider]: Object.freeze({ source: geoProvider, targetFormat: geoProviderTargetFormat, batchFormat: geoProviderBatchFormat, label: 'FreeSerp Global', metadataKey: 'cloud:geo-freeserp', receiptFamily: 'geo-freeserp' }),
@@ -14,7 +15,8 @@ export function geoProviderDefinition(source = geoProvider) {
   if (!Object.hasOwn(providerDefinitions, source)) fail('Unknown GEO search provider');
   return providerDefinitions[source];
 }
-export const geoProviderReceiptFamily = source => Object.hasOwn(providerDefinitions, source) ? providerDefinitions[source].receiptFamily : 'geo';
+export const knownGeoProvider = source => Object.hasOwn(providerDefinitions, source);
+export const geoProviderReceiptFamily = source => knownGeoProvider(source) ? providerDefinitions[source].receiptFamily : source===invalidGeoProvider?'geo-provider-config-unavailable':'geo';
 
 export const geoProviderResponseLimit = 256 * 1024;
 export const geoProviderBatchLimit = 512 * 1024;
@@ -23,7 +25,7 @@ export const geoProviderEndpoint = 'https://freeserp.ai/api.php';
 export const geoProviderSettings = Object.freeze({ index: 'web', lang: 'en', size: 10, ranking: 'bm25_trust', sort: 'relevance', from: 0 });
 export const tavilyProviderEndpoint = 'https://api.tavily.com/search';
 export const tavilyProviderSettings = Object.freeze({ search_depth: 'fast', topic: 'general', max_results: 10, chunks_per_source: 3, language: 'en', filter_by_language: false, auto_parameters: false, include_answer: false, include_raw_content: false, include_images: false, include_usage: true });
-export const geoProviderReasons = Object.freeze(['provider-unavailable', 'invalid-response', 'insufficient-results', 'insufficient-plausible-results', 'duplicate-result-evidence', 'provider-rate-limited', 'provider-outage', 'provider-auth-unavailable', 'provider-quota-exhausted', 'not-attempted-provider-paused']);
+export const geoProviderReasons = Object.freeze(['provider-unavailable', 'invalid-response', 'insufficient-results', 'insufficient-plausible-results', 'duplicate-result-evidence', 'provider-rate-limited', 'provider-outage', 'provider-auth-unavailable', 'provider-quota-exhausted', 'provider-credit-unverified', 'not-attempted-provider-paused']);
 const kinds = ['brand', 'exact-domain', 'category', 'problem'];
 const stopWords = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with', 'by', 'that', 'can', 'be', 'is', 'your', 'you', 'from', 'how', 'what', 'are', 'as', 'at']);
 const fail = (message) => { throw Object.assign(new Error(message), { statusCode: 400 }); };
@@ -48,6 +50,10 @@ export function geoResultUrl(value) {
   url.search = '';
   if (url.href.length > 768) fail('Provider result URL exceeds the evidence limit');
   return url.href;
+}
+export function tavilyWebResult(value) {
+  const url = new URL(geoResultUrl(value));
+  return !((url.hostname === 'tavily.com' || url.hostname.endsWith('.tavily.com')) && url.pathname.startsWith('/knowledge/'));
 }
 function ownsRoot(url, target) {
   return url.hostname === target.rootDomain || url.hostname.endsWith('.' + target.rootDomain);
@@ -129,12 +135,12 @@ function validateResult(result, target, index, now, provider) {
   const common = result && result.rank === index + 1 && typeof result.plausible === 'boolean' && typeof result.queryRedacted === 'boolean' && geoResultUrl(result.url) === result.url;
   if (!common) fail('Invalid GEO result evidence');
   if (provider === tavilyProvider) {
-    if (!exactKeys(result, 'plausible,queryRedacted,rank,score,url') || !Number.isFinite(result.score) || result.score < 0 || result.score > 1) fail('Invalid Tavily result evidence');
+    if (!exactKeys(result, 'plausible,queryRedacted,rank,score,url') || !Number.isFinite(result.score) || result.score < 0 || result.score > 1 || !tavilyWebResult(result.url)) fail('Invalid Tavily result evidence');
   } else if (!exactKeys(result, 'captureAt,captureDigest,plausible,queryRedacted,rank,url') || !iso(result.captureAt) || Date.parse(result.captureAt) > now + 300_000 || typeof result.captureDigest !== 'string' || !/^(?:sha1:[A-Z2-7]{32}|sha256:[a-f0-9]{64})$/u.test(result.captureDigest)) fail('Invalid GEO result evidence');
   const url = new URL(result.url);
   if ((ownsRoot(url, target) || isProductListing(url, target)) && !result.plausible) fail('Qualified GEO result must be plausible');
 }
-const stopReasons = ['provider-rate-limited','provider-outage','provider-auth-unavailable','provider-quota-exhausted'];
+const stopReasons = ['provider-rate-limited','provider-outage','provider-auth-unavailable','provider-quota-exhausted','provider-credit-unverified'];
 function validateObservation(row, target, admittedAt, now, provider) {
   const keys=provider===tavilyProvider?'attempts,class,observedAt,product,qid,query,reason,responseDigest,results':'attempts,class,observedAt,product,qid,query,reason,results';
   if (!exactKeys(row, keys) || row.product !== target.product || row.qid !== target.qid || row.query !== target.query || ![0, 1, 2].includes(row.attempts) || !iso(row.observedAt) || Date.parse(row.observedAt) < Date.parse(admittedAt) - 60_000 || Date.parse(row.observedAt) > now + 300_000 || !Array.isArray(row.results) || row.results.length > geoProviderSettings.size) fail('Invalid GEO observation');

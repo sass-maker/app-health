@@ -4,7 +4,7 @@ import { EVIDENCE_POLICIES, recordRefreshReceipt } from '../lib/dashboard-backen
 import { observationFreshness } from '../lib/dashboard-backend/measurement-contract.mjs';
 import { ownerEnvironment, validDigest } from '../lib/hosted-owner-identity.mjs';
 import {
-  geoProvider, tavilyProvider, geoProviderDefinition, geoProviderQueryCount, geoProviderBatchLimit,
+  geoProvider, tavilyProvider, invalidGeoProvider, knownGeoProvider, geoProviderDefinition, geoProviderQueryCount, geoProviderBatchLimit,
   geoProviderTargets, qualifyGeoProviderBatch,
 } from './geo-provider-contract.mjs';
 
@@ -108,13 +108,14 @@ function rootProjection(targets, observations, project, previous, batch, accepte
   const oldestCaptureAt = readings.map(row => row.oldestCaptureAt).filter(Boolean).sort()[0] ?? null;
   const observedAt = readings.filter(row => row.class !== null).map(row => row.observedAt).sort().at(-1) ?? null;
   const attemptedAt = readings.filter(row => row.attempts > 0).map(row => row.observedAt).sort().at(-1) ?? null;
+  const label=knownGeoProvider(batch.source)?geoProviderDefinition(batch.source).label:'GEO provider configuration';
   return { projectId: targets[0].product, name: project?.name ?? targets[0].product, domain: targets[0].rootDomain,
     observedAt, attemptedAt, status: complete ? counts.A ? 'top-three' : counts.B ? 'page-one' : 'absent' : observed > 0 ? 'partial' : 'unavailable',
     queries: targets.length, classes: counts, observations: readings,
     coverage: { scope: 'root-search', expected: targets.length, observed, complete, observedAt, missing: readings.filter(row => row.class === null).map(row => row.qid) },
     oldestCaptureAt, medianCaptureAgeDays: medianCaptureAge(targets.map(target=>byQuery.get(target.qid))), runCount: (prior?.runCount ?? 0) + Number(complete),
-    topThree: signal(prior?.topThree, `${geoProviderDefinition(batch.source).label} top-three rate`, complete ? 100 * counts.A / targets.length : null, observedAt),
-    pageOne: signal(prior?.pageOne, `${geoProviderDefinition(batch.source).label} page-one rate`, complete ? 100 * (counts.A + counts.B) / targets.length : null, observedAt),
+    topThree: signal(prior?.topThree, `${label} top-three rate`, complete ? 100 * counts.A / targets.length : null, observedAt),
+    pageOne: signal(prior?.pageOne, `${label} page-one rate`, complete ? 100 * (counts.A + counts.B) / targets.length : null, observedAt),
     hostedImport: { date: batch.date, policyDigest: batch.policyDigest, seedDigest:batch.seedDigest, source: batch.source, scope: 'current-root-policy', acceptedAt } };
 }
 export function completeGeoProvider(store, batch, digest, projects, now) {
@@ -222,11 +223,36 @@ function overlaySource(store, payload, now, policyDigest, projects, source) {
     outcomes: { ...payload.outcomes, geoAwareness: [...rows, ...previous.filter(row => !currentIds.has(row.projectId))] } };
 }
 
+function pendingProvider(store,payload,earlier,now,policyDigest,projects,source){
+  const runtime=store.getMetadata('cloud:runtime')?.value;
+  if(ownerEnvironment(runtime?.ownerStoreId)!=='production'||!validDigest(runtime?.productionSeedDigest)||!validDigest(policyDigest))return payload;
+  const admission=knownGeoProvider(source)?state(store,source).admission:null;
+  const manifest=admission?.manifest;
+  const eligibleManifest=sameIdentity(manifest,runtime.ownerStoreId,runtime.productionSeedDigest)&&manifest.policyDigest===policyDigest;
+  const priorRows=earlier.outcomes?.geoAwareness??[];
+  const currentRootRows=priorRows.filter(row=>row.coverage?.scope==='root-search'&&row.hostedImport?.policyDigest===policyDigest&&row.hostedImport.scope==='current-root-policy');
+  const targets=eligibleManifest?manifest.targets:currentRootRows.flatMap(row=>(row.observations??[]).map(query=>({product:row.projectId,rootDomain:row.domain,qid:query.qid,query:query.query,kind:query.kind})));
+  const groups=new Map();
+  for(const target of targets){if(!groups.has(target.product))groups.set(target.product,[]);groups.get(target.product).push(target);}
+  const batch={source,date:null,policyDigest,seedDigest:runtime.productionSeedDigest};
+  const rows=[...groups].map(([product,queries])=>{
+    const pending=queries.map(target=>({qid:target.qid,class:null,reason:'provider-publication-pending',results:[],attempts:0,observedAt:null}));
+    const row=rootProjection(queries,pending,projects.find(project=>project.id===product),null,batch,null);
+    const prior=priorRows.find(item=>item.projectId===product);
+    const owner=payload.outcomes?.geoAwareness?.find(item=>item.projectId===product);
+    return {...row,coverage:{...row.coverage,legacy:prior?.coverage?.legacy??null},...(owner?.observedAt?{retainedGeo:{hostedImport:owner.hostedImport,coverage:owner.coverage,observedAt:owner.observedAt}}:{})};
+  });
+  const expired=eligibleManifest&&Date.parse(now)-Date.parse(manifest.admittedAt)>maximumAdmissionMs;
+  return {...payload,hostedGeo:{source,date:null,scope:'current-root-policy',policyDigest,observations:0,roots:rows.length,observedAt:null,coverage:{expected:geoProviderQueryCount,observed:0,complete:false},state:source===invalidGeoProvider||expired?'unavailable':'pending',medianCaptureAgeDays:null,ownerRootBatch:payload.hostedGeo??null},outcomes:{...payload.outcomes,geoAwareness:[...rows,...(payload.outcomes?.geoAwareness??[]).filter(row=>!groups.has(row.projectId)).map(row=>row.observedAt?{...row,status:'retained'}:row)]}};
+}
+
 export function overlayGeoProvider(store,payload,now,policyDigest,projects,source=geoProvider){
-  const current=overlaySource(store,payload,now,policyDigest,projects,source);
-  if(source!==tavilyProvider)return current;
+  if(source===geoProvider)return overlaySource(store,payload,now,policyDigest,projects,source);
+  if(!knownGeoProvider(source))source=invalidGeoProvider;
   const earlier=overlaySource(store,payload,now,policyDigest,projects,geoProvider);
-  if(current===payload)return earlier;
+  const selected=source===tavilyProvider?overlaySource(store,payload,now,policyDigest,projects,source):payload;
+  const current=selected===payload?pendingProvider(store,payload,earlier,now,policyDigest,projects,source):selected;
+  if(current===payload)return payload;
   if(earlier===payload)return current;
   const earlierByProject=new Map(earlier.outcomes.geoAwareness.map(row=>[row.projectId,row]));
   const priorIndependentBatch=earlier.hostedGeo;

@@ -309,6 +309,11 @@ test('Tavily admission and immutable data remain separate from earlier FreeSerp 
   completeGeoProvider(store,oldReservation.batch,oldReservation.digest,projects,now);
   const active=admitGeoProvider(store,policy,policyDigest,projects,catalogDigest,'124:1',now,tavilyProvider);
   assert.equal(active.source,tavilyProvider);assert.equal(active.format,geoProviderDefinition(tavilyProvider).targetFormat);assert.equal(active.targets.length,44);
+  const base={generatedAt:at,hostedGeo:{date:active.date,source:'owner-qualified-web-search'},outcomes:{geoAwareness:[]}};
+  const pending=overlayGeoProvider(store,base,at,policyDigest,projects,tavilyProvider);
+  assert.equal(pending.hostedGeo.state,'pending');assert.equal(pending.hostedGeo.source,tavilyProvider);assert.equal(pending.hostedGeo.observations,0);assert.equal(pending.hostedGeo.priorIndependentBatch.source,geoProvider);assert.equal(pending.outcomes.geoAwareness.length,11);
+  assert.ok(pending.outcomes.geoAwareness.every(row=>row.status==='unavailable'&&row.coverage.observed===0&&row.topThree.value===null));
+  assert.equal(overlayGeoProvider(store,base,new Date(now+91*60_000).toISOString(),policyDigest,projects,tavilyProvider).hostedGeo.state,'unavailable');
   assert.throws(()=>reserveGeoProvider(store,old,old.runId,identity,seed,policyDigest,catalogDigest,now,tavilyProvider),/Wrong GEO provider/);
   const calls=[];
   const collected=await collectGeoProvider(active,{apiKey:'fixture-key',now:()=>at,pause:async()=>{},fetcher:async(address,options)=>{
@@ -326,7 +331,6 @@ test('Tavily admission and immutable data remain separate from earlier FreeSerp 
   assert.equal(receipt.medianCaptureAgeDays,null);assert.equal(receipt.observations,44);
   assert.deepEqual(await readGeoProviderBatch(bucket,store,identity,seed,old.date),old);
   assert.deepEqual(await readGeoProviderBatch(bucket,store,identity,seed,collected.date,tavilyProvider),collected);
-  const base={generatedAt:at,hostedGeo:{date:active.date,source:'owner-qualified-web-search'},outcomes:{geoAwareness:[]}};
   const current=overlayGeoProvider(store,base,at,policyDigest,projects,tavilyProvider);
   assert.equal(current.hostedGeo.source,tavilyProvider);assert.equal(current.hostedGeo.priorIndependentBatch.source,geoProvider);assert.equal(current.hostedGeo.ownerRootBatch.source,'owner-qualified-web-search');assert.equal(current.outcomes.geoAwareness[0].topThree.series.length,1);assert.equal(current.outcomes.geoAwareness[0].medianCaptureAgeDays,null);
   assert.equal(readRefreshReceipt(store,'geo-tavily').state,'succeeded');assert.equal(readRefreshReceipt(store,'geo-freeserp').state,'failed');
@@ -338,6 +342,10 @@ test('Tavily stops on quota or auth denial and a malformed cell cannot poison la
   for(const [status,reason] of [[401,'provider-auth-unavailable'],[429,'provider-rate-limited'],[432,'provider-quota-exhausted']]){
     let calls=0;const result=await collectGeoProvider(active,{apiKey:'fixture',now:()=>at,pause:async()=>{},fetcher:async()=>{calls++;return new Response(null,{status});}});
     assert.equal(calls,1);assert.equal(result.observations[0].reason,reason);assert.ok(result.observations.slice(1).every(row=>row.attempts===0));
+  }
+  for(const response of [()=>Response.json({usage:{credits:2}}),()=>Response.json({}),()=>new Response('invalid JSON',{headers:{'content-type':'application/json'}})]){
+    let calls=0;const result=await collectGeoProvider(active,{apiKey:'fixture',now:()=>at,pause:async()=>{},fetcher:async()=>{calls++;return response();}});
+    assert.equal(calls,1);assert.equal(result.observations[0].reason,'provider-credit-unverified');assert.ok(result.observations.slice(1).every(row=>row.attempts===0));
   }
   let calls=0;const result=await collectGeoProvider(active,{apiKey:'fixture',now:()=>at,pause:async()=>{},fetcher:async(_url,options)=>{
     calls++;const query=JSON.parse(options.body).query,target=active.targets.find(row=>row.query===query);

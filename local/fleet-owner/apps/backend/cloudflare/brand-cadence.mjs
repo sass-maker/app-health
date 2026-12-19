@@ -101,8 +101,9 @@ export class HostedBrandCadence {
       if(scope==='api'){
         let toleratedGatewayError=false;
         const stopOnError=error=>{
+          if(toleratedGatewayError)return true;
           if(error?.code!=='HOSTED_AI_UNAVAILABLE')return false;
-          if(error.statusCode===502&&!toleratedGatewayError&&this.aiBudget.available()){
+          if(error.statusCode===502&&this.aiBudget.available()){
             toleratedGatewayError=true;
             return false; // Keep the failed observation; run only untouched prompts.
           }

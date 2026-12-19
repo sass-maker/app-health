@@ -593,15 +593,18 @@ remains available. Tavily uses the protected `fleet-production` GitHub environme
 secret `TAVILY_API_KEY` only in the provider query step. It issues `fast` search
 (1 credit, excludes synthesized entity records), with 10 results, English
 preference, `auto_parameters=false`, no answers, raw content, or images. At most
-88 credits per weekly panel and at most 440 in a five-run month. The dedicated
-free Researcher plan and 600-credit key cap prevent paid usage. Tavily's exact
+88 requests per weekly panel and at most 440 credits in a five-run month at the
+documented one credit per request. An absent or unexpected reported charge stops
+the run immediately. The dedicated free Researcher plan and 600-credit key cap prevent paid usage. Tavily's exact
 response digest and redacted ranked URLs, score and derived relevance are stored;
 underlying page capture dates are unavailable. No returned snippets are retained.
 
 FreeSerp retains its prior provider-specific capture timestamps, digests and
 ranks in its original immutable index. Tavily establishes a distinct baseline;
 retained FreeSerp and owner-qualified web-search (Codex) panels keep their own
-source, dates and links. A provider change never rewrites previous evidence.
+source, dates and links. A selected provider without a qualified batch has pending
+or unavailable current coverage with prior panels separately labeled. A provider
+change never rewrites previous evidence.
 
 Enable `FLEET_PRODUCTION_GEO=enabled` for the production workflow and
 `SITE_HEALTH_PRODUCTION_GEO_COLLECTIONS=1` on the active production owner Worker.

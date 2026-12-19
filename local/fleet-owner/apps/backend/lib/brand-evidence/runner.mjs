@@ -129,6 +129,7 @@ export async function runApiModelCheck({
           promptId: prompt.id, promptText: prompt.promptText, status: 'unavailable',
           errorMessage: 'Provider returned an empty answer', latencyMs: result.latencyMs, observedAt,
         });
+        if(stopOnError(new Error('Provider returned an empty answer'))){interrupted=true;break;}
         continue;
       }
       const analysis = analyzeAnswer(result.answer, {

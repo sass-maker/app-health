@@ -87,13 +87,14 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
    const rejected=await (await call('/collect','POST',{})).json();assert.equal(rejected.website.status,'error');assert.equal((await call('/profile','PUT',{...profile,schedule:null})).status,200);assert.doesNotMatch(JSON.stringify((await (await call()).json()).collections),/synthetic-secret/);
    snapshotMode=true;assert.equal((await call('/profile','PUT',{...profile,schedule:null,communities:['saas','webdev']})).status,200);await call('/collect','POST',{});assert.equal(snapshotGets,1);snapshotMode=false;
    const websiteBefore=website;assert.equal((await call('/profile','PUT',{...profile,brandName:'X',schedule:'daily'})).status,200);await control('clock',Date.parse('2026-12-23T00:00:00Z'));await control('step');assert.equal(website,websiteBefore+1);await control('clock',Date.parse('2026-12-23T01:00:00Z'));await control('step');assert.equal(website,websiteBefore+1);
-   let gatewayCalls=0,rateLimited=false,transientFailures=0;const gatewayPrompts=[];
+   let gatewayCalls=0,rateLimited=false,transientFailures=0,mixedFailure=null;const gatewayPrompts=[];
    const gateway=async request=>{
      assert.equal(request.url,'https://fleet-gateway.internal/v1/chat/completions');assert.equal(request.method,'POST');assert.equal(request.headers.get('x-gateway-project-id'),'app-health');assert.equal(request.headers.get('authorization'),null);assert.equal(request.headers.get('x-gateway-force-model'),null);
      const body=await request.json();assert.equal(body.project_id,'app-health');assert.equal(body.model,'auto');assert.equal(body.stream,false);assert.ok(body.max_tokens<=2400);gatewayCalls++;
      gatewayPrompts.push(body.messages.at(-1).content);
      if(rateLimited)return new Response('quota',{status:429,headers:{'retry-after':'3600'}});
      if(transientFailures>0){transientFailures--;return new Response('upstream unavailable',{status:502});}
+     if(mixedFailure){const failure=mixedFailure;mixedFailure=null;return failure();}
      let content='Example Product is a useful option.';
      if(body.response_format){const context=JSON.parse(body.messages.at(-1).content);content=JSON.stringify(context.task.includes('Analyze this website')?{brandName:'Example Product',summary:'Public product description',targetCustomer:'Software teams',keywords:['alerts'],prompts:[],communities:[{name:'SaaS',reason:'Software teams'}]}:{posts:[{subreddit:'SaaS',title:'Useful alerts',body:'I maintain Example Product. Keep alerts useful.'}],comments:[{threadId:'thread-1',fitReason:'The thread asks about alerts.',relevance:5,body:'Start with a clear alert threshold.'}]});}
      return Response.json({model:'fixture-free-model',choices:[{message:{content}}]});
@@ -123,6 +124,12 @@ test('actual Workerd brand routes and durable schedule retain evidence on public
    assert.equal(one.attempted,3);assert.equal(one.failed,1);assert.equal(one.completed,2);assert.equal(gatewayCalls-beforeOne,3);assert.equal(new Set(gatewayPrompts.slice(-3)).size,3);
    transientFailures=2;const beforeTwo=gatewayCalls,two=await(await call('/checks','POST',{})).json();
    assert.equal(two.attempted,2);assert.equal(two.failed,2);assert.equal(gatewayCalls-beforeTwo,2);assert.equal(new Set(gatewayPrompts.slice(-2)).size,2);
+   for(const failure of [()=>new Response('invalid JSON'),()=>Response.json({choices:[{message:{}}]}),()=>Response.json({choices:[{message:{content:' '}}]})]){
+     transientFailures=1;mixedFailure=failure;const before=gatewayCalls,mixed=await(await call('/checks','POST',{})).json();
+     assert.equal(mixed.attempted,2);assert.equal(mixed.failed,2);assert.equal(gatewayCalls-before,2);
+   }
+   mixedFailure=()=>Response.json({choices:[{message:{content:' '}}]});const beforeBlank=gatewayCalls,blank=await(await call('/checks','POST',{})).json();
+   assert.equal(blank.attempted,3);assert.equal(blank.failed,1);assert.equal(blank.completed,2);assert.equal(gatewayCalls-beforeBlank,3);
    rateLimited=true;const beforeQuota=gatewayCalls,quota=await (await call('/checks','POST',{})).json();assert.equal(quota.attempted,1);assert.equal(quota.failed,1);assert.equal(gatewayCalls,beforeQuota+1);
    assert.equal((await (await call('/checks','POST',{})).json()).status,'skipped');assert.equal(gatewayCalls,beforeQuota+1);
 
