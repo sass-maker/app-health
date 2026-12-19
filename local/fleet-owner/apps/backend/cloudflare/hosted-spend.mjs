@@ -1,8 +1,9 @@
 const key = 'cloud:spend-analytics';
-const bound = ' WHERE timestamp >= $start AND timestamp <= $end';
+const day = 86_400_000;
+const bound = ' WHERE timestamp >= $start AND timestamp <= $end GROUP BY day ORDER BY day ASC LIMIT 31';
 const queries = {
-  workers: 'SELECT COUNT() AS requests, SUM(cpuTimeUs)/1000 AS cpuMs FROM events.workersInvocations' + bound,
-  d1: 'SELECT SUM(rowsRead) AS reads, SUM(rowsWritten) AS writes FROM events.d1BackendRequest' + bound,
+  workers: 'SELECT toDate(timestamp) AS day, COUNT() AS requests, SUM(cpuTimeUs)/1000 AS cpuMs FROM events.workersInvocations' + bound,
+  d1: 'SELECT toDate(timestamp) AS day, SUM(rowsRead) AS reads, SUM(rowsWritten) AS writes FROM events.d1BackendRequest' + bound,
 };
 
 // Workers Paid Standard and D1 on Workers Paid, USD before taxes/credits.
@@ -23,10 +24,17 @@ function nonnegative(value) {
   return number;
 }
 
+function monthStart(now) { return `${now.slice(0, 7)}-01T00:00:00.000Z`; }
+
 async function query(binding, sql, params, fields) {
   const response = await binding.query({ query: sql, params });
-  if (response?.rows !== 1 || !Array.isArray(response.data) || response.data.length !== 1) throw Error('Invalid analytics aggregate');
-  return fields.map(field => nonnegative(response.data[0]?.[field]));
+  const count = Math.floor(Date.parse(params.end.slice(0,10)) / day - Date.parse(params.start) / day) + 1;
+  if (count < 1 || count > 31 || response?.rows !== count || !Array.isArray(response.data) || response.data.length !== count) throw Error('Incomplete daily analytics');
+  return response.data.map((row,index) => {
+    const date = new Date(Date.parse(params.start) + index * day).toISOString().slice(0,10);
+    if (row?.day !== date) throw Error('Incomplete daily analytics');
+    return { date, values: fields.map(field => nonnegative(row[field])) };
+  });
 }
 
 function observation(now, values) {
@@ -37,7 +45,7 @@ function observation(now, values) {
     basis: 'Estimated usage above standard Workers Paid allowance' }));
   return {
     provider: 'cloudflare', spendState: 'unknown', evidenceStatus: 'partial', confidence: 'medium',
-    observedAt: now, period: { start: `${now.slice(0, 7)}-01T00:00:00.000Z`, end: now },
+    observedAt: now, period: { start: monthStart(now), end: now },
     costs: [], estimatedCosts: [{ label: 'Workers Paid base', amountUsd: 5, basis: 'Assumed standard Workers Paid monthly plan' }, ...estimatedCosts], quotas,
     evidenceGaps: ['Sampled Cloudflare SQL analytics can differ from billing counters. Estimated charges cover Workers requests and CPU plus D1 rows only, using standard paid plan rates. Storage, Durable Objects, Vectorize, R2, other products, invoice fees, credits and taxes are unavailable.'],
   };
@@ -52,21 +60,31 @@ export async function refreshHostedSpend({ binding, store, seedDigest, now, auth
   const sameSeed = previous?.seedDigest === seedDigest;
   if (sameSeed && previous.attempt?.date >= now.slice(0, 10)) return false;
   const attempt = { date: now.slice(0, 10), startedAt: now, state: 'running' };
-  const reservation = { seedDigest, attempt, lastGood: sameSeed ? previous.lastGood ?? null : null };
+  const last = sameSeed ? previous.lastGood ?? null : null;
+  const sameMonth = last?.period?.start === monthStart(now);
+  // Requery the last partial day and every subsequent day. Older complete
+  // dates are retained to prevent storage-retention limits shrinking totals.
+  const retainedDays = sameMonth && Array.isArray(previous.daily) ? previous.daily : [];
+  const reservation = { seedDigest, attempt, lastGood:last, daily:retainedDays,
+    previousMonth: sameMonth ? previous.previousMonth ?? null : last ?? (sameSeed ? previous.previousMonth ?? null : null) };
   store.setMetadata(key, reservation);
-  const params = { start: `${now.slice(0, 7)}-01T00:00:00.000Z`, end: now };
-  let lastGood = reservation.lastGood, state = 'unavailable';
+  const start = retainedDays.length ? `${retainedDays.at(-1).date}T00:00:00.000Z` : monthStart(now);
+  const params = { start, end: now };
+  let lastGood = reservation.lastGood, daily = retainedDays, state = 'unavailable';
   try {
     const workers = await query(binding, queries.workers, params, ['requests', 'cpuMs']);
     if (!authorized()) return false;
     const d1 = await query(binding, queries.d1, params, ['reads', 'writes']);
-    lastGood = observation(now, [...workers, ...d1]);
+    const nextDays = [...retainedDays.filter(row => row.date < start.slice(0,10)), ...workers.map((row,index) => ({ date:row.date, values:[...row.values,...d1[index].values] }))];
+    const totals = nextDays.reduce((sums,row) => sums.map((total,index) => nonnegative(total + row.values[index])), [0,0,0,0]);
+    lastGood = observation(now, totals);
+    daily = nextDays;
     state = 'succeeded';
   } catch { /* Preserve the last good result and expose failed refresh state. */ }
   if (!authorized()) return false;
   const current = store.getMetadata(key)?.value;
   if (current?.seedDigest !== seedDigest || current.attempt?.startedAt !== now) return false;
-  store.setMetadata(key, { seedDigest, attempt: { ...attempt, state }, lastGood });
+  store.setMetadata(key, { ...reservation, attempt: { ...attempt, state }, lastGood, daily });
   return state === 'succeeded';
 }
 
@@ -76,7 +94,7 @@ export function hostedSpendSnapshot({ store, baseline, seedDigest, now }) {
   const record = store.getMetadata(key)?.value;
   if (!seedDigest || record?.seedDigest !== seedDigest) return baseline;
   const lastGood = record.lastGood;
-  const currentMonth = lastGood?.period?.start === `${now.slice(0, 7)}-01T00:00:00.000Z`;
+  const currentMonth = lastGood?.period?.start === monthStart(now);
   const cloudflare = currentMonth ? lastGood : {
     provider: 'cloudflare', spendState: 'unknown', evidenceStatus: 'unavailable', costs: [], estimatedCosts: [], quotas: [],
     evidenceGaps: ['No successful Cloudflare analytics collection for the current UTC month.'],

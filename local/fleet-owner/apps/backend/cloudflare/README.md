@@ -579,11 +579,15 @@ native read-only Analytics SQL binding, scoped to the Worker's own account.
 It requires no new credentials or storage resources. Leave staging unbound.
 
 The active production writer admits at most one attempt per UTC day, before
-issuing two fixed account-wide aggregate queries for month-to-date Workers
-invocations/CPU and D1 row reads/writes. The existing hourly trigger initiates
-the first due attempt. Reads of `/v1/spend` issue no SQL analytics requests, and
-failed or interrupted attempts wait until the next UTC day. The durable
-metadata entry retains the latest attempt and last good result. The immutable
+issuing two fixed account-wide queries for daily Workers invocations/CPU and
+D1 row reads/writes. The first run requests the current UTC month; later runs
+refresh the last partial day onward. Both responses must contain each
+requested day in order (up to 31 days), so expired source retention or missing
+days cannot silently shrink the reported monthly estimate. The existing
+hourly trigger initiates the first due attempt. Reads of `/v1/spend` issue no
+SQL analytics requests, and failed or interrupted attempts wait until the next
+UTC day. Durable metadata retains daily observations, the latest attempt, the
+last good result and the previous month's last observation. The immutable
 imported spend evidence remains available as historical evidence in the seed.
 
 The returned sampled usage, limits, and estimated covered Workers/D1 row

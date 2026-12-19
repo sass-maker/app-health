@@ -8,13 +8,20 @@ const baseline = { state: 'partial', observedAt: '2026-09-05T07:28:03.000Z', pro
   { provider: 'cloudflare', spendState: 'unknown', quotas: [{ metric: 'old' }] },
   { provider: 'turso', spendState: 'known', costs: [{ amountUsd: 8 }] },
 ] };
+function dailyRows(request, first, rest = {}) {
+  const start=Date.parse(request.params.start), count=Math.floor((Date.parse(request.params.end)-start)/86_400_000)+1;
+  const data=Array.from({length:count},(_,index)=>({day:new Date(start+index*86_400_000).toISOString().slice(0,10),...(index?rest:first)}));
+  return {rows:data.length,data};
+}
 function fixture() {
   let value = null, writes = 0;
   const store = { getMetadata: () => value && { value }, setMetadata: (_key, next) => { value = structuredClone(next); writes++; } };
   const calls = [];
   const binding = { async query(request) {
     calls.push(request);
-    return { rows: 1, data: [request.query.includes('workersInvocations') ? { requests: '8000000', cpuMs: 130000000.25 } : { reads: '6000000000', writes: '12000000' }] };
+    return request.query.includes('workersInvocations')
+      ? dailyRows(request,{requests:'8000000',cpuMs:130000000.25},{requests:0,cpuMs:0})
+      : dailyRows(request,{reads:'6000000000',writes:'12000000'},{reads:0,writes:0});
   } };
   const refresh = options => refreshHostedSpend({ binding, store, seedDigest, now, authorized: () => true, ...options });
   const read = options => hostedSpendSnapshot({ store, baseline, seedDigest, now, ...options });
@@ -33,7 +40,7 @@ test('daily native account analytics produces bounded estimates without inventin
   assert.equal(f.calls.length, 2);
   assert.equal(f.writes(), 2);
   for (const call of f.calls) {
-    assert.match(call.query, /WHERE timestamp >= \$start AND timestamp <= \$end$/u);
+    assert.match(call.query, /WHERE timestamp >= \$start AND timestamp <= \$end GROUP BY day ORDER BY day ASC LIMIT 31$/u);
     assert.doesNotMatch(call.query, /FORMAT|accountTag|zoneTag/u);
     assert.deepEqual(call.params, { start: '2026-12-01T00:00:00.000Z', end: now });
   }
@@ -48,6 +55,33 @@ test('daily native account analytics produces bounded estimates without inventin
   assert.equal(await f.refresh({ now: '2026-12-19T23:59:00.000Z' }), false);
   assert.equal(f.calls.length, 2);
   assert.equal(f.writes(), 2);
+});
+
+test('later daily runs refresh only the previous partial day onward, retain complete days, and reject truncated data',async()=>{
+  const f=fixture();await f.refresh();
+  const nextDay='2026-12-20T15:00:00.000Z';
+  f.binding.query=async request=>{
+    f.calls.push(request);
+    return request.query.includes('workersInvocations')
+      ? dailyRows(request,{requests:100,cpuMs:200},{requests:300,cpuMs:400})
+      : dailyRows(request,{reads:100,writes:200},{reads:300,writes:400});
+  };
+  assert.equal(await f.refresh({now:nextDay}),true);
+  for(const call of f.calls.slice(-2)) assert.equal(call.params.start,'2026-12-19T00:00:00.000Z');
+  assert.deepEqual(f.read({now:nextDay}).providers[0].quotas.map(row=>row.used),[8000400,130000600.25,6000000400,12000600]);
+  const later='2026-12-21T15:00:00.000Z',previous=f.read({now:nextDay});
+  f.binding.query=async request=>dailyRows({...request,params:{...request.params,start:'2026-12-21T00:00:00.000Z'}},{requests:1,cpuMs:1});
+  assert.equal(await f.refresh({now:later}),false);
+  assert.deepEqual(f.read({now:later}).providers[0].quotas,previous.providers[0].quotas);
+});
+
+test('success in the next month preserves the previous month snapshot with its original evidence time',async()=>{
+  const f=fixture();await f.refresh();const previous=f.read();
+  const nextMonth='2027-01-01T15:00:00.000Z';
+  assert.equal(await f.refresh({now:nextMonth}),true);
+  for(const call of f.calls.slice(-2)) assert.equal(call.params.start,'2027-01-01T00:00:00.000Z');
+  assert.equal(f.read({now:nextMonth}).observedAt,nextMonth);
+  assert.deepEqual(f.store.getMetadata().value.previousMonth,previous.providers[0]);
 });
 
 test('concurrent scheduled attempt and restart cannot amplify queries', async () => {

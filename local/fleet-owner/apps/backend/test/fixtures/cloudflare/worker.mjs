@@ -10,10 +10,12 @@ import { DurableObject,WorkerEntrypoint } from 'cloudflare:workers';
 export { FleetOwnerMcp,FleetProductionRead } from '../../../cloudflare/worker.mjs';
 export class DashboardState extends Dashboard {
   constructor(ctx,env){
-    const binding=env.TEST_SPEND_ANALYTICS==='1'?{query:async ({query})=>{
+    const binding=env.TEST_SPEND_ANALYTICS==='1'?{query:async ({query,params})=>{
       const key='test-spend-query-count',previous=await env.EVIDENCE.get(key);
       await env.EVIDENCE.put(key,String(Number(previous?await previous.text():0)+1));
-      return {rows:1,data:[query.includes('workersInvocations')?{requests:8_000_000,cpuMs:130_000_000.25}:{reads:6_000_000_000,writes:12_000_000}]};
+      const start=Date.parse(params.start),count=Math.floor((Date.parse(params.end)-start)/86_400_000)+1;
+      const data=Array.from({length:count},(_,index)=>({day:new Date(start+index*86_400_000).toISOString().slice(0,10),...(query.includes('workersInvocations')?{requests:index?0:8_000_000,cpuMs:index?0:130_000_000.25}:{reads:index?0:6_000_000_000,writes:index?0:12_000_000})}));
+      return {rows:data.length,data};
     }}:undefined;
     super(ctx,binding?{...env,ANALYTICS_SQL:binding}:env);
   }
