@@ -331,7 +331,7 @@ test('a scheduled missing catalog reference records a safe unavailable attempt a
 
 test('dashboard GEO measurement counts exclude unavailable roots and keep partial roots explicit',async()=>{
  const source=await readFile('apps/web/src/scripts/dashboard-client.ts','utf8');
- const geoHelpers=source.slice(source.indexOf('function independentGeo('),source.indexOf('function geoBatchHref('));
+ const geoHelpers=source.slice(source.indexOf('function independentGeoSource('),source.indexOf('function geoBatchHref('));
  const coverageHelper=source.slice(source.indexOf('function updateCoverage('),source.indexOf('function indexCoverageCount('));
  const compiled=(await transform(geoHelpers+coverageHelper,{loader:'ts',format:'esm'})).code;
  const count={textContent:null},note={textContent:null};
@@ -341,6 +341,8 @@ test('dashboard GEO measurement counts exclude unavailable roots and keep partia
  const complete={...partial,status:'top-three',coverage:{observed:4,expected:4},classes:{A:2,B:1,C:1}};
  assert.equal(geoClassCount(unavailable,'A'),null);assert.equal(geoMeasuredTotal(unavailable),null);
  assert.equal(geoMeasuredTotal(partial),2);assert.equal(geoClassCount(partial,'A'),1);
+ const tavily={...partial,hostedImport:{source:'tavily-search'}};
+ assert.equal(geoMeasuredTotal(tavily),2);assert.equal(geoClassCount(tavily,'A'),1);
  updateCoverage('geo-awareness',{rows:Array(11).fill(unavailable)},['not-measured','not-configured','unavailable'],'unmeasured',['partial']);
  assert.equal(count.textContent,'0');assert.match(note.textContent,/0 of 11 measured/);
  updateCoverage('geo-awareness',{rows:[unavailable,partial,complete]},['not-measured','not-configured','unavailable'],'unmeasured',['partial']);

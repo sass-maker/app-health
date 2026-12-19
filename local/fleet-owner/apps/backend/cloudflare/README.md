@@ -586,13 +586,25 @@ not qualified human adoption. There is no public route or new external provider 
 ### Scheduled independent-index GEO
 
 The weekly `fleet-production-geo.yml` lane searches the exact 44 queries in the
-pinned production root policy using FreeSerp Global's independent public index.
-It uses the documented keyless JSON API, with no paid plan, credentials or
-scraping of search pages. Its rankings form a distinct source baseline from the
-owner-qualified Codex web-search observations. It is a live query of that
-provider's index; the underlying capture dates may be substantially older.
-The private batch retains only ranked public URLs, capture timestamps/digests,
-and derived plausibility/classification evidence, never page text.
+pinned production root policy using one explicitly selected search provider.
+Set the active owner Worker's `SITE_HEALTH_PRODUCTION_GEO_PROVIDER=tavily-search`
+to select Tavily Search. Without this setting the legacy FreeSerp Global runner
+remains available. Tavily uses the protected `fleet-production` GitHub environment
+secret `TAVILY_API_KEY` only in the provider query step. It issues `fast` search
+(1 credit, excludes synthesized entity records), with 10 results, English
+preference, `auto_parameters=false`, no answers, raw content, or images. At most
+88 requests per weekly panel and at most 440 credits in a five-run month at the
+documented one credit per request. Any received response with an absent or unexpected
+charge stops the run immediately. The dedicated free Researcher plan and 600-credit key cap prevent paid usage. Tavily's exact
+response digest and redacted ranked URLs, score and derived relevance are stored;
+underlying page capture dates are unavailable. No returned snippets are retained.
+
+FreeSerp retains its prior provider-specific capture timestamps, digests and
+ranks in its original immutable index. Tavily establishes a distinct baseline;
+retained FreeSerp and owner-qualified web-search (Codex) panels keep their own
+source, dates and links. A selected provider without a qualified batch has pending
+or unavailable current coverage with prior panels separately labeled. A provider
+change never rewrites previous evidence.
 
 Enable `FLEET_PRODUCTION_GEO=enabled` for the production workflow and
 `SITE_HEALTH_PRODUCTION_GEO_COLLECTIONS=1` on the active production owner Worker.
@@ -606,7 +618,7 @@ unavailable or insufficiently plausible result remains unmeasured; partial
 panels expose coverage but no complete-panel percentage. Provider failure never
 silently substitutes the Main index or the previous search source. A denied retry reports failure when the weekly admission has no qualified publication.
 
-Owner `GET /v1/geo-observatory/provider` lists independent-index receipts;
+Owner `GET /v1/geo-observatory/provider` lists the selected provider receipts; `?source=freeserp-global` reads retained FreeSerp history. Adding `source=tavily-search` to a dated request selects Tavily; existing date-only links continue to read FreeSerp;
 `GET /v1/geo-observatory/provider?date=YYYY-MM-DD` reads the immutable exact
 provider evidence. An optional seed digest addresses data in this same owner store; production reseeding follows the fresh-identity procedure above, which preserves earlier evidence under its original identity. The original owner-qualified web-search import and its
 dated readback remain separate. A provider batch cannot rewrite them.

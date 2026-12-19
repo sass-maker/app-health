@@ -997,6 +997,34 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal(providerOutcome.source.rootBatch.source,'freeserp-global');assert.equal(providerOutcome.source.rootBatch.state,'partial');
    assert.equal(providerOutcome.rows.find(row=>row.projectId===geoProviderProjects[0].id).topThree.value,null);
 
+   await restart({...activeBindings,SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST:providerDigest,SITE_HEALTH_PRODUCTION_GEO_COLLECTIONS:'1',SITE_HEALTH_PRODUCTION_GEO_PROVIDER:'tavily-search'});
+   const pending=await(await productionRequest('/v1/outcomes/geo-awareness')).json();
+   assert.equal(pending.source.rootBatch.source,'tavily-search');assert.equal(pending.source.rootBatch.state,'pending');assert.equal(pending.source.rootBatch.date,null);assert.equal(pending.source.rootBatch.observations,0);assert.equal(pending.source.rootBatch.priorIndependentBatch.source,'freeserp-global');
+   assert.ok(pending.rows.filter(row=>row.hostedImport?.source==='tavily-search').every(row=>row.status==='unavailable'&&row.coverage.observed===0&&row.topThree.value===null&&row.retainedProviderGeo.hostedImport.source==='freeserp-global'));
+   const tavilyClaims={...geoClaims,run_id:'988'},tavilyToken=await githubToken('production','GET',geoTargetsPath,tavilyClaims);
+   const tavilyAdmission=await machineRequest(production,geoTargetsPath,tavilyToken);assert.equal(tavilyAdmission.status,200);
+   const tavilyTargets=await tavilyAdmission.json();assert.equal(tavilyTargets.source,'tavily-search');assert.equal(tavilyTargets.targets.length,44);assert.equal(tavilyTargets.admitted,true);
+   assert.equal((await(await productionRequest('/v1/outcomes/geo-awareness')).json()).source.rootBatch.state,'pending');
+   const tavilyBatch={...providerBatch,format:'app-health.geo-tavily-batch.v1',source:'tavily-search',date:tavilyTargets.date,runId:tavilyTargets.runId,
+     observations:tavilyTargets.targets.map(target=>({product:target.product,qid:target.qid,query:target.query,observedAt:tavilyTargets.admittedAt,attempts:1,class:'A',reason:null,responseDigest:'c'.repeat(64),results:[0,1].map(rank=>({rank:rank+1,url:`https://${target.rootDomain}/${rank}`,plausible:true,queryRedacted:false,score:.9}))}))};
+   const tavilyPost=await githubToken('production','POST',geoPostPath,tavilyClaims);
+   assert.equal((await postProvider(providerBatch,tavilyPost)).status,409);
+   for(const path of ['/knowledge/company/fixture','/%6Bnowledge/company/fixture']){
+     const syntheticTavily=structuredClone(tavilyBatch);syntheticTavily.observations[0].results[0].url='https://tavily.com'+path;
+     assert.equal((await postProvider(syntheticTavily,tavilyPost)).status,400);
+   }
+   const tavilyAccepted=await postProvider(tavilyBatch,tavilyPost);assert.equal(tavilyAccepted.status,200);const tavilyReceipt=await tavilyAccepted.json();assert.equal(tavilyReceipt.observations,44);assert.equal(tavilyReceipt.medianCaptureAgeDays,null);
+   assert.equal(snapshotDigest(await(await productionRequest('/v1/geo-observatory/provider?date='+targets.date)).json()),providerReceipt.digest);
+   assert.equal(snapshotDigest(await(await productionRequest('/v1/geo-observatory/provider?source=tavily-search&date='+tavilyTargets.date)).json()),tavilyReceipt.digest);
+   assert.equal(snapshotDigest(await(await productionRequest('/v1/geo-observatory?date='+geoDate)).json()),geoReceipt.digest);
+   const tavilyOutcome=await(await productionRequest('/v1/outcomes/geo-awareness')).json();assert.equal(tavilyOutcome.source.rootBatch.source,'tavily-search');assert.equal(tavilyOutcome.source.rootBatch.priorIndependentBatch.source,'freeserp-global');assert.equal(tavilyOutcome.source.rootBatch.state,'fresh');
+   await restart({...activeBindings,SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST:providerDigest,SITE_HEALTH_PRODUCTION_GEO_COLLECTIONS:'1',SITE_HEALTH_PRODUCTION_GEO_PROVIDER:'unknown-provider'});
+   assert.equal((await productionRequest('/v1/outcomes/ai-awareness')).status,200);
+   const invalid=await(await productionRequest('/v1/outcomes/geo-awareness')).json();assert.equal(invalid.source.rootBatch.source,'provider-config-unavailable');assert.equal(invalid.source.rootBatch.state,'unavailable');assert.equal(invalid.source.rootBatch.observations,0);
+   assert.equal(snapshotDigest(await(await productionRequest('/v1/geo-observatory/provider?date='+targets.date)).json()),providerReceipt.digest);
+   assert.equal(snapshotDigest(await(await productionRequest('/v1/geo-observatory/provider?source=tavily-search&date='+tavilyTargets.date)).json()),tavilyReceipt.digest);
+
+
    }
    await restart({...activeBindings,SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:'0'.repeat(64)});
    assert.equal((await namedMcp(rpcMessage('tools/list'))).status,503);
