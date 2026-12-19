@@ -1,0 +1,98 @@
+const key = 'cloud:spend-analytics';
+const bound = ' WHERE timestamp >= $start AND timestamp <= $end';
+const queries = {
+  workers: 'SELECT COUNT() AS requests, SUM(cpuTimeUs)/1000 AS cpuMs FROM events.workersInvocations' + bound,
+  d1: 'SELECT SUM(rowsRead) AS reads, SUM(rowsWritten) AS writes FROM events.d1BackendRequest' + bound,
+};
+
+// Workers Paid Standard and D1 on Workers Paid, USD before taxes/credits.
+// https://developers.cloudflare.com/workers/platform/pricing/
+// https://developers.cloudflare.com/d1/platform/pricing/
+const million = 1_000_000;
+const metrics = [
+  { metric: 'workers.requests', unit: 'requests', limit: 10 * million, rate: 0.30 },
+  { metric: 'workers.cpu', unit: 'ms', limit: 30 * million, rate: 0.02 },
+  { metric: 'd1.rows.read', unit: 'rows', limit: 25_000 * million, rate: 0.001 },
+  { metric: 'd1.rows.written', unit: 'rows', limit: 50 * million, rate: 1 },
+];
+
+function nonnegative(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/u.test(value))) throw Error('Invalid analytics total');
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > Number.MAX_SAFE_INTEGER) throw Error('Invalid analytics total');
+  return number;
+}
+
+async function query(binding, sql, params, fields) {
+  const response = await binding.query({ query: sql, params });
+  if (response?.rows !== 1 || !Array.isArray(response.data) || response.data.length !== 1) throw Error('Invalid analytics aggregate');
+  return fields.map(field => nonnegative(response.data[0]?.[field]));
+}
+
+function observation(now, values) {
+  const quotas = metrics.map((metric, index) => ({ metric: metric.metric, unit: metric.unit, limit: metric.limit,
+    used: values[index], percent: values[index] / metric.limit * 100 }));
+  const estimatedCosts = metrics.map((metric, index) => ({ label: metric.metric,
+    amountUsd: Math.max(0, values[index] - metric.limit) / million * metric.rate,
+    basis: 'Estimated usage above standard Workers Paid allowance' }));
+  return {
+    provider: 'cloudflare', spendState: 'unknown', evidenceStatus: 'partial', confidence: 'medium',
+    observedAt: now, period: { start: `${now.slice(0, 7)}-01T00:00:00.000Z`, end: now },
+    costs: [], estimatedCosts: [{ label: 'Workers Paid base', amountUsd: 5, basis: 'Assumed standard Workers Paid monthly plan' }, ...estimatedCosts], quotas,
+    evidenceGaps: ['Sampled Cloudflare SQL analytics can differ from billing counters. Estimated charges cover Workers requests and CPU plus D1 rows only, using standard paid plan rates. Storage, Durable Objects, Vectorize, R2, other products, invoice fees, credits and taxes are unavailable.'],
+  };
+}
+
+// Reserve the UTC day before the first async operation. Restarts, overlapping
+// cron invocations, and repeated failures cannot amplify the two-query budget.
+// The active production seed is the only writer identity.
+export async function refreshHostedSpend({ binding, store, seedDigest, now, authorized }) {
+  if (typeof binding?.query !== 'function' || !authorized()) return false;
+  const previous = store.getMetadata(key)?.value;
+  const sameSeed = previous?.seedDigest === seedDigest;
+  if (sameSeed && previous.attempt?.date >= now.slice(0, 10)) return false;
+  const attempt = { date: now.slice(0, 10), startedAt: now, state: 'running' };
+  const reservation = { seedDigest, attempt, lastGood: sameSeed ? previous.lastGood ?? null : null };
+  store.setMetadata(key, reservation);
+  const params = { start: `${now.slice(0, 7)}-01T00:00:00.000Z`, end: now };
+  let lastGood = reservation.lastGood, state = 'unavailable';
+  try {
+    const workers = await query(binding, queries.workers, params, ['requests', 'cpuMs']);
+    if (!authorized()) return false;
+    const d1 = await query(binding, queries.d1, params, ['reads', 'writes']);
+    lastGood = observation(now, [...workers, ...d1]);
+    state = 'succeeded';
+  } catch { /* Preserve the last good result and expose failed refresh state. */ }
+  if (!authorized()) return false;
+  const current = store.getMetadata(key)?.value;
+  if (current?.seedDigest !== seedDigest || current.attempt?.startedAt !== now) return false;
+  store.setMetadata(key, { seedDigest, attempt: { ...attempt, state }, lastGood });
+  return state === 'succeeded';
+}
+
+// The imported snapshot stays immutable. A new billing month never carries
+// the old month's estimated subtotal forward as though it were current.
+export function hostedSpendSnapshot({ store, baseline, seedDigest, now }) {
+  const record = store.getMetadata(key)?.value;
+  if (!seedDigest || record?.seedDigest !== seedDigest) return baseline;
+  const lastGood = record.lastGood;
+  const currentMonth = lastGood?.period?.start === `${now.slice(0, 7)}-01T00:00:00.000Z`;
+  const cloudflare = currentMonth ? lastGood : {
+    provider: 'cloudflare', spendState: 'unknown', evidenceStatus: 'unavailable', costs: [], estimatedCosts: [], quotas: [],
+    evidenceGaps: ['No successful Cloudflare analytics collection for the current UTC month.'],
+  };
+  const otherProviders = (baseline.providers ?? []).filter(provider => provider.provider !== 'cloudflare').map(provider => ({
+    provider: provider.provider, spendState: 'unknown', evidenceStatus: 'unavailable', costs: [], quotas: [],
+    evidenceGaps: ['No recurring hosted billing evidence for this provider. Historical evidence is retained.'],
+  }));
+  const stale = currentMonth && (record.attempt.state !== 'succeeded' || Date.parse(now) - Date.parse(lastGood.observedAt) > 36 * 60 * 60 * 1000);
+  return {
+    schemaVersion: 'site-health.spend-snapshot.v1', scope: 'portfolio', state: currentMonth && !stale ? 'partial' : 'unavailable',
+    observedAt: currentMonth ? lastGood.observedAt : null, runId: `hosted-spend:${record.attempt.startedAt}`,
+    historicalObservedAt: baseline.observedAt ?? null, latestAttempt: record.attempt,
+    providers: [{ ...cloudflare, ...(stale ? { evidenceStatus: 'stale' } : {}) }, ...otherProviders],
+    alert: { severity: 'warning', reasons: [
+      { provider: 'cloudflare', detail: stale ? 'Last good monthly analytics retained after missed or unsuccessful refresh.' : 'Actual billing and additional charges have not been collected.' },
+    ] },
+  };
+}

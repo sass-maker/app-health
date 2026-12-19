@@ -12,13 +12,14 @@ import {clarityPolicy} from './fixtures/cloudflare/policy.mjs';
 const origin='https://dashboard.fixture.example',issuer='https://fixture.cloudflareaccess.com';
 const project=id=>({id,name:id,status:'active',lifecycle:{status:'active'},audience:'internal',purposeCategories:['personal-use'],domains:[],family:id});
 const deferred=()=>{let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve};};
-async function harness({projects=[project('fixture')],role='active',token=true,seeded=[],collectors={usage:{enabled:true},clarity:{enabled:true},'provider-revenue':{enabled:true}},production=false}={}){
+async function harness({projects=[project('fixture')],role='active',token=true,seeded=[],collectors={usage:{enabled:true},clarity:{enabled:true},'provider-revenue':{enabled:true}},production=false,spendAnalytics=false}={}){
  const root=await mkdtemp(join(tmpdir(),'site-health-publication-')),bundle=join(root,'worker.mjs');
  await build({entryPoints:['apps/backend/test/fixtures/cloudflare/worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
  const keys=await generateKeyPair('RS256'),jwk=await exportJWK(keys.publicKey);jwk.kid='fixture';
  const state={clock:new Date().toISOString(),fail:new Set(),visitors:0,hold:null,requests:[],claritySessions:9,redirect:false};
  const bindings={SITE_HEALTH_WRITER_ROLE:role,SITE_HEALTH_PUBLIC_ORIGIN:origin,ACCESS_TEAM_DOMAIN:issuer,ACCESS_AUD:'audience',ACCESS_OWNER_EMAIL:'owner@fixture.example',OWNER_STORE_ID:'fixture'};
  if(production)Object.assign(bindings,{OWNER_STORE_ID:'production-publication-fixture',SITE_HEALTH_PRODUCTION_SEED_DIGEST:'a'.repeat(64),SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:'b'.repeat(64),TEST_FLEET_SOCIAL_USAGE:'1'});
+ if(spendAnalytics)bindings.TEST_SPEND_ANALYTICS='1';
  if(token){bindings.APP_HEALTH_READ_TOKEN='synthetic-read-token';for(const row of projects)bindings[`CLARITY_API_TOKEN_${row.id.toUpperCase().replace(/[^A-Z0-9]/g,'_')}`]='synthetic-clarity-token';}
  const options={...(production?{name:'publication-fixture'}:{}),modules:true,modulesRoot:root,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],bindings,durableObjects:{DASHBOARD:{className:'DashboardState',useSQLite:true},BRAND:{className:'BrandState',useSQLite:true},APP_STORE:{className:'AppStoreState',useSQLite:true}},r2Buckets:['EVIDENCE'],durableObjectsPersist:join(root,'durable'),r2Persist:join(root,'r2'),
  serviceBindings:{ASSETS:async()=>new Response('Not found',{status:404}),...(production?{FLEET_SOCIAL_USAGE:{name:'publication-fixture',entrypoint:'TestFleetSocialUsageAggregate'}}:{})},outboundService:async request=>{
@@ -60,6 +61,22 @@ async function harness({projects=[project('fixture')],role='active',token=true,s
  const snapshot=async family=>{const control=await rpc('control');const ref=control.metadata.find(row=>row.key==='cloud:source:'+family)?.value;return ref?{ref,payload:(await (await bucket.get(`evidence/${family}/${ref.digest}.json`)).json()).payload}:null;};
  return {get mf(){return mf;},state,projects,get bucket(){return bucket;},manifest,rpc,api,evidence,clock,wait,snapshot,restart:async()=>{await mf.dispose();mf=new Miniflare(options);bucket=await mf.getR2Bucket('EVIDENCE');},close:()=>{state.hold?.release.resolve();return mf.dispose();}};
 }
+test('hosted production spend updates through the durable writer and owner reads never query provider',async()=>{
+ const f=await harness({production:true,spendAnalytics:true});try{
+  assert.equal((await f.api('/v1/spend')).body.state,'not-measured');
+  assert.equal(await f.rpc('scheduleHostedSpend'),true);
+  const current=(await f.api('/v1/spend')).body;
+  assert.equal(current.state,'partial');
+  assert.equal(current.providers[0].spendState,'unknown');
+  assert.equal(current.providers[0].estimatedCosts.reduce((sum,cost)=>sum+cost.amountUsd,0).toFixed(2),'7.00');
+  assert.equal(await f.rpc('scheduleHostedSpend'),false);
+  await f.restart();
+  assert.deepEqual((await f.api('/v1/spend')).body,current);
+  assert.equal(await f.rpc('scheduleHostedSpend'),false);
+  assert.equal(await (await f.bucket.get('test-spend-query-count')).text(),'2');
+  assert.equal((await (await f.bucket.get(`evidence/spend/${f.manifest.spend.digest}.json`)).json()).payload.state,'not-measured');
+ }finally{await f.close();}
+});
 test('production named Fleet Social refresh completes through the real queue without browser credentials',async()=>{
  const projects=[...Array.from({length:5},(_,i)=>project('browser-'+i)),project('fleet-social')];
  const observedAt=new Date().toISOString(),window=`${new Date(Date.parse(observedAt)-30*86400000).toISOString()} to ${observedAt}`;

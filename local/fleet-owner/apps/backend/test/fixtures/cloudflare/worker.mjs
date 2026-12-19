@@ -9,6 +9,14 @@ import { commitOwnerWorkspaceRecord } from '../../../cloudflare/owner-workspaces
 import { DurableObject,WorkerEntrypoint } from 'cloudflare:workers';
 export { FleetOwnerMcp,FleetProductionRead } from '../../../cloudflare/worker.mjs';
 export class DashboardState extends Dashboard {
+  constructor(ctx,env){
+    const binding=env.TEST_SPEND_ANALYTICS==='1'?{query:async ({query})=>{
+      const key='test-spend-query-count',previous=await env.EVIDENCE.get(key);
+      await env.EVIDENCE.put(key,String(Number(previous?await previous.text():0)+1));
+      return {rows:1,data:[query.includes('workersInvocations')?{requests:8_000_000,cpuMs:130_000_000.25}:{reads:6_000_000_000,writes:12_000_000}]};
+    }}:undefined;
+    super(ctx,binding?{...env,ANALYTICS_SQL:binding}:env);
+  }
   activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
   now(){return this.readOnlyDashboardStore()?.getMetadata('test:clock')?.value??super.now();}
   async scheduleJobs(){this.scheduleCalls=(this.scheduleCalls??0)+1;if(this.env.TEST_PARK_BACKGROUND_ALARMS==='1')throw new Error('Unexpected scheduler initialization during named MCP read');if(this.dashboardStore()?.getMetadata('test:fail-schedule')?.value){this.dashboardStore().setMetadata('test:fail-schedule',false);throw new Error('Synthetic scheduling failure');}if(this.dashboardStore()?.getMetadata('test:pause')?.value){await this.ctx.storage.deleteAlarm();return;}return super.scheduleJobs();}

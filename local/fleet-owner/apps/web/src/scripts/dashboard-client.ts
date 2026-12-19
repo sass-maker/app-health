@@ -1498,18 +1498,16 @@ function spendPanel(
 ) {
   const providers = spend.providers ?? [];
   const known = providers.filter((provider: JsonRecord) => provider.spendState === "known");
-  const total = known.reduce(
-    (sum: number, provider: JsonRecord) =>
-      sum + (provider.costs ?? []).reduce(
-        (inner: number, cost: JsonRecord) => inner + (Number.isFinite(Number(cost.amountUsd)) ? Number(cost.amountUsd) : 0),
-        0,
-      ),
-    0,
-  );
+  const actualCosts = known.flatMap((provider: JsonRecord) => provider.costs ?? [])
+    .filter((cost: JsonRecord) => typeof cost.amountUsd === "number" && Number.isFinite(cost.amountUsd));
+  const estimates = providers.flatMap((provider: JsonRecord) => provider.estimatedCosts ?? [])
+    .filter((cost: JsonRecord) => typeof cost.amountUsd === "number" && Number.isFinite(cost.amountUsd));
+  const money = (costs: JsonRecord[]) => `$${costs.reduce((sum, cost) => sum + cost.amountUsd, 0).toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const pressure = providers
     .flatMap((provider: JsonRecord) => provider.quotas ?? [])
-    .filter((quota: JsonRecord) => Number.isFinite(Number(quota.percent)))
+    .filter((quota: JsonRecord) => typeof quota.percent === "number" && Number.isFinite(quota.percent))
     .sort((left: JsonRecord, right: JsonRecord) => Number(right.percent) - Number(left.percent))[0];
+  const staleEstimate = providers.some((provider: JsonRecord) => provider.estimatedCosts?.length && provider.evidenceStatus === "stale");
   return outcomePanel(
     "Infrastructure spend",
     spend.unavailable ? "unavailable" : spend.state ?? "not-collected",
@@ -1517,11 +1515,16 @@ function spendPanel(
     [
       {
         label: "Observed cost",
-        value: known.length ? `$${total.toLocaleString("en", { maximumFractionDigits: 2 })}` : "Unknown",
-        detail: known.length
+        value: actualCosts.length ? money(actualCosts) : "Unknown",
+        detail: actualCosts.length
           ? `${known.length} of ${providers.length} providers reported a cost`
           : "No provider returned a billable amount; unknown is not zero",
       },
+      ...(estimates.length ? [{
+        label: "Estimated covered charges",
+        value: money(estimates),
+        detail: `${staleEstimate ? "Last good · " : ""}Cloudflare monthly analytics · Workers and D1 rows only`,
+      }] : []),
       {
         label: "Providers",
         value: providers.length
@@ -1542,7 +1545,10 @@ function spendPanel(
           .join(" · ") || undefined,
       },
     ],
-    "Cloudflare and Turso bill at account scope, so this figure covers the whole fleet rather than this product alone. A cost the collector could not read stays `unknown` and is never rendered as $0.",
+    [
+      "Cloudflare and Turso report account-wide usage. Observed charges and estimated covered charges are shown separately.",
+      ...providers.flatMap((provider: JsonRecord) => provider.estimatedCosts?.length ? provider.evidenceGaps ?? [] : []),
+    ].join(" "),
   );
 }
 
