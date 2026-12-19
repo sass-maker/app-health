@@ -584,8 +584,10 @@ D1 row reads/writes. The first run requests the current UTC month; later runs
 refresh the last partial day onward. Both responses must contain each
 requested day in order (up to 31 days), so expired source retention or missing
 days cannot silently shrink the reported monthly estimate. The existing
-hourly trigger initiates the first due attempt. Reads of `/v1/spend` issue no
-SQL analytics requests, and failed or interrupted attempts wait until the next
+hourly trigger initiates the first due attempt. The authenticated owner may
+also request `POST /v1/spend/refresh` using the same writer and same-origin
+JSON boundary and daily reservation. Reads of `/v1/spend` issue no SQL
+analytics requests, and failed or interrupted attempts wait until the next
 UTC day. Durable metadata retains daily observations, the latest attempt, the
 last good result and the previous month's last observation. The immutable
 imported spend evidence remains available as historical evidence in the seed.

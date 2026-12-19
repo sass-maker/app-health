@@ -64,12 +64,16 @@ async function harness({projects=[project('fixture')],role='active',token=true,s
 test('hosted production spend updates through the durable writer and owner reads never query provider',async()=>{
  const f=await harness({production:true,spendAnalytics:true});try{
   assert.equal((await f.api('/v1/spend')).body.state,'not-collected');
-  assert.equal(await f.rpc('scheduleHostedSpend'),true);
+  assert.equal((await f.mf.dispatchFetch(origin+'/api/dashboard/v1/spend/refresh',{method:'POST',headers:{origin,'content-type':'application/json'},body:'{}'})).status,401);
+  assert.equal(await f.bucket.get('test-spend-query-count'),null);
+  const refresh=await f.api('/v1/spend/refresh',{});assert.equal(refresh.status,200);
   const current=(await f.api('/v1/spend')).body;
+  assert.deepEqual(refresh.body,current);
   assert.equal(current.state,'partial');
   assert.equal(current.providers[0].spendState,'unknown');
   assert.equal(current.providers[0].estimatedCosts.reduce((sum,cost)=>sum+cost.amountUsd,0).toFixed(2),'7.00');
   assert.equal(await f.rpc('scheduleHostedSpend'),false);
+  assert.deepEqual((await f.api('/v1/spend/refresh',{})).body,current);
   await f.restart();
   assert.deepEqual((await f.api('/v1/spend')).body,current);
   assert.equal(await f.rpc('scheduleHostedSpend'),false);

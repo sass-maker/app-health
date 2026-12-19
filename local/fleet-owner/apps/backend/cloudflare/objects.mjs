@@ -621,7 +621,11 @@ export class DashboardState extends StoreState {
       if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!productionSeedMatches(this.env,runtime)||!this.env.SITE_HEALTH_PRODUCTION_WEEKLY_IMPORT_DIGEST)unavailable('Hosted weekly review unavailable');
       const report=await hostedWeeklyReport(this.env,runtime,this.dashboardStore(),url.searchParams.get('week'));return jsonResponse(report?200:404,report??{error:'Weekly review not found'});
     }
-    if(method==='GET'&&url.pathname==='/v1/spend'){
+    if((method==='GET'&&url.pathname==='/v1/spend')||(method==='POST'&&url.pathname==='/v1/spend/refresh')){
+      if(method==='POST'){
+        if(!this.activeWriter()||ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!this.env.ANALYTICS_SQL)unavailable('Hosted spend analytics unavailable');
+        await this.scheduleHostedSpend();
+      }
       const baseline=(await readEvidence(this.env.EVIDENCE,runtime.spend,'spend')).payload;
       return jsonResponse(200,hostedSpendSnapshot({store:this.dashboardStore(),baseline,seedDigest:runtime.productionSeedDigest,now:this.now()}));
     }
