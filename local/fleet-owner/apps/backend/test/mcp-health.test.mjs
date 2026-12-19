@@ -116,3 +116,46 @@ test('maximum bounded receipt preserves useful failure detail without invalidati
   assert.match(snapshot.feeds[0].summary,/95 more failures/);
   assert.ok(snapshot.feeds[0].summary.length<2000);
 });
+
+
+test('qualifies cloud CI evidence for local adapters without claiming device runtime or accepting foreign runs',()=>{
+  const entries=[
+    ['codevetter','Codevetter/codevetter','ci.yml','Rust core, CLI, and MCP contracts'],
+    ['pace','HeyPace/pace','ci.yml','Test Pace MCP catalogue over stdio'],
+    ['posttrainllm','PostTrainLLM/posttrainllm','ci.yml','Verify local MCP stdio client'],
+    ['fleet-social','sass-maker/fleet-social','ci.yml','Run uv run --extra mcp pytest -q'],
+    ['free-ai','sass-maker/saas-maker','mcp-ci.yml','Run pnpm check'],
+    ['knowledge-base','sass-maker/knowledge-base','ci.yml','Run pnpm test:coverage'],
+    ['rolepatch','Significant-Hobbies/rolepatch','ci.yml','Run pnpm quality'],
+    ['app-health','sass-maker/app-health','ci.yml','Run pnpm run test:backend:ci'],
+    ['anchor','Significant-Hobbies/anchor','native-review.yml','Verify shared package'],
+    ['meme-lab','Significant-Hobbies/meme-lab','ci.yml','Run pnpm test'],
+    ['nutrition-formula-engine','Significant-Hobbies/nutrition-formula-engine','ci.yml','Run uv run --locked --python 3.12 --project mcp python -B -m unittest discover -s mcp -v'],
+    ['daddyrad','sass-maker/saas-maker','daddyrad-mcp-ci.yml','Run node apps/mcp/local/daddyrad/scripts/check.mjs'],
+    ['techdata','High-Signal-App/techdata','ci.yml','Run pnpm run test'],
+    ['domain-inbox','sass-maker/fleet-mail','ci.yml','Run pnpm test'],
+  ];
+  const localQualification=entries.map(([projectId,repo,workflow,step])=>({
+    projectId,repo,workflow,step,checkedAt,sourceRevision:'a'.repeat(40),runRevision:'a'.repeat(40),runId:'123456789',status:'passed'
+  }));
+  localQualification[8]={...localQualification[8],runRevision:'b'.repeat(40),status:'stale'};
+  const qualified=qualifyMcpHealth(raw(passed,{localQualification}),identity,now);
+  assert.equal(qualified.localQualification.length,14);
+  const rows=mcpHealthRows(qualified,['codevetter','anchor'],now);
+  const local=rows.find(row=>row.id==='mcp:local:codevetter');
+  assert.equal(local.health,'unavailable');assert.equal(local.freshness,'missing');
+  assert.match(local.summary,/CI fixture qualification: passed at observed main revision/);
+  assert.equal(local.evidenceUrl,'https://github.com/Codevetter/codevetter/actions/runs/123456789');
+  assert.match(rows.find(row=>row.id==='mcp:local:anchor').summary,/stale or from a different revision/);
+  const aged=mcpHealthRows(qualified,['codevetter'],new Date(Date.parse(checkedAt)+37*3_600_000).toISOString());
+  assert.match(aged.find(row=>row.id==='mcp:local:codevetter').summary,/CI fixture qualification: stale/);
+  const invalidRows=[
+    localQualification.slice(1),
+    [{...localQualification[0],repo:'untrusted/repo'},...localQualification.slice(1)],
+    [{...localQualification[0],runRevision:'b'.repeat(40)},...localQualification.slice(1)],
+    [{...localQualification[0],step:'Different workflow step'},...localQualification.slice(1)],
+    [{...localQualification[0],checkedAt:'2099-01-01T00:00:00.000Z'},...localQualification.slice(1)],
+  ];
+  for(const rows of invalidRows) assert.throws(()=>qualifyMcpHealth(raw(passed,{localQualification:rows}),identity,now),/Invalid MCP health receipt/);
+  assert.equal(qualifyMcpHealth(raw(),identity,now).localQualification,undefined);
+});

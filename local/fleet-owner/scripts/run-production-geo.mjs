@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import {
-  geoProvider, geoProviderDefinition, geoProviderEndpoint, geoProviderSettings, geoProviderResponseLimit, geoProviderObservationLimit, tavilyProvider, tavilyProviderEndpoint, tavilyProviderSettings,
+  geoProvider, geoProviderDefinition, geoProviderEndpoint, geoProviderSettings, geoProviderResponseLimit, geoProviderObservationLimit, tavilyRichProvider, isTavilyProvider, tavilyRichResponseLimit, tavilyProviderEndpoint, tavilyProviderSettings,
   geoResultUrl, tavilyWebResult, geoProviderPlausible, geoProviderClass, validateGeoProviderManifest, qualifyGeoProviderBatch,
 } from '../apps/backend/cloudflare/geo-provider-contract.mjs';
 
@@ -11,7 +11,7 @@ const requestIntervalMs = 1050;
 const retryIntervalMs = 31_000; // The provider documents a 30-second edge cache.
 const wait = (delay) => new Promise(resolve => setTimeout(resolve, delay));
 
-async function readProviderResponse(response) {
+async function readProviderResponse(response, maximumBytes = geoProviderResponseLimit) {
   if (!response.ok) {
     await response.body?.cancel().catch(()=>{});
     if (response.status === 429) throw Error('provider-rate-limited');
@@ -21,7 +21,7 @@ async function readProviderResponse(response) {
   }
   if (!response.body || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') { await response.body?.cancel(); throw Error('invalid-response'); }
   const length = response.headers.get('content-length');
-  if (length && (!/^\d+$/u.test(length) || Number(length) > geoProviderResponseLimit)) { await response.body.cancel(); throw Error('invalid-response'); }
+  if (length && (!/^\d+$/u.test(length) || Number(length) > maximumBytes)) { await response.body.cancel(); throw Error('invalid-response'); }
   const reader = response.body.getReader();
   const parts = [];
   let bytes = 0;
@@ -30,7 +30,7 @@ async function readProviderResponse(response) {
       const { value, done } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > geoProviderResponseLimit) {
+      if (bytes > maximumBytes) {
         await reader.cancel();
         throw Error('invalid-response');
       }
@@ -54,7 +54,7 @@ function rankedResults(hits, transform) {
     return transform(hit, url, index + 1);
   });
 }
-function tavilyResults(document, target) {
+function tavilyResults(document, target, provider, rich) {
   const normalizeQuery=value=>value.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase();
   if(document?.usage?.credits!==1)throw Error('provider-credit-unverified');
   if (typeof document.query !== 'string' || normalizeQuery(document.query)!==normalizeQuery(target.query) || !Array.isArray(document.results) || document.results.length > tavilyProviderSettings.max_results) throw Error('invalid-response');
@@ -62,7 +62,7 @@ function tavilyResults(document, target) {
     if (!Number.isFinite(hit.score) || hit.score<0 || hit.score>1 || typeof hit.title!=='string' || typeof hit.content!=='string') throw Error('invalid-response');
     // Fast general search excludes Tavily's synthesized company records. If the provider contract changes, decline the cell rather than re-rank a mixed list.
     if(!tavilyWebResult(url))throw Error('invalid-response');
-    return { rank,url,queryRedacted:new URL(hit.url).search!==new URL(url).search,score:hit.score,plausible:geoProviderPlausible(target,{...hit,snippet:hit.content}) };
+    return { rank,url,queryRedacted:new URL(hit.url).search!==new URL(url).search,score:hit.score,plausible:geoProviderPlausible(target,{...hit,snippet:hit.content,raw_content:rich?hit.raw_content:null},provider) };
   });
 }
 function providerResults(document, target, now) {
@@ -80,41 +80,43 @@ function providerResults(document, target, now) {
     return { rank, url, queryRedacted:new URL(hit.url).search!==new URL(url).search, captureAt: new Date(captureAt).toISOString(), captureDigest, plausible: geoProviderPlausible(target, hit) };
   });
 }
-async function observe(target, fetcher, now, provider, apiKey) {
+async function observe(target, fetcher, now, provider, apiKey, rich = false) {
   let results = [];
   let reason = null;
   let responseDigest = null;
   try {
     const options = { redirect: 'error', signal: AbortSignal.timeout(25_000), headers: { accept: 'application/json', 'user-agent': 'AppHealth-GEO/1.0 (+https://health.sassmaker.com)' } };
     let url;
-    if(provider===tavilyProvider){
+    if(isTavilyProvider(provider)){
       url=tavilyProviderEndpoint;
       options.method='POST';
       options.headers['content-type']='application/json';
       options.headers.authorization='Bearer '+apiKey;
-      options.body=JSON.stringify({...tavilyProviderSettings,query:target.query});
+      options.body=JSON.stringify({...tavilyProviderSettings,query:target.query,include_raw_content:rich?'text':false});
     }else{
       const source=new URL(geoProviderEndpoint);
       source.search=new URLSearchParams({...geoProviderSettings,q:target.query,agent:'AppHealth-GEO/1.0',project:'App Health',website:'https://health.sassmaker.com'});
       url=source.href;
     }
     const response=await fetcher(url,options);
-    const body=await readProviderResponse(response).catch(error=>{
-      if(provider===tavilyProvider&&(response.ok||![401,403,429,432,433].includes(response.status)))throw Error('provider-credit-unverified');
+    const body=await readProviderResponse(response, rich?tavilyRichResponseLimit:geoProviderResponseLimit).catch(error=>{
+      if(isTavilyProvider(provider)&&(response.ok||![401,403,429,432,433].includes(response.status)))throw Error('provider-credit-unverified');
       throw error;
     });
-    results=provider===tavilyProvider?tavilyResults(body.document,target):providerResults(body.document,target,Date.parse(now()));
+    results=isTavilyProvider(provider)?tavilyResults(body.document,target,provider,rich):providerResults(body.document,target,Date.parse(now()));
     if(results.length<2)reason='insufficient-results';
     responseDigest=body.responseDigest;
-    const bound={product:target.product,qid:target.qid,query:target.query,observedAt:now(),class:null,reason:'insufficient-plausible-results',results,attempts:2,...(provider===tavilyProvider?{responseDigest}:{})};
+    const retrieval=provider===tavilyRichProvider?{retrieval:rich?'raw-content-requested':'snippet'}:{};
+    const bound={product:target.product,qid:target.qid,query:target.query,observedAt:now(),class:null,reason:'insufficient-plausible-results',results,attempts:2,...(isTavilyProvider(provider)?{responseDigest}:{}),...retrieval};
     if(Buffer.byteLength(JSON.stringify(bound))>geoProviderObservationLimit)throw Error('invalid-response');
   }catch(error){
     results=[]; responseDigest=null;
     reason=['provider-rate-limited','provider-auth-unavailable','provider-quota-exhausted','provider-credit-unverified','duplicate-result-evidence'].includes(error.message)?error.message:error.message==='provider-unavailable'||error instanceof TypeError&&error.message==='fetch failed'||['AbortError','TimeoutError'].includes(error.name)?'provider-unavailable':'invalid-response';
   }
-  const classification=geoProviderClass(target,results);
+  const classification=geoProviderClass(target,results,provider);
+  if(classification!==null)reason=null;
   if(classification===null&&reason===null)reason='insufficient-plausible-results';
-  return {product:target.product,qid:target.qid,query:target.query,observedAt:now(),class:classification,reason,results,...(provider===tavilyProvider?{responseDigest}:{})};
+  return {product:target.product,qid:target.qid,query:target.query,observedAt:now(),class:classification,reason,results,...(isTavilyProvider(provider)?{responseDigest}:{}),...(provider===tavilyRichProvider?{retrieval:rich?'raw-content-requested':'snippet'}:{})};
 }
 export async function collectGeoProvider(manifest, { fetcher = fetch, now = () => new Date().toISOString(), pause = wait, apiKey = process.env.TAVILY_API_KEY } = {}) {
   validateGeoProviderManifest(manifest);
@@ -123,7 +125,7 @@ export async function collectGeoProvider(manifest, { fetcher = fetch, now = () =
     throw Error('Weekly GEO admission has no qualified publication');
   }
   const provider = manifest.source;
-  if(provider===tavilyProvider&&(typeof apiKey!=='string'||!apiKey.trim()))throw Error('Tavily authorization missing');
+  if(isTavilyProvider(provider)&&(typeof apiKey!=='string'||!apiKey.trim()))throw Error('Tavily authorization missing');
   const observations = [];
   const outage = reason => reason==='provider-unavailable'||provider===geoProvider&&reason==='invalid-response';
   let providerPaused = false;
@@ -136,7 +138,7 @@ export async function collectGeoProvider(manifest, { fetcher = fetch, now = () =
   const stops = result => ['provider-rate-limited','provider-outage','provider-auth-unavailable','provider-quota-exhausted','provider-credit-unverified'].includes(result.reason);
   for (const target of manifest.targets) {
     if (providerPaused) {
-      observations.push({ product:target.product,qid:target.qid,query:target.query,observedAt:now(),class:null,reason:'not-attempted-provider-paused',results:[],attempts:0,...(provider===tavilyProvider?{responseDigest:null}:{}) });
+      observations.push({ product:target.product,qid:target.qid,query:target.query,observedAt:now(),class:null,reason:'not-attempted-provider-paused',results:[],attempts:0,...(isTavilyProvider(provider)?{responseDigest:null}:{}),...(provider===tavilyRichProvider?{retrieval:null}:{}) });
       continue;
     }
     if (observations.length) await pause(requestIntervalMs);
@@ -146,7 +148,8 @@ export async function collectGeoProvider(manifest, { fetcher = fetch, now = () =
       providerPaused = stops(first);
     } else {
       await pause(retryIntervalMs);
-      const second = track(await observe(target, fetcher, now, provider, apiKey));
+      const rich = provider === tavilyRichProvider && ['category','problem'].includes(target.kind) && first.reason === 'insufficient-plausible-results';
+      const second = track(await observe(target, fetcher, now, provider, apiKey, rich));
       providerPaused = stops(second);
       observations.push({ ...second, attempts: 2 });
     }

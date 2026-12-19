@@ -4,7 +4,7 @@ import { EVIDENCE_POLICIES, recordRefreshReceipt } from '../lib/dashboard-backen
 import { observationFreshness } from '../lib/dashboard-backend/measurement-contract.mjs';
 import { ownerEnvironment, validDigest } from '../lib/hosted-owner-identity.mjs';
 import {
-  geoProvider, tavilyProvider, invalidGeoProvider, knownGeoProvider, geoProviderDefinition, geoProviderQueryCount, geoProviderBatchLimit,
+  geoProvider, tavilyProvider, tavilyRichProvider, isTavilyProvider, invalidGeoProvider, knownGeoProvider, geoProviderDefinition, geoProviderQueryCount, geoProviderBatchLimit,
   geoProviderTargets, qualifyGeoProviderBatch,
 } from './geo-provider-contract.mjs';
 
@@ -255,15 +255,17 @@ export function overlayGeoProvider(store,payload,now,policyDigest,projects,sourc
     return current===payload?pendingProvider(store,payload,payload,now,policyDigest,projects,source):current;
   }
   if(!knownGeoProvider(source))source=invalidGeoProvider;
-  const earlier=overlaySource(store,payload,now,policyDigest,projects,geoProvider);
-  const selected=source===tavilyProvider?overlaySource(store,payload,now,policyDigest,projects,source):payload;
+  const freeserp=overlaySource(store,payload,now,policyDigest,projects,geoProvider);
+  const previousTavily=source===tavilyRichProvider?overlaySource(store,payload,now,policyDigest,projects,tavilyProvider):payload;
+  const earlier=previousTavily!==payload?previousTavily:freeserp;
+  const selected=isTavilyProvider(source)?overlaySource(store,payload,now,policyDigest,projects,source):payload;
   const current=selected===payload?pendingProvider(store,payload,earlier,now,policyDigest,projects,source):selected;
   if(current===payload)return payload;
   if(earlier===payload)return current;
   const earlierByProject=new Map(earlier.outcomes.geoAwareness.map(row=>[row.projectId,row]));
   const priorIndependentBatch=earlier.hostedGeo;
-  return {...current,hostedGeo:{...current.hostedGeo,priorIndependentBatch},outcomes:{...current.outcomes,geoAwareness:current.outcomes.geoAwareness.map(row=>{
+  return {...current,hostedGeo:{...current.hostedGeo,priorIndependentBatch,...(previousTavily!==payload&&freeserp!==payload?{earlierIndependentBatch:freeserp.hostedGeo}:{})},outcomes:{...current.outcomes,geoAwareness:current.outcomes.geoAwareness.map(row=>{
     const prior=earlierByProject.get(row.projectId);
-    return prior?.hostedImport?.source===geoProvider&&row.hostedImport?.source===source?{...row,retainedProviderGeo:{hostedImport:prior.hostedImport,coverage:prior.coverage,observedAt:prior.observedAt}}:row;
+    return prior?.hostedImport?.source===priorIndependentBatch.source&&row.hostedImport?.source===source?{...row,retainedProviderGeo:{hostedImport:prior.hostedImport,coverage:prior.coverage,observedAt:prior.observedAt}}:row;
   })}};
 }
