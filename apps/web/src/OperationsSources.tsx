@@ -8,15 +8,29 @@ export function dateLabel(value: string | null): string {
     ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
     : 'not available';
 }
+export function isDeviceLocalMcp(feed: OperationsFeed): boolean {
+  return feed.familyId === 'mcp-health' && feed.id.startsWith('mcp:local:');
+}
 function HealthBadge({ feed }: { feed: OperationsFeed }): ReactElement {
-  const critical = feed.health === 'failing' || feed.health === 'unavailable';
+  const local = isDeviceLocalMcp(feed);
+  const boundaryPassed = feed.familyId === 'mcp-health' && feed.health === 'attention';
+  const critical = !local && (feed.health === 'failing' || feed.health === 'unavailable');
+  const label = local
+    ? 'device-local'
+    : boundaryPassed
+      ? 'auth boundary passed'
+      : feed.health === 'healthy'
+        ? 'check passed'
+        : feed.health;
   return (
     <span className="flex flex-wrap gap-1.5">
-      <Badge variant={critical ? 'destructive' : 'secondary'}>
-        {feed.health === 'healthy' ? 'check passed' : feed.health}
-      </Badge>
+      <Badge variant={critical ? 'destructive' : 'secondary'}>{label}</Badge>
       <Badge variant="outline">
-        {feed.freshness === 'current' ? 'current collection' : `${feed.freshness} evidence`}
+        {local
+          ? 'runtime unmeasured'
+          : feed.freshness === 'current'
+            ? 'current collection'
+            : `${feed.freshness} evidence`}
       </Badge>
     </span>
   );
@@ -73,33 +87,38 @@ export function SourceInventory({
         .filter((family) => familyId === 'all' || family.id === familyId)
         .map((family) => {
           const matching = feeds.filter((feed) => feed.familyId === family.id);
-          const available = matching.filter((feed) => feed.health !== 'unavailable').length;
-          const unavailable = matching.length - available;
-          const stale = matching.filter((feed) => feed.freshness !== 'current').length;
+          const hosted = matching.filter((feed) => !isDeviceLocalMcp(feed));
+          const localCount = matching.length - hosted.length;
+          const available = hosted.filter((feed) => feed.health !== 'unavailable').length;
+          const unavailable = hosted.length - available;
+          const stale = hosted.filter((feed) => feed.freshness !== 'current').length;
           return (
             <details key={family.id} className="group rounded-lg border bg-card px-4 sm:px-5">
               <summary className="flex min-h-24 cursor-pointer list-none flex-wrap items-center gap-3 py-4 [&::-webkit-details-marker]:hidden">
-                <span className="rounded-md border p-2 text-muted-foreground">
+                <span className="shrink-0 rounded-md border p-2 text-muted-foreground">
                   {available ? (
                     <Database className="size-4" aria-hidden="true" />
                   ) : (
                     <Unplug className="size-4" aria-hidden="true" />
                   )}
                 </span>
-                <span className="min-w-0 flex-1">
+                <span className="min-w-32 flex-1">
                   <span className="block text-sm font-medium">{family.name}</span>
                   <span className="mt-1 block break-words text-xs text-muted-foreground">
                     Produced by {family.producer}
                   </span>
                 </span>
-                <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span className="flex w-full flex-wrap items-center gap-2 text-xs text-muted-foreground lg:w-auto">
                   <Badge variant={available ? 'secondary' : 'outline'}>
                     {available
                       ? `${available} observed feeds`
                       : unavailable
                         ? 'unavailable'
-                        : 'not connected in scope'}
+                        : localCount
+                          ? 'device-local only'
+                          : 'not connected in scope'}
                   </Badge>
+                  {localCount ? <span>{localCount} device-local</span> : null}
                   {unavailable ? <span>{unavailable} unavailable</span> : null}
                   {stale ? <span>{stale} stale or missing</span> : null}
                   <ChevronDown

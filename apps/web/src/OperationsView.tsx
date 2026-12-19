@@ -15,7 +15,7 @@ import { ErrorState } from '@saas-maker/ui/components/error-state';
 import { EmptyState } from '@saas-maker/ui/components/empty-state';
 import { LabeledSelect } from './LabeledSelect.js';
 import { hasFleetReadRevision, ownerFetch } from './lib/owner-fetch.js';
-import { dateLabel, EvidenceLink, SourceInventory } from './OperationsSources.js';
+import { dateLabel, EvidenceLink, isDeviceLocalMcp, SourceInventory } from './OperationsSources.js';
 import {
   currentOperationsSnapshot,
   readOperationsSnapshot,
@@ -197,6 +197,10 @@ function OperationsTotals({
   selection: OperationsSelection;
 }): ReactElement {
   const { feeds, sourceCount, actionable, all, coverageGaps } = selection;
+  const localCount = feeds.filter(
+    (feed) =>
+      isDeviceLocalMcp(feed) && (feed.freshness !== 'current' || feed.health === 'unavailable'),
+  ).length;
   return (
     <div
       className="grid divide-y rounded-lg border sm:grid-cols-3 sm:divide-x sm:divide-y-0"
@@ -205,7 +209,7 @@ function OperationsTotals({
       <Metric
         title="Source families observed"
         value={`${sourceCount} / ${snapshot.families.length}`}
-        detail={`${feeds.length} feeds checked · ${feeds.filter((feed) => feed.health !== 'unavailable').length} with readable data`}
+        detail={`${feeds.length} feeds ${localCount ? 'tracked' : 'checked'} · ${feeds.filter((feed) => feed.health !== 'unavailable').length} with readable data`}
       />
       <Metric
         title="Needs attention"
@@ -215,7 +219,11 @@ function OperationsTotals({
       <Metric
         title="Collection coverage gaps"
         value={String(coverageGaps)}
-        detail="Includes stale, missing and inaccessible feeds"
+        detail={
+          localCount
+            ? `${localCount} device-local · ${coverageGaps - localCount} other gaps`
+            : 'Includes stale, missing and inaccessible feeds'
+        }
       />
     </div>
   );

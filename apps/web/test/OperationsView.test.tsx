@@ -54,6 +54,50 @@ it('shows producers, collectors and explicit missing connections in the source i
   expect(screen.getByText('No repair executor connected.')).toBeTruthy();
   expect(screen.getAllByText('not connected in scope').length).toBeGreaterThan(0);
 });
+it('separates device-local MCP measurement gaps from passing hosted authentication boundaries', async () => {
+  const fixture = operationsFixture();
+  fixture.families.push({
+    id: 'mcp-health',
+    name: 'MCP connections',
+    producer: 'Fleet MCP endpoints',
+    collector: 'Daily production monitor',
+    connected: true,
+    limitations: 'Scope-qualified checks.',
+  });
+  const base = {
+    ...fixture.feeds[0],
+    familyId: 'mcp-health',
+    collector: 'Daily production monitor',
+  };
+  fixture.feeds.push(
+    { ...base, id: 'mcp:account', name: 'Account MCP', health: 'attention' },
+    {
+      ...base,
+      id: 'mcp:local:internal',
+      name: 'Local MCP',
+      projectIds: ['internal'],
+      collectedAt: null,
+      observedAt: null,
+      health: 'unavailable',
+      freshness: 'missing',
+    },
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => previewResponse(fixture)),
+  );
+  render(<OperationsView ownerToken="owner" />);
+  await screen.findByText('Current build failed');
+  expect(screen.getByText('5 feeds tracked · 3 with readable data')).toBeTruthy();
+  expect(screen.getByText('1 device-local · 2 other gaps')).toBeTruthy();
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'sources 3' }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(screen.getByText('auth boundary passed')).toBeTruthy();
+  expect(screen.getByText('runtime unmeasured')).toBeTruthy();
+  expect(screen.getByText('1 device-local')).toBeTruthy();
+});
 it('searches observations and labels a failed API without inventing sample rows', async () => {
   const fetch = vi
     .fn()
