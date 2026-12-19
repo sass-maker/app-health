@@ -34,7 +34,7 @@ function sourceContext(family, row) {
     intent: 'Mixed/unspecified intent; do not interpret as nonbrand visibility',
     models: [...new Set((row.attempts ?? []).map(a => `${a.providerId ?? '?'} / ${a.model ?? '?'}`))].join(', '),
     detail: (row.questions ?? []).map(q => q.text).filter(Boolean).join(' | ') };
-  if (family === 'geoAwareness') return { ...context, method: 'Fixed mixed-intent web-search panel; not market-wide visibility', samples: row.queries ?? null, completed:row.coverage?.observed??null,configured:row.coverage?.expected??null,policyScope:row.hostedImport?.scope??null,intent: [...new Set((row.observations ?? []).map(item => item.kind ?? 'unspecified'))].join(', '), detail: (row.observations ?? []).map(item => `${item.kind ?? 'unspecified'}: ${item.query} → ${item.class}`).join(' | ') };
+  if (family === 'geoAwareness') return { ...context, method: row.hostedImport?.source==='freeserp-global'?'FreeSerp Global independent-index rankings; separate from prior Codex panel':'Fixed mixed-intent web-search panel; not market-wide visibility', samples: row.coverage?.observed??row.queries??null, completed:row.coverage?.observed??null,configured:row.coverage?.expected??null,policyScope:row.hostedImport?.scope??null,intent: [...new Set((row.observations ?? []).map(item => item.kind ?? 'unspecified'))].join(', '), detail: (row.observations ?? []).map(item => `${item.kind ?? 'unspecified'}: ${item.query} → ${item.class??"unmeasured"}`).join(' | ') };
   return context;
 }
 function indexObservations(projectId, rows) {

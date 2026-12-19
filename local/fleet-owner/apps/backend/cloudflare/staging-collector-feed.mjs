@@ -1,4 +1,5 @@
 import { overlayHostedGeo } from './geo-import.mjs';
+import { overlayGeoProvider } from './geo-provider-feed.mjs';
 import { syncUiSourceFeed } from './ui-source-feed.mjs';
 import { inventorySummary,qualifyStoredInventorySummary,verifyInventoryReference } from './sitemap-inventory.mjs';
 import { readEvidence } from './evidence.mjs';
@@ -506,7 +507,8 @@ export function overlayStagingObservations(store, payload, now, geoPolicyDigest,
       return { ...row, ...(newer ? lab(latest.desktop, '', row) : {}), mobile: newerMobile ? lab(latest.mobile, 'Mobile ', row.mobile) : row.mobile };
     });
   }
-  return overlayHostedGeo(store,{ ...payload, generatedAt, outcomes },now,geoPolicyDigest,geoProjects);
+  const ownerGeo=overlayHostedGeo(store,{ ...payload, generatedAt, outcomes },now,geoPolicyDigest,geoProjects);
+  return overlayGeoProvider(store,ownerGeo,now,geoPolicyDigest,geoProjects);
 }
 
 export async function syncStagingCollectorFeed(env) {

@@ -582,3 +582,31 @@ browser report for that project; other browser aggregates continue on their exis
 An absent binding, unavailable source, missing retained evidence or invalid response retains prior
 history and does not synthesize a zero count. The measurement remains a workflow-account proxy,
 not qualified human adoption. There is no public route or new external provider request.
+
+### Scheduled independent-index GEO
+
+The weekly `fleet-production-geo.yml` lane searches the exact 44 queries in the
+pinned production root policy using FreeSerp Global's independent public index.
+It uses the documented keyless JSON API, with no paid plan, credentials or
+scraping of search pages. Its rankings form a distinct source baseline from the
+owner-qualified Codex web-search observations. It is a live query of that
+provider's index; the underlying capture dates may be substantially older.
+The private batch retains only ranked public URLs, capture timestamps/digests,
+and derived plausibility/classification evidence, never page text.
+
+Enable `FLEET_PRODUCTION_GEO=enabled` for the production workflow and
+`SITE_HEALTH_PRODUCTION_GEO_COLLECTIONS=1` on the active production owner Worker.
+The exact machine paths `/_internal/fleet-collectors/geo/targets` and
+`/_internal/fleet-collectors/geo/observations` require the existing
+endpoint/method-specific GitHub OIDC verification and exact workflow identity.
+Only the current verified production seed and root policy may admit a run, once
+per UTC week. The runner limits each query to ten results and two attempts,
+at least one second between requests and 31 seconds before a retry. An
+unavailable or insufficiently plausible result remains unmeasured; partial
+panels expose coverage but no complete-panel percentage. Provider failure never
+silently substitutes the Main index or the previous search source.
+
+Owner `GET /v1/geo-observatory/provider` lists independent-index receipts;
+`GET /v1/geo-observatory/provider?date=YYYY-MM-DD` reads the immutable exact
+provider evidence. The original owner-qualified web-search import and its
+dated readback remain separate. A provider batch cannot rewrite them.

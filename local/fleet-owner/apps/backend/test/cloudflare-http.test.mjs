@@ -957,6 +957,47 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal((await geoPost()).status,200);
    await restart(activeBindings);
 
+   {
+   // An independent-index collection qualifies the entire fixed policy in the
+   // real Worker, including partial cells and a separate immutable evidence path.
+   const geoProviderProjects=Array.from({length:11},(_,index)=>({...project,id:`geo-fixture-${index}`,name:`Geo Fixture ${index}`,domains:[`geo-fixture-${index}.example.net`],repositoryUrl:null}));
+   const providerPolicy={...geoPolicy,roots:geoProviderProjects.map(item=>({projectId:item.id,rootDomain:item.domains[0],queries:['brand','exact-domain','category','problem'].map(kind=>({id:`${item.id}-${kind}`,kind,text:`${item.name} ${kind}`}))}))};
+   const providerDigest=snapshotDigest(providerPolicy);
+   const providerBucket=await production.getR2Bucket('EVIDENCE');
+   const runtimeBeforeProvider=(await(await production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({name:productionId,method:'runtime'})})).json()).result;
+   const currentCatalog=await(await providerBucket.get(`evidence/catalog/${runtimeBeforeProvider.catalog.digest}.json`)).json();
+   const providerCatalog=await writeEvidence(providerBucket,{...currentCatalog,payload:{...currentCatalog.payload,projects:[...currentCatalog.payload.projects,...geoProviderProjects]}});
+   await providerBucket.put(`geo-policy/${productionId}/${productionSeed.digest}/${providerDigest}.json`,JSON.stringify(providerPolicy));
+   assert.equal((await production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({name:productionId,method:'test',args:['metadata',{key:'cloud:runtime',value:{...runtimeBeforeProvider,catalog:providerCatalog}}]})})).status,200);
+   await restart({...activeBindings,SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST:providerDigest,SITE_HEALTH_PRODUCTION_GEO_COLLECTIONS:'1'});
+   const geoTargetsPath='/_internal/fleet-collectors/geo/targets',geoPostPath='/_internal/fleet-collectors/geo/observations';
+   const geoClaims={workflow_ref:'sass-maker/app-health/.github/workflows/fleet-production-geo.yml@refs/heads/main',run_id:'987',run_attempt:'1'};
+   assert.equal((await machineRequest(production,geoTargetsPath,await githubToken('production','GET',geoTargetsPath))).status,401);
+   assert.equal((await machineRequest(production,geoTargetsPath,await githubToken('staging','GET',geoTargetsPath,geoClaims))).status,401);
+   assert.equal((await production.dispatchFetch(origin+'/api/dashboard/v1/geo-observatory/provider')).status,401);
+   const providerToken=await githubToken('production','GET',geoTargetsPath,geoClaims),admitted=await machineRequest(production,geoTargetsPath,providerToken);
+   assert.equal(admitted.status,200);const targets=await admitted.json();assert.equal(targets.targets.length,44);assert.equal(targets.admitted,true);assert.equal(targets.policyDigest,providerDigest);
+   const repeated=await machineRequest(production,geoTargetsPath,await githubToken('production','GET',geoTargetsPath,{...geoClaims,run_attempt:'2'}));
+   assert.equal(repeated.status,200);assert.equal((await repeated.json()).admitted,false);
+   const providerBatch={format:'app-health.geo-freeserp-batch.v1',source:'freeserp-global',ownerStoreId:productionId,seedDigest:productionSeed.digest,policyDigest:providerDigest,date:targets.date,runId:targets.runId,
+     observations:targets.targets.map((target,index)=>({product:target.product,qid:target.qid,query:target.query,observedAt:targets.admittedAt,attempts:index===0?2:1,class:index===0?null:'A',reason:index===0?'insufficient-results':null,results:Array.from({length:index===0?1:2},(_,rank)=>({rank:rank+1,url:`https://${target.rootDomain}/${rank}`,plausible:true,captureAt:new Date(Date.parse(targets.admittedAt)-105*86400000).toISOString(),captureDigest:'sha256:'+'a'.repeat(64)}))}))};
+   const providerPostToken=await githubToken('production','POST',geoPostPath,geoClaims);
+   const postProvider=(body,assertion=providerPostToken)=>machineRequest(production,geoPostPath,assertion,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+   assert.equal((await postProvider(providerBatch,providerToken)).status,401);
+   assert.equal((await postProvider({...providerBatch,observations:providerBatch.observations.slice(1)})).status,400);
+   const providerAccepted=await postProvider(providerBatch);assert.equal(providerAccepted.status,200);
+   const providerReceipt=await providerAccepted.json();assert.equal(providerReceipt.observations,43);assert.equal(providerReceipt.medianCaptureAgeDays,105);
+   assert.equal((await(await postProvider(providerBatch)).json()).created,false);
+   const providerConflict=structuredClone(providerBatch);providerConflict.observations[0].results[0].url+='change';
+   assert.equal((await postProvider(providerConflict)).status,409);
+   const providerRead=await(await productionRequest('/v1/geo-observatory/provider?date='+targets.date)).json();
+   assert.equal(snapshotDigest(providerRead),providerReceipt.digest);
+   assert.equal(snapshotDigest(await(await productionRequest('/v1/geo-observatory?date='+geoDate)).json()),geoReceipt.digest);
+   const providerOutcome=await(await productionRequest('/v1/outcomes/geo-awareness')).json();
+   assert.equal(providerOutcome.source.rootBatch.source,'freeserp-global');assert.equal(providerOutcome.source.rootBatch.state,'partial');
+   assert.equal(providerOutcome.rows.find(row=>row.projectId===geoProviderProjects[0].id).topThree.value,null);
+
+   }
    await restart({...activeBindings,SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:'0'.repeat(64)});
    assert.equal((await namedMcp(rpcMessage('tools/list'))).status,503);
    assert.equal((await namedMcp(rpcMessage('tools/call',{name:'list_project_readiness'}))).status,503);

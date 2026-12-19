@@ -1,3 +1,4 @@
+import { admitGeoProvider,reserveGeoProvider,persistGeoProvider,completeGeoProvider,readGeoProviderBatch,replayGeoProvider,geoProviderStatus,recoverGeoProvider } from './geo-provider-feed.mjs';
 import { geoBatchLimit,readGeoPolicy,qualifyGeoBatch,reserveGeoBatch,persistGeoBatch,completeGeoBatch,geoImportStatus,readGeoBatch,replayAcceptedGeoBatch } from './geo-import.mjs';
 import { admitSurfaceRun,prepareCohort,enrollCohort,dueFollowups,reserveFollowup,commitFollowup,hostedCohortSummaries,cohortDetails,overlayHostedCohorts } from './index-followups.mjs';
 import { buildOperationsSnapshot } from '../../../../../scripts/lib/operations-normalize.mjs';
@@ -361,6 +362,41 @@ export class DashboardState extends StoreState {
     });
     return jsonResponse(result.created?201:200,result);
   }
+  async geoProviderExchange(seedDigest,runId,action,input){
+    const runtime=this.runtime(),policyDigest=this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,identity=this.env.OWNER_STORE_ID;
+    const authorized=()=>this.env.SITE_HEALTH_PRODUCTION_GEO_COLLECTIONS==='1'&&hostedCollectorSeed(this.env,this.runtime())===seedDigest&&ownerEnvironment(identity)==='production'&&this.runtime().catalog?.digest===runtime.catalog?.digest&&this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST===policyDigest;
+    if(!authorized())unavailable('GEO provider collection unavailable');
+    const catalog=await this.indexCatalog(runtime);
+    const policy=await readGeoPolicy(this.env.EVIDENCE,{identity,seedDigest,policyDigest,catalog});
+    const store=this.dashboardStore(),now=Date.parse(this.now()),catalogDigest=runtime.catalog.digest;
+    if(action==='targets'){
+      await recoverGeoProvider(this.env.EVIDENCE,store,identity,seedDigest,policyDigest,catalogDigest,now,this.transaction,catalog.projects,authorized);
+      return this.transaction(()=>{
+        if(!authorized())unavailable('GEO provider authorization changed');
+        return admitGeoProvider(store,policy,policyDigest,catalog.projects,catalogDigest,runId,now);
+      });
+    }
+    if(action!=='observations')fail('Unknown GEO provider exchange',404);
+    const reservation=this.transaction(()=>{
+      if(!authorized())unavailable('GEO provider authorization changed');
+      return reserveGeoProvider(store,input,runId,identity,seedDigest,policyDigest,catalogDigest,now);
+    });
+    if(reservation.existing)return replayGeoProvider(this.env.EVIDENCE,store,identity,seedDigest,input,reservation.existing);
+    await persistGeoProvider(this.env.EVIDENCE,reservation.batch,reservation.digest);
+    return this.transaction(()=>{
+      if(!authorized())unavailable('GEO provider authorization changed');
+      return completeGeoProvider(store,reservation.batch,reservation.digest,catalog.projects,Date.parse(this.now()));
+    });
+  }
+  async geoProviderOwnerRoute(request,runtime){
+    if(!productionSeedMatches(this.env,runtime))return jsonResponse(404,{error:'GEO provider unavailable'});
+    if(request.method!=='GET')return jsonResponse(405,{error:'Use GET'});
+    const url=new URL(request.url),store=this.dashboardStore(),identity=this.env.OWNER_STORE_ID,seedDigest=runtime.productionSeedDigest;
+    if(!url.search)return jsonResponse(200,geoProviderStatus(store,identity,seedDigest));
+    if(url.searchParams.size!==1||!url.searchParams.has('date'))return jsonResponse(400,{error:'Use one GEO provider date'});
+    const batch=await readGeoProviderBatch(this.env.EVIDENCE,store,identity,seedDigest,url.searchParams.get('date'));
+    return jsonResponse(batch?200:404,batch??{error:'GEO provider batch not found'});
+  }
   indexFollowupsEnabled(runtime=this.runtime()){
     return ownerEnvironment(this.env.OWNER_STORE_ID)==='production'&&this.env.SITE_HEALTH_PRODUCTION_INDEX_FOLLOWUPS==='1'&&!!hostedCollectorSeed(this.env,runtime);
   }
@@ -517,6 +553,7 @@ export class DashboardState extends StoreState {
       return jsonResponse(200, { ok: true, service: 'site-health-backend', database: 'available', projection, brandEvidence: 'native-v2', hosting: 'cloudflare' });
     }
     if(url.pathname==='/v1/geo-observatory')return this.geoOwnerRoute(request,runtime,projects);
+    if(url.pathname==='/v1/geo-observatory/provider')return this.geoProviderOwnerRoute(request,runtime);
     if(url.pathname==='/v1/index-followups'){
       if(!productionSeedMatches(this.env,runtime))unavailable('Fixed cohort collection unavailable');
       if(method==='POST'){const result=await this.registerIndexCohort(await readJson(request,128*1024));return jsonResponse(result.created?202:200,result);}

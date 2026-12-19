@@ -1,0 +1,38 @@
+name: Fleet production independent-index GEO
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 5 * * 0'
+
+jobs:
+  collect:
+    if: github.repository == 'sass-maker/app-health' && github.ref == 'refs/heads/main' && vars.FLEET_PRODUCTION_GEO == 'enabled'
+    runs-on: ubuntu-24.04
+    environment: fleet-production
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: fleet-production-collector-geo
+      cancel-in-progress: false
+    env:
+      FLEET_COLLECTOR_ORIGIN: ${{ vars.FLEET_PRODUCTION_COLLECTOR_ORIGIN }}
+      FLEET_COLLECTOR_FAMILY: geo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.20.0'
+      - name: Admit private GEO target panel with GitHub OIDC
+        run: node local/fleet-owner/scripts/github-performance-exchange.mjs targets "$RUNNER_TEMP/fleet-geo-targets.json"
+      - name: Query FreeSerp Global independent index
+        run: node local/fleet-owner/scripts/run-production-geo.mjs "$RUNNER_TEMP/fleet-geo-targets.json" "$RUNNER_TEMP/fleet-geo-observations.json"
+      - name: Publish qualified independent-index observations with GitHub OIDC
+        run: |
+          file="$RUNNER_TEMP/fleet-geo-observations.json"
+          [[ -f "$file" ]] || exit 0
+          node local/fleet-owner/scripts/github-performance-exchange.mjs observations "$file"
