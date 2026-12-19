@@ -1,8 +1,12 @@
 export const jsonResponse = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
-export async function readJson(request, maxBytes = 32 * 1024) {
+export async function readJson(request, maxBytes = 32 * 1024, { requireBody = false } = {}) {
   const length = request.headers.get('content-length');
   if (length && (!/^\d+$/.test(length) || Number(length) > maxBytes)) throw Object.assign(new Error('request body too large'), { statusCode: 413 });
-  if (!request.body) return {};
+  const empty = () => {
+    if (requireBody) throw Object.assign(new Error('request body must be valid JSON'), { statusCode: 400 });
+    return {};
+  };
+  if (!request.body) return empty();
   const reader = request.body.getReader(), chunks = []; let size = 0;
   try {
     while (true) {
@@ -12,7 +16,7 @@ export async function readJson(request, maxBytes = 32 * 1024) {
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
-  if (!size) return {};
+  if (!size) return empty();
   const bytes = new Uint8Array(size); let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
   try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }

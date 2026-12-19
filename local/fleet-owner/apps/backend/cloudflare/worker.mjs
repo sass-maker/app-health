@@ -30,6 +30,8 @@ export default {
       catch{console.warn('App Store automatic research scheduling unavailable');}
       try{await env.BRAND.getByName(env.OWNER_STORE_ID).scheduleHostedBrand();}
       catch{console.warn('Hosted brand scheduling unavailable');}
+      if(env.ANALYTICS_SQL){try{await env.DASHBOARD.getByName(env.OWNER_STORE_ID).scheduleHostedSpend();}
+      catch{console.warn('Hosted spend analytics scheduling unavailable');}}
     }
     await syncStagingCollectorFeed(env);
     if(env.SITE_HEALTH_WRITER_ROLE==='active'&&ownerEnvironment(env.OWNER_STORE_ID)==='production'&&(env.SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST||env.SITE_HEALTH_PRODUCTION_WEEKLY_IMPORT_DIGEST)){

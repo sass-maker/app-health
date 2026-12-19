@@ -9,6 +9,16 @@ import { commitOwnerWorkspaceRecord } from '../../../cloudflare/owner-workspaces
 import { DurableObject,WorkerEntrypoint } from 'cloudflare:workers';
 export { FleetOwnerMcp,FleetProductionRead } from '../../../cloudflare/worker.mjs';
 export class DashboardState extends Dashboard {
+  constructor(ctx,env){
+    const binding=env.TEST_SPEND_ANALYTICS==='1'?{query:async ({query,params})=>{
+      const key='test-spend-query-count',previous=await env.EVIDENCE.get(key);
+      await env.EVIDENCE.put(key,String(Number(previous?await previous.text():0)+1));
+      const start=Date.parse(params.start),count=Math.floor((Date.parse(params.end)-start)/86_400_000)+1;
+      const data=Array.from({length:count},(_,index)=>({day:new Date(start+index*86_400_000).toISOString().slice(0,10),...(query.includes('workersInvocations')?{requests:index?0:8_000_000,cpuMs:index?0:130_000_000.25}:{reads:index?0:6_000_000_000,writes:index?0:12_000_000})}));
+      return {rows:data.length,data};
+    }}:undefined;
+    super(ctx,binding?{...env,ANALYTICS_SQL:binding}:env);
+  }
   activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
   now(){return this.readOnlyDashboardStore()?.getMetadata('test:clock')?.value??super.now();}
   async scheduleJobs(){this.scheduleCalls=(this.scheduleCalls??0)+1;if(this.env.TEST_PARK_BACKGROUND_ALARMS==='1')throw new Error('Unexpected scheduler initialization during named MCP read');if(this.dashboardStore()?.getMetadata('test:fail-schedule')?.value){this.dashboardStore().setMetadata('test:fail-schedule',false);throw new Error('Synthetic scheduling failure');}if(this.dashboardStore()?.getMetadata('test:pause')?.value){await this.ctx.storage.deleteAlarm();return;}return super.scheduleJobs();}

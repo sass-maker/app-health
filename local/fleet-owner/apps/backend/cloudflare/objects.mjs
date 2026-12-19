@@ -13,6 +13,7 @@ import { SqlDashboardStore } from '../lib/dashboard-backend/store-core.mjs';
 import { HostedBrandEvidenceStore,HostedBrandCadence } from './brand-cadence.mjs';
 import { apiModelObservations } from '../lib/dashboard-backend/api-model-evidence.mjs';
 import { hostedWeeklyReport,refreshWeekly,refreshCampaigns } from './hosted-derived.mjs';
+import { hostedSpendSnapshot,refreshHostedSpend } from './hosted-spend.mjs';
 import { SqlAppStoreStore } from '../lib/app-store/store-core.mjs';
 import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
 import { createBrandEvidenceRoutes } from '../lib/brand-evidence/routes-core.mjs';
@@ -483,6 +484,12 @@ export class DashboardState extends StoreState {
     };
     this.#derivedPending=operation().finally(()=>{this.#derivedPending=null;});return this.#derivedPending;
   }
+  async scheduleHostedSpend(){
+    if(!this.activeWriter()||ownerEnvironment(this.env.OWNER_STORE_ID)!=='production')return false;
+    const seedDigest=this.runtime().productionSeedDigest;
+    const authorized=()=>this.activeWriter()&&this.runtime().productionSeedDigest===seedDigest;
+    return refreshHostedSpend({binding:this.env.ANALYTICS_SQL,store:this.dashboardStore(),seedDigest,now:this.now(),clock:()=>this.now(),authorized});
+  }
   // Named owner MCP binding only. Inputs cannot select a store, a route, or
   // persistence mode. This method never runs collectors or writes checkpoints.
   async ownerMcpRead(tool,input){
@@ -614,6 +621,16 @@ export class DashboardState extends StoreState {
       if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!productionSeedMatches(this.env,runtime)||!this.env.SITE_HEALTH_PRODUCTION_WEEKLY_IMPORT_DIGEST)unavailable('Hosted weekly review unavailable');
       const report=await hostedWeeklyReport(this.env,runtime,this.dashboardStore(),url.searchParams.get('week'));return jsonResponse(report?200:404,report??{error:'Weekly review not found'});
     }
+    if((method==='GET'&&url.pathname==='/v1/spend')||(method==='POST'&&url.pathname==='/v1/spend/refresh')){
+      if(method==='POST'){
+        if(!this.activeWriter()||ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!this.env.ANALYTICS_SQL)unavailable('Hosted spend analytics unavailable');
+        const input=await readJson(request,1024,{requireBody:true});
+        if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length)fail('Refresh accepts an empty JSON object');
+        await this.scheduleHostedSpend();
+      }
+      const baseline=(await readEvidence(this.env.EVIDENCE,runtime.spend,'spend')).payload;
+      return jsonResponse(200,hostedSpendSnapshot({store:this.dashboardStore(),baseline,seedDigest:runtime.productionSeedDigest,now:this.now(),bindingAvailable:typeof this.env.ANALYTICS_SQL?.query==='function'}));
+    }
     const projections = this.dashboardStore().rebuildProjections({projects,persistCheckpoint:this.activeWriter()});
     const readiness = url.pathname.match(/^\/v1\/readiness\/([^/]+)$/);
     if (method === 'PUT' && readiness) return jsonResponse(200, saveReadiness(this.dashboardStore(), decodeURIComponent(readiness[1]), await readJson(request, 28*1024), this.now(), projects));
@@ -628,7 +645,6 @@ export class DashboardState extends StoreState {
       return jsonResponse(200, url.searchParams.get('summary') === '1' ? { siteHealth: ui.siteHealth ? { total: ui.siteHealth.total, current: ui.siteHealth.current, stale: ui.siteHealth.stale } : null } : ui);
     }
     if (url.pathname === '/v1/capabilities') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.capabilities, 'capabilities')).payload);
-    if (url.pathname === '/v1/spend') return jsonResponse(200, (await readEvidence(this.env.EVIDENCE, runtime.spend, 'spend')).payload);
     const baseline = (await readEvidence(this.env.EVIDENCE, runtime?.dashboard, 'dashboard')).payload;
     let payload = runtime.stagingSeedDigest || runtime.productionSeedDigest ? overlayStagingObservations(this.dashboardStore(), baseline, this.now(),this.env.SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST,projects,this.env.SITE_HEALTH_PRODUCTION_GEO_PROVIDER) : baseline;
     if(runtime.productionSeedDigest&&url.pathname==='/v1/outcomes/search')payload=overlayHostedCohorts(payload,this.dashboardStore(),await this.indexCatalog(runtime),this.indexFollowupsEnabled(runtime));

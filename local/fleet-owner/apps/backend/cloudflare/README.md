@@ -43,7 +43,7 @@ configured; provisioned Access, routes, bindings and retention remain operator w
 | Owner authentication | Shared Access JWT rule; private assets/API/R2 denial; exact Origin/JSON/body bounds | Provisioned owner Access and real hosted denial/recovery proof |
 | Readiness, projects, collections | Existing projection/save rules on DO SQL | Real complete catalog build and route/page acceptance |
 | Six outcome reads | Existing bounded outcome/freshness contracts from immutable evidence | Qualified live acquisition/publication and attributed native artifact references |
-| UI Library, capabilities, spend, Clarity | Independent typed reads; full shared Clarity projection with TTL/receipts | Actual catalog/evidence migration and live provider proof |
+| UI Library, capabilities, spend, Clarity | Independent typed reads; full shared Clarity projection with TTL/receipts; production daily account usage estimates | Actual catalog/evidence migration and live provider proof |
 | Brand profile/prompts/growth/actions/drafts | Existing project-scoped business routes and storage | Durable resumable AI/community/brief runner; scheduled work |
 | App Store | Existing Apple HTTP and AI proposal routes; durable allowances/cache | Real credential-binding qualification (synthetic Worker provider fixtures are covered) |
 | Metric jobs | Durable batching, fenced publication, bounded retry, prefill and daily/three-day HTTP schedules | Other acquisition/import backends, cloud control recovery and live credential qualification |
@@ -570,6 +570,36 @@ Owner `GET /v1/geo-observatory` returns the current policy and accepted batch in
 `GET /v1/geo-observatory?date=YYYY-MM-DD` returns the exact qualified evidence recorded for that date.
 This import records an explicitly observed organic-search panel. It does not schedule external searches or
 substitute brand API model checks for the historical consumer-assistant AI-awareness panel.
+
+### Hosted account spend analytics
+
+Add `"analytics": { "binding": "ANALYTICS_SQL" }` to the private production
+Worker configuration using Wrangler 4.145.0 or later. This is Cloudflare's
+native read-only Analytics SQL binding, scoped to the Worker's own account.
+It requires no new credentials or storage resources. Leave staging unbound.
+
+The active production writer admits at most one attempt per UTC day, before
+issuing two fixed account-wide queries for daily Workers invocations/CPU and
+D1 row reads/writes. The first run requests the current UTC month; later runs
+refresh the last partial day onward. Both responses must contain each
+completed requested day in order (up to 31 days), so expired source retention
+or missing days cannot silently shrink the reported monthly estimate. The
+open UTC day is included only if both sources report it; otherwise the estimate
+ends at yesterday and exposes that coverage end. The existing
+hourly trigger initiates the first due attempt. The authenticated owner may
+also request `POST /v1/spend/refresh` using the same writer and same-origin
+JSON boundary and daily reservation. Reads of `/v1/spend` issue no SQL
+analytics requests, and failed or interrupted attempts wait until the next
+UTC day. Durable metadata retains daily observations, the latest attempt, the
+last good result and the previous month's last observation. The immutable
+imported spend evidence remains available as historical evidence in the seed.
+
+The returned sampled usage, limits, and estimated covered Workers/D1 row
+charges use standard Workers Paid rates. The estimates exclude storage, R2,
+Durable Objects, Vectorize, other products, tax and credits. The binding does
+not supply billing invoices or Turso usage. Those monetary values remain
+unknown. A failed run identifies retained readings as stale, and a new
+calendar month suppresses the previous month's estimate until collected.
 
 ### Fleet Social usage aggregate
 
