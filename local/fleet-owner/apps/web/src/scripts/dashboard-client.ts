@@ -1542,7 +1542,7 @@ function spendPanel(
         value: spend.alert?.severity ?? (spend.state === "not-collected" ? "Not collected" : "None"),
         detail: [
           ...(spend.alert?.reasons ?? []).map((reason: JsonRecord) => reason.detail),
-          spend.latestAttempt?.startedAt ? `Latest attempt ${spend.latestAttempt.startedAt.slice(0, 16).replace("T", " ")} UTC` : null,
+          spend.latestAttempt?.startedAt ? `Latest attempt ${spend.latestAttempt.state === "unavailable" ? "failed or interrupted" : spend.latestAttempt.state} · ${spend.latestAttempt.startedAt.slice(0, 16).replace("T", " ")} UTC` : null,
         ].filter(Boolean).join(" · ") || undefined,
       },
     ],

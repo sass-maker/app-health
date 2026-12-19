@@ -66,6 +66,8 @@ test('hosted production spend updates through the durable writer and owner reads
   assert.equal((await f.api('/v1/spend')).body.state,'not-collected');
   assert.equal((await f.mf.dispatchFetch(origin+'/api/dashboard/v1/spend/refresh',{method:'POST',headers:{origin,'content-type':'application/json'},body:'{}'})).status,401);
   assert.equal((await f.api('/v1/spend/refresh','{',true)).status,400);
+  assert.equal((await f.api('/v1/spend/refresh','',true)).status,400);
+  assert.equal((await f.api('/v1/spend/refresh',null,true)).status,400);
   assert.equal((await f.api('/v1/spend/refresh',{extra:'x'.repeat(2048)})).status,413);
   assert.equal((await f.api('/v1/spend/refresh',{family:'other'})).status,400);
   assert.equal(await f.bucket.get('test-spend-query-count'),null);

@@ -111,7 +111,7 @@ export function hostedSpendSnapshot({ store, baseline, seedDigest, now, bindingA
   const lastGood = record?.lastGood;
   const currentMonth = lastGood?.period?.start === monthStart(now);
   const attempt = record?.attempt?.date?.slice(0,7) === now.slice(0,7) ? record.attempt : null;
-  const recentRunning = attempt?.state === 'running' && Date.parse(now) - Date.parse(attempt.startedAt) < 15 * 60 * 1000;
+  const recentRunning = attempt?.state === 'running' && attempt.date === now.slice(0,10) && Date.parse(now) - Date.parse(attempt.startedAt) < 15 * 60 * 1000;
   const failed = attempt?.state === 'unavailable' || attempt?.state === 'running' && !recentRunning;
   const refreshMessage = !bindingAvailable ? 'Cloudflare Analytics SQL binding is unavailable.'
     : !attempt ? 'Current UTC month analytics have not yet been collected.'

@@ -624,7 +624,7 @@ export class DashboardState extends StoreState {
     if((method==='GET'&&url.pathname==='/v1/spend')||(method==='POST'&&url.pathname==='/v1/spend/refresh')){
       if(method==='POST'){
         if(!this.activeWriter()||ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||!this.env.ANALYTICS_SQL)unavailable('Hosted spend analytics unavailable');
-        const input=await readJson(request,1024);
+        const input=await readJson(request,1024,{requireBody:true});
         if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length)fail('Refresh accepts an empty JSON object');
         await this.scheduleHostedSpend();
       }

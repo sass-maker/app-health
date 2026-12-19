@@ -128,6 +128,7 @@ test('a prior day query finishing after midnight cannot consume the next day bud
   const blocked=new Promise(resolve=>{release=resolve;}),original=f.binding.query;
   f.binding.query=async request=>{if(request.params.end===time)await blocked;return original(request);};
   const old=f.refresh({now:time,clock:()=>time});time='2026-12-20T00:01:00.000Z';
+  assert.equal(f.read({now:time}).latestAttempt.state,'unavailable');
   f.binding.query=original;
   assert.equal(await f.refresh({now:time,clock:()=>time}),true);
   release();assert.equal(await old,false);
