@@ -32,18 +32,30 @@ export function PaymentRoutingEditor({
   return (
     <div className="space-y-3 rounded-lg border p-3">
       <LabeledSelect
+        triggerClassName="max-w-full data-[size=default]:h-auto whitespace-normal text-left"
         label="Payment routing"
         value={routing}
         onValueChange={(value) => setRouting(value as typeof routing)}
         options={[
-          { value: 'exclusive', label: 'whole account · this environment' },
-          { value: 'products', label: 'product allowlists · whole transaction' },
+          {
+            value: 'exclusive',
+            label:
+              connection.provider === 'dodo' ? 'whole brand' : 'whole account · this environment',
+          },
+          {
+            value: 'products',
+            label:
+              connection.provider === 'dodo'
+                ? 'by product'
+                : 'product allowlists · whole transaction',
+          },
         ]}
       />
       <p className="text-xs leading-5 text-muted-foreground">
-        Every product in a cart must identify one destination. Mixed, unmapped or unavailable
-        product evidence stays unresolved. Existing payment assignments and their refunds keep their
-        original destination.
+        {routing === 'exclusive' && connection.provider === 'dodo'
+          ? 'New payments for this brand go to this environment.'
+          : 'Every product in a cart must identify one destination. Mixed, unmapped or unavailable product evidence stays unresolved.'}{' '}
+        Existing payment assignments and their refunds keep their original destination.
       </p>
       {routing === 'products' ? (
         <>
@@ -55,6 +67,7 @@ export function PaymentRoutingEditor({
               onChange={(event) => setProduct(event.target.value)}
             />
             <LabeledSelect
+              triggerClassName="max-w-full data-[size=default]:h-auto whitespace-normal text-left"
               label="Product destination"
               value={destination}
               onValueChange={setDestination}

@@ -8,7 +8,7 @@ import {
 } from './payment-provider-model.js';
 
 export function publicConnection(row: ConnectionRow, rules: PaymentConnection['rules'] = []) {
-  const { cipher: _cipher, workspace_id: _workspace, ...safe } = row;
+  const { cipher: _cipher, dodo_business_id: _business, workspace_id: _workspace, ...safe } = row;
   return PaymentConnection.parse({
     ...safe,
     rules,
@@ -38,7 +38,11 @@ export function publicJob(row: JobRow) {
 }
 export async function connectionRow(db: D1DatabaseLike, id: string): Promise<ConnectionRow> {
   const row = await db
-    .prepare('SELECT * FROM payment_connections WHERE id=?')
+    .prepare(
+      `SELECT c.*, b.account_id AS dodo_business_id FROM payment_connections c
+      LEFT JOIN dodo_brand_connections d ON d.connection_id=c.id
+      LEFT JOIN payment_connections b ON b.id=d.business_connection_id WHERE c.id=?`,
+    )
     .bind(id)
     .first<ConnectionRow>();
   if (!row) throw new ProviderError('payment_connection_not_found', 404);

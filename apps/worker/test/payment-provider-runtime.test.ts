@@ -144,3 +144,35 @@ it('guards the same financial transaction with the winning routing assignment, l
       .first(),
   ).toMatchObject({ n: 0 });
 });
+
+it('atomically registers sibling Dodo brands and rolls back duplicate and cross-workspace links in D1', async () => {
+  const a = providerFixture('dodo'),
+    b = providerFixture('dodo', 'second');
+  try {
+    const primary = await createProviderConnection({ ...a.runtime, db }, 'legacy', a.input);
+    const runtime = { ...b.runtime, db };
+    await expect(createProviderConnection(runtime, 'another', b.input)).rejects.toThrow('reserved');
+    const add = () => createProviderConnection(runtime, 'legacy', b.input);
+    const attempts = await Promise.allSettled([add(), add()]);
+    expect(attempts.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    const child = await db
+      .prepare('SELECT connection_id FROM dodo_brand_connections WHERE business_connection_id=?')
+      .bind(primary.id)
+      .first<{ connection_id: string }>();
+    const c = await connectionRow(db, child!.connection_id);
+    expect(c.dodo_business_id).toBe(a.account);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM payment_connections').first()).toMatchObject(
+      { n: 2 },
+    );
+    const session = providerSession(c, b.credentials, b.runtime.fetcher);
+    expect(await processProviderResource(db, session, 'payment', 'pay_1')).toMatchObject({
+      recorded: 1,
+    });
+    expect(await db.prepare('SELECT account_id FROM payment_facts').first()).toEqual({
+      account_id: c.account_id,
+    });
+  } finally {
+    a.sqlite.close();
+    b.sqlite.close();
+  }
+});
