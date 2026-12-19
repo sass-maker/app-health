@@ -1,6 +1,29 @@
 type OperationsHealth =
   'healthy' | 'failing' | 'degraded' | 'unknown' | 'running' | 'attention' | 'unavailable';
 type OperationsFreshness = 'current' | 'stale' | 'missing';
+type LocalCiStatus = 'passed' | 'failed' | 'stale' | 'unverified';
+interface LocalCiQualification {
+  checkedAt: string;
+  status: LocalCiStatus;
+}
+export function localMcpSummary(
+  qualification: LocalCiQualification | undefined,
+  now: number,
+  maximumAgeMs: number,
+): string {
+  const prefix = 'Device-local adapter · runtime unmeasured.';
+  if (!qualification) return `${prefix} CI fixture qualification has not been collected.`;
+  const checkedAt = Date.parse(qualification.checkedAt);
+  const status =
+    now - checkedAt > maximumAgeMs || checkedAt > now + 60_000 ? 'stale' : qualification.status;
+  const verdict = {
+    passed: 'passed at observed main revision',
+    failed: 'failed at observed main revision',
+    stale: 'stale or from a different revision',
+    unverified: 'unverified',
+  }[status];
+  return `${prefix} CI fixture qualification: ${verdict}. Checked ${qualification.checkedAt}.`;
+}
 interface OperationsProject {
   id: string;
   name: string;
@@ -30,6 +53,7 @@ export interface OperationsFeed {
   limitations: string;
   evidenceUrl?: string;
   maximumAgeMs?: number;
+  localQualification?: LocalCiQualification;
 }
 export interface OperationsObservation {
   id: string;
@@ -97,6 +121,16 @@ function validFamily(value: unknown): value is OperationsFamily {
     typeof value.connected === 'boolean'
   );
 }
+function validLocalCi(value: unknown): value is LocalCiQualification {
+  return (
+    record(value) &&
+    Object.keys(value).sort().join(',') === 'checkedAt,status' &&
+    typeof value.checkedAt === 'string' &&
+    Number.isFinite(Date.parse(value.checkedAt)) &&
+    new Date(value.checkedAt).toISOString() === value.checkedAt &&
+    ['passed', 'failed', 'stale', 'unverified'].includes(String(value.status))
+  );
+}
 function validFeed(value: unknown): value is OperationsFeed {
   return (
     record(value) &&
@@ -116,6 +150,14 @@ function validFeed(value: unknown): value is OperationsFeed {
     health.includes(String(value.health)) &&
     freshness.includes(String(value.freshness)) &&
     safeUrl(value.evidenceUrl) &&
+    (value.localQualification === undefined ||
+      (value.familyId === 'mcp-health' &&
+        typeof value.id === 'string' &&
+        value.id.startsWith('mcp:local:') &&
+        value.observedAt === null &&
+        value.freshness === 'missing' &&
+        value.health === 'unavailable' &&
+        validLocalCi(value.localQualification))) &&
     (value.maximumAgeMs === undefined ||
       (typeof value.maximumAgeMs === 'number' &&
         value.maximumAgeMs >= 60_000 &&
@@ -187,6 +229,7 @@ function publicFeed(feed: OperationsFeed): OperationsFeed {
     limitations,
     evidenceUrl,
     maximumAgeMs,
+    localQualification,
   } = feed;
   return {
     id,
@@ -203,6 +246,14 @@ function publicFeed(feed: OperationsFeed): OperationsFeed {
     limitations,
     ...(evidenceUrl ? { evidenceUrl } : {}),
     ...(maximumAgeMs ? { maximumAgeMs } : {}),
+    ...(localQualification
+      ? {
+          localQualification: {
+            status: localQualification.status,
+            checkedAt: localQualification.checkedAt,
+          },
+        }
+      : {}),
   };
 }
 function publicObservation(entry: OperationsObservation): OperationsObservation {
@@ -267,6 +318,13 @@ export function currentOperationsSnapshot(
           : now - Date.parse(timestamp) > maximum || Date.parse(timestamp) > now + 300_000
             ? 'stale'
             : feed.freshness;
+      if (feed.localQualification) {
+        return {
+          ...feed,
+          freshness,
+          summary: localMcpSummary(feed.localQualification, now, maximum),
+        };
+      }
       if (feed.familyId === 'mcp-health' && freshness === 'stale') {
         if (!observedFeeds.has(feed.id)) {
           observations.push({

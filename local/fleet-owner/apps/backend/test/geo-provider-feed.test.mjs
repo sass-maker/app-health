@@ -420,6 +420,16 @@ test('Tavily v2 recovers proven positive listing and category relevance without 
   const category = newBatch.observations.find(row => row.query === 'meaningful hobby discovery planner');
   assert.equal(category.class, 'C');
   assert.deepEqual(category.results.map(row => row.plausible), [true, true, false]);
+  const invalidMode = structuredClone(newBatch);
+  for (const kind of ['brand', 'exact-domain']) {
+    const target = newSource.targets.find(row => row.kind === kind);
+    const row = invalidMode.observations.find(item => item.qid === target.qid);
+    row.attempts = 2;
+    row.retrieval = 'raw-content-requested';
+    assert.throws(() => qualifyGeoProviderBatch(invalidMode, newSource, now), /retrieval mode/);
+    row.attempts = 1;
+    row.retrieval = 'snippet';
+  }
   const newReceipt = await publish(tavilyRichProvider, newBatch);
   assert.equal(newReceipt.observations, 44);
   assert.equal(readRefreshReceipt(store, 'geo-tavily').state, 'failed');
@@ -466,4 +476,28 @@ test('Tavily v2 only enriches insufficient relevance on the same exact query and
   const invalid = structuredClone(batch);
   invalid.observations.find(item => item.qid === target.qid).attempts = 1;
   assert.throws(() => qualifyGeoProviderBatch(invalid, manifest, now), /retrieval mode/);
+});
+
+test('a lone canonical root listing qualifies v2, but a lone issue or pull request does not', () => {
+  const target = admit(storeFixture()).targets[0];
+  for (const url of [target.repositoryUrl, target.repositoryUrl + '/', 'https://' + target.rootDomain + '/']) {
+    const rows = [{ rank: 1, url, plausible: true }];
+    assert.equal(geoProviderClass(target, rows, tavilyProvider), null);
+    assert.equal(geoProviderClass(target, rows, tavilyRichProvider), url.startsWith('https://' + target.rootDomain) ? 'A' : 'B');
+  }
+  for (const path of ['/issues/1', '/pull/2', '/tree/main']) {
+    const listing = { rank: 1, url: target.repositoryUrl + path, plausible: true };
+    assert.equal(geoProviderClass(target, [listing], tavilyRichProvider), null);
+    assert.equal(geoProviderClass(target, [listing, { rank: 2, url: 'https://elsewhere.net/', plausible: true }], tavilyProvider), 'B');
+  }
+});
+
+test('raw proximity windows cannot turn partial word boundaries into matching intent tokens', () => {
+  const target = { ...admit(storeFixture()).targets[2], query: 'meaningful hobby discovery planner' };
+  const hit = { url: 'https://unrelated.net/', title: 'astronomy', snippet: '' };
+  const boundary = 'hobby astronomy'.padEnd(396, ' ') + 'planet';
+  const endBoundary = ' '.repeat(11_700) + 'hobby astronomy'.padEnd(296, ' ') + 'planet';
+  assert.equal(geoProviderPlausible(target, { ...hit, raw_content: boundary }, tavilyRichProvider), false);
+  assert.equal(geoProviderPlausible(target, { ...hit, raw_content: endBoundary }, tavilyRichProvider), false);
+  assert.equal(geoProviderPlausible(target, { ...hit, raw_content: 'hobby astronomy'.padEnd(396, ' ') + 'plan' }, tavilyRichProvider), true);
 });

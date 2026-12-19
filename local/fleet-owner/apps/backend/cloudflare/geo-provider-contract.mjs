@@ -75,11 +75,12 @@ export function tavilyWebResult(value) {
 function ownsRoot(url, target) {
   return url.hostname === target.rootDomain || url.hostname.endsWith('.' + target.rootDomain);
 }
-function isProductListing(url, target) {
+function isProductListing(url, target, canonicalOnly = false) {
   if (url.hostname === 'sassmaker.com' && url.pathname.replace(/\/$/u, '') === '/p/' + target.product) return true;
   if (target.repositoryUrl && url.hostname === 'github.com') {
     const canonical = new URL(target.repositoryUrl).pathname.replace(/\/$/u, '').toLowerCase();
-    return url.pathname.toLowerCase() === canonical || url.pathname.toLowerCase().startsWith(canonical + '/');
+    const path = url.pathname.replace(/\/$/u, '').toLowerCase();
+    return path === canonical || (!canonicalOnly && path.startsWith(canonical + '/'));
   }
   const directories = {
     'launchpadly.co': '/startup/',
@@ -118,9 +119,15 @@ export function geoProviderPlausible(target, hit, provider = geoProvider) {
   if (!enriched || typeof hit.raw_content !== 'string') return false;
   // Rich retry can corroborate relevance in nearby page text. Do not pool unrelated
   // words from distant sections or retain raw page content in evidence.
-  const raw = hit.raw_content.slice(0, 12_000);
-  for (let offset = 0; offset < raw.length; offset += 200) {
-    if (matches(raw.slice(offset, offset + 400))) return true;
+  // Keep one lookahead character to detect a token crossing the evidence cutoff.
+  const raw = hit.raw_content.slice(0, 12_001);
+  const limit = Math.min(raw.length, 12_000);
+  for (let offset = 0; offset < limit; offset += 200) {
+    const end = Math.min(offset + 400, limit);
+    let excerpt = raw.slice(offset, end);
+    if (offset > 0 && /[a-z0-9]/iu.test(raw[offset - 1])) excerpt = excerpt.replace(/^[a-z0-9]+/iu, '');
+    if (end < raw.length && /[a-z0-9]/iu.test(raw[end])) excerpt = excerpt.replace(/[a-z0-9]+$/iu, '');
+    if (matches(excerpt)) return true;
   }
   return false;
 }
@@ -128,7 +135,7 @@ export function geoProviderClass(target, results, provider = geoProvider) {
   const sufficient = results.filter(result => result.plausible).length >= 2;
   if (!sufficient && provider !== tavilyRichProvider) return null;
   if (results.slice(0, 3).some(result => ownsRoot(new URL(result.url), target))) return 'A';
-  if (results.some(result => ownsRoot(new URL(result.url), target) || (result.plausible && isProductListing(new URL(result.url), target)))) return 'B';
+  if (results.some(result => ownsRoot(new URL(result.url), target) || (result.plausible && isProductListing(new URL(result.url), target, !sufficient)))) return 'B';
   return sufficient ? 'C' : null;
 }
 
@@ -180,7 +187,7 @@ function validateObservation(row, target, admittedAt, now, provider) {
   if (!exactKeys(row, keys) || row.product !== target.product || row.qid !== target.qid || row.query !== target.query || ![0, 1, 2].includes(row.attempts) || !iso(row.observedAt) || Date.parse(row.observedAt) < Date.parse(admittedAt) - 60_000 || Date.parse(row.observedAt) > now + 300_000 || !Array.isArray(row.results) || row.results.length > geoProviderSettings.size) fail('Invalid GEO observation');
   if (new TextEncoder().encode(JSON.stringify(row)).length > geoProviderObservationLimit) fail('GEO observation exceeds the evidence limit');
   if (isTavilyProvider(provider) && (row.responseDigest !== null && !validDigest(row.responseDigest) || row.results.length && !validDigest(row.responseDigest) || ['insufficient-results','insufficient-plausible-results'].includes(row.reason)&&!validDigest(row.responseDigest))) fail('Invalid Tavily response digest');
-  if (provider === tavilyRichProvider && (row.attempts === 0 ? row.retrieval !== null : !['snippet', 'raw-content-requested'].includes(row.retrieval) || (row.retrieval === 'raw-content-requested' && row.attempts !== 2))) fail('Invalid Tavily retrieval mode');
+  if (provider === tavilyRichProvider && (row.attempts === 0 ? row.retrieval !== null : !['snippet', 'raw-content-requested'].includes(row.retrieval) || (row.retrieval === 'raw-content-requested' && (row.attempts !== 2 || !['category','problem'].includes(target.kind))))) fail('Invalid Tavily retrieval mode');
   row.results.forEach((result, index) => validateResult(result, target, index, now, provider));
   const unredacted = row.results.filter(result => !result.queryRedacted);
   if (new Set(unredacted.map(result => result.url)).size !== unredacted.length) fail('Duplicate unredacted GEO result URL');

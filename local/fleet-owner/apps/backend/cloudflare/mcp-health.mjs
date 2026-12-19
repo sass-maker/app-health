@@ -1,3 +1,5 @@
+import { localMcpSummary } from '../../../../../packages/contracts/src/operations.ts';
+
 // Connection identities owned by the production MCP monitor. Portfolio membership
 // is always supplied by the current App Health catalog, including on reads.
 const publicChecks = [
@@ -135,9 +137,10 @@ const allowedPaginationSkip = ({ id, skipReason }) =>
   ['pagination', 'first-party-pagination', 'authenticated-pagination'].includes(id) &&
   skipReason === 'pagination_dataset_too_small';
 
-function qualifyLocalCi(rows, receiptAt, now) {
+function qualifyLocalCi(rows, receiptAt, now, identity) {
   if (!Array.isArray(rows) || rows.length !== localCiSources.size) invalid();
   const seen = new Set();
+  const runs = new Map();
   const isSha = (value) => typeof value === 'string' && /^[a-f0-9]{40}$/u.test(value);
   const isRunId = (value) => typeof value === 'string' && /^[1-9][0-9]{0,19}$/u.test(value);
   return rows.map((row) => {
@@ -158,23 +161,17 @@ function qualifyLocalCi(rows, receiptAt, now) {
     const exact = row.sourceRevision !== null && row.sourceRevision === row.runRevision &&
       row.runId !== null && row.step === source[2];
     if ((row.status === 'passed' || row.status === 'failed') && !exact) invalid();
+    if (row.runId !== null) {
+      if (row.repo === 'sass-maker/saas-maker' && row.runId === identity.runId) invalid();
+      const key = `${row.repo}/${row.runId}`;
+      const run = JSON.stringify([row.workflow, row.runRevision]);
+      if (runs.has(key) && runs.get(key) !== run) invalid();
+      runs.set(key, run);
+    }
     seen.add(row.projectId);
     return {projectId:row.projectId, repo:row.repo, workflow:row.workflow, checkedAt:row.checkedAt,
       sourceRevision:row.sourceRevision,runId:row.runId,runRevision:row.runRevision,status:row.status,step:row.step};
   }).sort((a,b)=>a.projectId.localeCompare(b.projectId));
-}
-
-function localCiSummary(row, now) {
-  if (!row) return 'CI fixture qualification has not been collected.';
-  const expired = Date.parse(now) - Date.parse(row.checkedAt) > mcpHealthMaximumAgeMs;
-  const status = expired ? 'stale' : row.status;
-  const verdict = {
-    passed: 'passed at observed main revision',
-    failed: 'failed at observed main revision',
-    stale: 'stale or from a different revision',
-    unverified: 'unverified',
-  }[status];
-  return `CI fixture qualification: ${verdict}. Checked ${row.checkedAt}.`;
 }
 
 export function qualifyMcpHealth(input, identity, now = new Date().toISOString()) {
@@ -255,7 +252,7 @@ export function qualifyMcpHealth(input, identity, now = new Date().toISOString()
     runAttempt: input.runAttempt,
     sourceRevision: input.sourceRevision,
     ...(Object.hasOwn(input, 'localQualification')
-      ? { localQualification: qualifyLocalCi(input.localQualification, input.checkedAt, now) }
+      ? { localQualification: qualifyLocalCi(input.localQualification, input.checkedAt, now, identity) }
       : {}),
   };
 }
@@ -355,7 +352,8 @@ export function mcpHealthRows(receipt, activeIds, now) {
       freshness: 'missing',
       health: 'unavailable',
       checks: [],
-      summary: `Device-local adapter · runtime unmeasured. ${localCiSummary(qualification, now)}`,
+      summary: localMcpSummary(qualification, Date.parse(now), mcpHealthMaximumAgeMs),
+      ...(qualification ? { localQualification: { status: qualification.status, checkedAt: qualification.checkedAt } } : {}),
       limitations: 'CI qualifies the adapter source and fixture execution. Actual device-local runtime is unmeasured.',
       ...(qualification?.runId ? { evidenceUrl: `https://github.com/${qualification.repo}/actions/runs/${qualification.runId}` } : {}),
     });

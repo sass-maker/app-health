@@ -135,8 +135,8 @@ test('qualifies cloud CI evidence for local adapters without claiming device run
     ['techdata','High-Signal-App/techdata','ci.yml','Run pnpm run test'],
     ['domain-inbox','sass-maker/fleet-mail','ci.yml','Run pnpm test'],
   ];
-  const localQualification=entries.map(([projectId,repo,workflow,step])=>({
-    projectId,repo,workflow,step,checkedAt,sourceRevision:'a'.repeat(40),runRevision:'a'.repeat(40),runId:'123456789',status:'passed'
+  const localQualification=entries.map(([projectId,repo,workflow,step],index)=>({
+    projectId,repo,workflow,step,checkedAt,sourceRevision:'a'.repeat(40),runRevision:'a'.repeat(40),runId:String(123456789+index),status:'passed'
   }));
   localQualification[8]={...localQualification[8],runRevision:'b'.repeat(40),status:'stale'};
   const qualified=qualifyMcpHealth(raw(passed,{localQualification}),identity,now);
@@ -149,8 +149,25 @@ test('qualifies cloud CI evidence for local adapters without claiming device run
   assert.match(rows.find(row=>row.id==='mcp:local:anchor').summary,/stale or from a different revision/);
   const aged=mcpHealthRows(qualified,['codevetter'],new Date(Date.parse(checkedAt)+37*3_600_000).toISOString());
   assert.match(aged.find(row=>row.id==='mcp:local:codevetter').summary,/CI fixture qualification: stale/);
+  const catalog = { projects: ['codevetter','anchor'].map(id => ({ id, name:id, lifecycle: { status:'active' }, purpose: { audience:'internal' }, classification: { kind:'web' } })) };
+  const snapshot=readOperationsSnapshot(buildOperationsSnapshot({catalog,mcpHealth:rows,now}));
+  const snapshotLocal=snapshot.feeds.find(row=>row.id==='mcp:local:codevetter');
+  assert.deepEqual(snapshotLocal.localQualification,{status:'passed',checkedAt});
+  const future=Date.parse(checkedAt)+37*3_600_000;
+  const agedSnapshot=currentOperationsSnapshot(snapshot,future);
+  const agedLocal=agedSnapshot.feeds.find(row=>row.id==='mcp:local:codevetter');
+  assert.match(agedLocal.summary,/CI fixture qualification: stale/);
+  assert.equal(agedLocal.health,'unavailable');assert.equal(agedLocal.freshness,'missing');
+  assert.ok(!agedSnapshot.observations.some(row=>row.feedId===agedLocal.id));
+  assert.throws(()=>readOperationsSnapshot({...snapshot,feeds:snapshot.feeds.map(row=>row.id===snapshotLocal.id?{...row,localQualification:{status:'wrong',checkedAt}}:row)}),/Invalid operations snapshot/);
+  const contradictoryRun = localQualification.map(row=>row.projectId==='daddyrad'
+    ? {...row,runId:localQualification[4].runId} : row);
+  const ownMonitorRun = localQualification.map(row=>row.projectId==='free-ai'
+    ? {...row,runId:identity.runId} : row);
   const invalidRows=[
     localQualification.slice(1),
+    contradictoryRun,
+    ownMonitorRun,
     [{...localQualification[0],repo:'untrusted/repo'},...localQualification.slice(1)],
     [{...localQualification[0],runRevision:'b'.repeat(40)},...localQualification.slice(1)],
     [{...localQualification[0],step:'Different workflow step'},...localQualification.slice(1)],
