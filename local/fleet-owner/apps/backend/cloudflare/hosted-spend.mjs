@@ -91,26 +91,34 @@ export async function refreshHostedSpend({ binding, store, seedDigest, now, auth
 // The imported snapshot stays immutable. A new billing month never carries
 // the old month's estimated subtotal forward as though it were current.
 export function hostedSpendSnapshot({ store, baseline, seedDigest, now }) {
-  const record = store.getMetadata(key)?.value;
-  if (!seedDigest || record?.seedDigest !== seedDigest) return baseline;
-  const lastGood = record.lastGood;
+  if (!seedDigest) return baseline;
+  const stored = store.getMetadata(key)?.value;
+  const record = stored?.seedDigest === seedDigest ? stored : null;
+  const lastGood = record?.lastGood;
   const currentMonth = lastGood?.period?.start === monthStart(now);
+  const attempt = record?.attempt?.date?.slice(0,7) === now.slice(0,7) ? record.attempt : null;
+  const recentRunning = attempt?.state === 'running' && Date.parse(now) - Date.parse(attempt.startedAt) < 15 * 60 * 1000;
+  const failed = attempt?.state === 'unavailable' || attempt?.state === 'running' && !recentRunning;
+  const refreshMessage = !attempt ? 'Current UTC month analytics have not yet been collected.'
+    : recentRunning ? 'Cloudflare analytics refresh is running.'
+    : failed ? 'Latest Cloudflare analytics refresh did not complete successfully.'
+    : 'Actual billing and additional charges have not been collected.';
   const cloudflare = currentMonth ? lastGood : {
     provider: 'cloudflare', spendState: 'unknown', evidenceStatus: 'unavailable', costs: [], estimatedCosts: [], quotas: [],
-    evidenceGaps: ['No successful Cloudflare analytics collection for the current UTC month.'],
+    evidenceGaps: ['No successful Cloudflare analytics collection for the current UTC month.', refreshMessage],
   };
   const otherProviders = (baseline.providers ?? []).filter(provider => provider.provider !== 'cloudflare').map(provider => ({
     provider: provider.provider, spendState: 'unknown', evidenceStatus: 'unavailable', costs: [], quotas: [],
     evidenceGaps: ['No recurring hosted billing evidence for this provider. Historical evidence is retained.'],
   }));
-  const stale = currentMonth && (record.attempt.state !== 'succeeded' || Date.parse(now) - Date.parse(lastGood.observedAt) > 36 * 60 * 60 * 1000);
+  const stale = currentMonth && (failed || Date.parse(now) - Date.parse(lastGood.observedAt) > 36 * 60 * 60 * 1000);
   return {
-    schemaVersion: 'site-health.spend-snapshot.v1', scope: 'portfolio', state: currentMonth && !stale ? 'partial' : 'unavailable',
-    observedAt: currentMonth ? lastGood.observedAt : null, runId: `hosted-spend:${record.attempt.startedAt}`,
-    historicalObservedAt: baseline.observedAt ?? null, latestAttempt: record.attempt,
+    schemaVersion: 'site-health.spend-snapshot.v1', scope: 'portfolio', state: currentMonth && !stale ? 'partial' : attempt ? 'unavailable' : 'not-collected',
+    observedAt: currentMonth ? lastGood.observedAt : null, runId: attempt ? `hosted-spend:${attempt.startedAt}` : null,
+    historicalObservedAt: baseline.observedAt ?? null, latestAttempt: attempt,
     providers: [{ ...cloudflare, ...(stale ? { evidenceStatus: 'stale' } : {}) }, ...otherProviders],
     alert: { severity: 'warning', reasons: [
-      { provider: 'cloudflare', detail: stale ? 'Last good monthly analytics retained after missed or unsuccessful refresh.' : 'Actual billing and additional charges have not been collected.' },
+      { provider: 'cloudflare', detail: stale ? 'Last good monthly analytics retained after missed or unsuccessful refresh.' : refreshMessage },
     ] },
   };
 }

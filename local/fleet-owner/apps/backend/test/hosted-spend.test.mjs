@@ -30,7 +30,9 @@ function fixture() {
 
 test('daily native account analytics produces bounded estimates without inventing invoice costs', async () => {
   const f = fixture();
-  assert.deepEqual(f.read(), baseline);
+  const initial=f.read();assert.equal(initial.state,'not-collected');assert.equal(initial.observedAt,null);
+  assert.equal(initial.historicalObservedAt,baseline.observedAt);assert.deepEqual(initial.providers[1].costs,[]);
+  assert.deepEqual(f.read({seedDigest:null}),baseline);
   assert.equal(await f.refresh(), true);
   const snapshot = f.read();
   assert.equal(snapshot.observedAt, now);
@@ -99,6 +101,17 @@ test('concurrent scheduled attempt and restart cannot amplify queries', async ()
   assert.equal(f.writes(), 2);
 });
 
+test('a healthy current reading remains visible during refresh, while abandoned attempts become stale',async()=>{
+  const f=fixture();await f.refresh();
+  const original=f.binding.query;let release;const blocked=new Promise(resolve=>{release=resolve;});
+  f.binding.query=async request=>{await blocked;return original(request);};
+  const next='2026-12-20T15:00:00.000Z',pending=f.refresh({now:next});
+  const running=f.read({now:next});assert.equal(running.state,'partial');assert.equal(running.latestAttempt.state,'running');
+  assert.match(running.alert.reasons[0].detail,/running/u);
+  const abandoned=f.read({now:'2026-12-20T15:16:00.000Z'});assert.equal(abandoned.state,'unavailable');assert.equal(abandoned.providers[0].evidenceStatus,'stale');
+  release();await pending;
+});
+
 test('failed or malformed query retains last good data; month rollover never reports old charges', async () => {
   const f = fixture();
   await f.refresh();
@@ -116,6 +129,9 @@ test('failed or malformed query retains last good data; month rollover never rep
   assert.equal(newMonth.observedAt, null);
   assert.deepEqual(newMonth.providers[0].estimatedCosts, []);
   assert.deepEqual(newMonth.providers[0].quotas, []);
+  assert.equal(newMonth.state,'not-collected');assert.match(newMonth.alert.reasons[0].detail,/not yet/u);
+  await f.refresh({now:'2027-01-01T12:00:00.000Z'});
+  assert.match(f.read({now:'2027-01-01T13:00:00.000Z'}).alert.reasons[0].detail,/did not complete/u);
 });
 
 test('disabled binding and writer, stale seed and mid-query authorization loss fail closed', async () => {
@@ -129,5 +145,6 @@ test('disabled binding and writer, stale seed and mid-query authorization loss f
   assert.equal(await f.refresh({ authorized: () => allowed }), false);
   assert.equal(f.calls.length, 1);
   assert.equal(f.read().latestAttempt.state, 'running');
-  assert.deepEqual(f.read({ seedDigest: 'b'.repeat(64) }), baseline);
+  assert.equal(f.read({ seedDigest: 'b'.repeat(64) }).state,'not-collected');
+  assert.deepEqual(f.read({ seedDigest: 'b'.repeat(64) }).providers[1].costs,[]);
 });

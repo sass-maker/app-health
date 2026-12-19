@@ -1539,15 +1539,15 @@ function spendPanel(
       {
         label: "Alert",
         value: spend.alert?.severity ?? (spend.state === "not-collected" ? "Not collected" : "None"),
-        detail: (spend.alert?.reasons ?? [])
-          .map((reason: JsonRecord) => reason.detail)
-          .filter(Boolean)
-          .join(" · ") || undefined,
+        detail: [
+          ...(spend.alert?.reasons ?? []).map((reason: JsonRecord) => reason.detail),
+          spend.latestAttempt?.startedAt ? `Latest attempt ${spend.latestAttempt.startedAt.slice(0, 16).replace("T", " ")} UTC` : null,
+        ].filter(Boolean).join(" · ") || undefined,
       },
     ],
     [
       "Cloudflare and Turso report account-wide usage. Observed charges and estimated covered charges are shown separately.",
-      ...providers.flatMap((provider: JsonRecord) => provider.estimatedCosts?.length ? provider.evidenceGaps ?? [] : []),
+      ...providers.flatMap((provider: JsonRecord) => provider.provider === "cloudflare" ? provider.evidenceGaps ?? [] : []),
     ].join(" "),
   );
 }

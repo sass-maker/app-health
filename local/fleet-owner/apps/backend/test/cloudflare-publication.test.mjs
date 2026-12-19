@@ -63,7 +63,7 @@ async function harness({projects=[project('fixture')],role='active',token=true,s
 }
 test('hosted production spend updates through the durable writer and owner reads never query provider',async()=>{
  const f=await harness({production:true,spendAnalytics:true});try{
-  assert.equal((await f.api('/v1/spend')).body.state,'not-measured');
+  assert.equal((await f.api('/v1/spend')).body.state,'not-collected');
   assert.equal(await f.rpc('scheduleHostedSpend'),true);
   const current=(await f.api('/v1/spend')).body;
   assert.equal(current.state,'partial');
