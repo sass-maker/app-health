@@ -152,7 +152,7 @@ function qualifyLocalCi(rows, receiptAt, now, identity) {
         (row.sourceRevision !== null && !isSha(row.sourceRevision)) ||
         (row.runRevision !== null && !isSha(row.runRevision)) ||
         (row.runId !== null && !isRunId(row.runId)) ||
-        (row.runRevision !== null && row.runId === null) ||
+        ((row.runId === null) !== (row.runRevision === null)) ||
         (row.step !== null && row.runId === null) ||
         typeof row.checkedAt !== 'string' || !Number.isFinite(Date.parse(row.checkedAt)) ||
         new Date(row.checkedAt).toISOString() !== row.checkedAt ||
@@ -257,6 +257,25 @@ export function qualifyMcpHealth(input, identity, now = new Date().toISOString()
   };
 }
 
+function receiptCiIdentities(receipt) {
+  const identities = new Map([
+    [`sass-maker/saas-maker/${receipt.runId}`, ['mcp-production-monitor.yml', receipt.sourceRevision]],
+  ]);
+  for (const row of receipt.localQualification ?? []) {
+    if (row.runId !== null) identities.set(`${row.repo}/${row.runId}`, [row.workflow, row.runRevision]);
+  }
+  return identities;
+}
+
+function ciIdentityConflict(previous, receipt) {
+  const known = receiptCiIdentities(previous);
+  for (const [key, [workflow, revision]] of receiptCiIdentities(receipt)) {
+    const identity = known.get(key);
+    if (identity && (identity[0] !== workflow || identity[1] !== revision)) return true;
+  }
+  return false;
+}
+
 export function mcpHealthPublication(previous, receipt, seedDigest) {
   const next = { seedDigest, receipt };
   if (!previous || previous.seedDigest !== seedDigest) return { state: 'accepted', next };
@@ -270,6 +289,7 @@ export function mcpHealthPublication(previous, receipt, seedDigest) {
   )
     return { state: 'conflict' };
   if (Date.parse(last.checkedAt) >= Date.parse(receipt.checkedAt)) return { state: 'conflict' };
+  if (ciIdentityConflict(last, receipt)) return { state: 'conflict' };
   return { state: 'accepted', next };
 }
 

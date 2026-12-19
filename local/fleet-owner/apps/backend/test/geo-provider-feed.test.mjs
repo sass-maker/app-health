@@ -500,4 +500,39 @@ test('raw proximity windows cannot turn partial word boundaries into matching in
   assert.equal(geoProviderPlausible(target, { ...hit, raw_content: boundary }, tavilyRichProvider), false);
   assert.equal(geoProviderPlausible(target, { ...hit, raw_content: endBoundary }, tavilyRichProvider), false);
   assert.equal(geoProviderPlausible(target, { ...hit, raw_content: 'hobby astronomy'.padEnd(396, ' ') + 'plan' }, tavilyRichProvider), true);
+  for (const content of ['hobby astronomy'.padEnd(396, ' ') + 'planİng', ' '.repeat(11_700) + 'hobby astronomy'.padEnd(296, ' ') + 'planİng']) {
+    assert.equal(geoProviderPlausible(target, { ...hit, raw_content: content }, tavilyRichProvider), false);
+  }
+});
+
+
+test('title and snippet metadata never manufacture a complete token or skip a necessary retry', async () => {
+  for (const [field, limit] of [['title', 300], ['content', 1800]]) {
+    const manifest = admitGeoProvider(storeFixture(), policy, policyDigest, projects, catalogDigest, '124:1', now, tavilyRichProvider);
+    const target = manifest.targets.find(row => row.kind === 'category');
+    target.query = 'meaningful hobby discovery planner';
+    const calls = [];
+    const partial = 'hobby astronomy'.padEnd(limit - 4, ' ') + 'planet';
+    const complete = 'hobby astronomy'.padEnd(limit - 4, ' ') + 'plan';
+    const hit = { url: 'https://unrelated.net/', title: '', snippet: '' };
+    const metadataKey = field === 'content' ? 'snippet' : field;
+    assert.equal(geoProviderPlausible(target, { ...hit, [metadataKey]: partial }, tavilyRichProvider), false);
+    assert.equal(geoProviderPlausible(target, { ...hit, [metadataKey]: complete }, tavilyRichProvider), true);
+    const batch = await collectGeoProvider(manifest, { apiKey: 'fixture', now: () => at, pause: async () => {}, fetcher: async (_address, options) => {
+      const body = JSON.parse(options.body);
+      const current = manifest.targets.find(row => row.query === body.query);
+      calls.push({ query: body.query, raw: body.include_raw_content });
+      const results = current === target ? [
+        { url: 'https://competitor.net/hobby-planner', title: 'Hobby planning', content: '', score: 0.9 },
+        { url: 'https://unrelated.net/', title: '', content: '', [field]: partial, score: 0.8 },
+      ] : [0, 1].map(index => ({ url: 'https://' + current.rootDomain + '/' + index, title: current.query, content: current.query, score: 0.9 }));
+      return Response.json({ query: body.query, usage: { credits: 1 }, results });
+    } });
+    const reading = batch.observations.find(row => row.qid === target.qid);
+    assert.equal(reading.class, null);
+    assert.equal(reading.reason, 'insufficient-plausible-results');
+    assert.equal(reading.retrieval, 'raw-content-requested');
+    assert.equal(batch.observations.filter(row => row.class !== null).length, 43);
+    assert.deepEqual(calls.filter(call => call.query === target.query).map(call => call.raw), [false, 'text']);
+  }
 });

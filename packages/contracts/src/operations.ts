@@ -132,6 +132,18 @@ function validLocalCi(value: unknown): value is LocalCiQualification {
     ['passed', 'failed', 'stale', 'unverified'].includes(value.status)
   );
 }
+function validLocalCiFeed(value: Record<string, unknown>): boolean {
+  if (value.localQualification === undefined) return true;
+  return (
+    value.familyId === 'mcp-health' &&
+    typeof value.id === 'string' &&
+    value.id.startsWith('mcp:local:') &&
+    value.observedAt === null &&
+    value.freshness === 'missing' &&
+    value.health === 'unavailable' &&
+    validLocalCi(value.localQualification)
+  );
+}
 function validFeed(value: unknown): value is OperationsFeed {
   return (
     record(value) &&
@@ -151,14 +163,7 @@ function validFeed(value: unknown): value is OperationsFeed {
     health.includes(String(value.health)) &&
     freshness.includes(String(value.freshness)) &&
     safeUrl(value.evidenceUrl) &&
-    (value.localQualification === undefined ||
-      (value.familyId === 'mcp-health' &&
-        typeof value.id === 'string' &&
-        value.id.startsWith('mcp:local:') &&
-        value.observedAt === null &&
-        value.freshness === 'missing' &&
-        value.health === 'unavailable' &&
-        validLocalCi(value.localQualification))) &&
+    validLocalCiFeed(value) &&
     (value.maximumAgeMs === undefined ||
       (typeof value.maximumAgeMs === 'number' &&
         value.maximumAgeMs >= 60_000 &&

@@ -162,6 +162,23 @@ test('qualifies cloud CI evidence for local adapters without claiming device run
   for (const status of ['wrong', ['passed']]) {
     assert.throws(()=>readOperationsSnapshot({...snapshot,feeds:snapshot.feeds.map(row=>row.id===snapshotLocal.id?{...row,localQualification:{status,checkedAt}}:row)}),/Invalid operations snapshot/);
   }
+  const seedDigest='d'.repeat(64);
+  const previous=mcpHealthPublication(null,qualified,seedDigest).next;
+  const laterIdentity={...identity,runId:'50469068620'};
+  const later=(rows)=>qualifyMcpHealth(raw(passed,{...laterIdentity,checkedAt:now,localQualification:rows.map(row=>({...row,checkedAt:now}))}),laterIdentity,now);
+  assert.equal(mcpHealthPublication(previous,later(localQualification),seedDigest).state,'accepted');
+  const reusedOldMonitor=localQualification.map(row=>row.projectId==='free-ai'?{...row,runId:identity.runId}:row);
+  assert.equal(mcpHealthPublication(previous,later(reusedOldMonitor),seedDigest).state,'conflict');
+  const reusedKnownRun=localQualification.map(row=>row.projectId==='daddyrad'
+    ? {...row,runId:localQualification[4].runId}
+    : row.projectId==='free-ai'?{...row,runId:'1234567999'}:row);
+  assert.equal(mcpHealthPublication(previous,later(reusedKnownRun),seedDigest).state,'conflict');
+  const revisedKnownRun=localQualification.map(row=>row.projectId==='codevetter'
+    ? {...row,runRevision:'c'.repeat(40),sourceRevision:'c'.repeat(40)}:row);
+  assert.equal(mcpHealthPublication(previous,later(revisedKnownRun),seedDigest).state,'conflict');
+  assert.equal(mcpHealthPublication(previous,later(revisedKnownRun),'e'.repeat(64)).state,'accepted');
+  const priorClaimsNewMonitor=qualifyMcpHealth(raw(passed,{localQualification:localQualification.map(row=>row.projectId==='free-ai'?{...row,runId:laterIdentity.runId}:row)}),identity,now);
+  assert.equal(mcpHealthPublication({seedDigest,receipt:priorClaimsNewMonitor},later(localQualification),seedDigest).state,'conflict');
   const contradictoryRun = localQualification.map(row=>row.projectId==='daddyrad'
     ? {...row,runId:localQualification[4].runId} : row);
   const ownMonitorRun = localQualification.map(row=>row.projectId==='free-ai'
@@ -170,6 +187,7 @@ test('qualifies cloud CI evidence for local adapters without claiming device run
     localQualification.slice(1),
     contradictoryRun,
     ownMonitorRun,
+    [{...localQualification[0],status:'unverified',runRevision:null,step:null},...localQualification.slice(1)],
     [{...localQualification[0],repo:'untrusted/repo'},...localQualification.slice(1)],
     [{...localQualification[0],runRevision:'b'.repeat(40)},...localQualification.slice(1)],
     [{...localQualification[0],step:'Different workflow step'},...localQualification.slice(1)],

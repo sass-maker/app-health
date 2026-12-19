@@ -93,17 +93,30 @@ function isProductListing(url, target, canonicalOnly = false) {
   const slug = url.pathname.replace(/\/$/u, '').slice(prefix.length);
   return url.pathname.startsWith(prefix) && [target.product, target.rootDomain.split('.')[0]].includes(slug);
 }
+// Slice already-lowercased text using the same ASCII token boundaries as words().
+function completeTokenWindow(text, offset, end) {
+  let excerpt = text.slice(offset, end);
+  if (offset > 0 && /[a-z0-9]/u.test(text[offset - 1])) excerpt = excerpt.replace(/^[a-z0-9]+/u, '');
+  if (end < text.length && /[a-z0-9]/u.test(text[end])) excerpt = excerpt.replace(/[a-z0-9]+$/u, '');
+  return excerpt;
+}
+function boundedMetadata(value, limit, enriched) {
+  const text = String(value ?? '');
+  if (!enriched) return text.slice(0, limit);
+  const normalized = text.slice(0, limit + 1).toLowerCase();
+  return completeTokenWindow(normalized, 0, limit);
+}
 export function geoProviderPlausible(target, hit, provider = geoProvider) {
   const url = new URL(geoResultUrl(hit.url));
   if (ownsRoot(url, target) || isProductListing(url, target)) return true;
-  const text = [url.hostname, url.pathname, String(hit.title ?? '').slice(0, 300), String(hit.snippet ?? '').slice(0, 1800)].join(' ');
+  const enriched = provider === tavilyRichProvider;
+  const text = [url.hostname, url.pathname, boundedMetadata(hit.title, 300, enriched), boundedMetadata(hit.snippet, 1800, enriched)].join(' ');
   if (target.kind === 'exact-domain') {
     return text.toLowerCase().split(/[^a-z0-9.-]+/u).some(part => part === target.rootDomain || part.endsWith('.' + target.rootDomain));
   }
   if (target.kind === 'brand') {
     return target.brandNames.some(name => compact(text).includes(name));
   }
-  const enriched = provider === tavilyRichProvider;
   const queryWords = words(target.query, enriched);
   if (enriched && queryWords.size > 2) {
     for (const modifier of genericIntentModifiers) queryWords.delete(modifier);
@@ -120,14 +133,11 @@ export function geoProviderPlausible(target, hit, provider = geoProvider) {
   // Rich retry can corroborate relevance in nearby page text. Do not pool unrelated
   // words from distant sections or retain raw page content in evidence.
   // Keep one lookahead character to detect a token crossing the evidence cutoff.
-  const raw = hit.raw_content.slice(0, 12_001);
+  const raw = hit.raw_content.slice(0, 12_001).toLowerCase();
   const limit = Math.min(raw.length, 12_000);
   for (let offset = 0; offset < limit; offset += 200) {
     const end = Math.min(offset + 400, limit);
-    let excerpt = raw.slice(offset, end);
-    if (offset > 0 && /[a-z0-9]/iu.test(raw[offset - 1])) excerpt = excerpt.replace(/^[a-z0-9]+/iu, '');
-    if (end < raw.length && /[a-z0-9]/iu.test(raw[end])) excerpt = excerpt.replace(/[a-z0-9]+$/iu, '');
-    if (matches(excerpt)) return true;
+    if (matches(completeTokenWindow(raw, offset, end))) return true;
   }
   return false;
 }
