@@ -582,8 +582,10 @@ The active production writer admits at most one attempt per UTC day, before
 issuing two fixed account-wide queries for daily Workers invocations/CPU and
 D1 row reads/writes. The first run requests the current UTC month; later runs
 refresh the last partial day onward. Both responses must contain each
-requested day in order (up to 31 days), so expired source retention or missing
-days cannot silently shrink the reported monthly estimate. The existing
+completed requested day in order (up to 31 days), so expired source retention
+or missing days cannot silently shrink the reported monthly estimate. The
+open UTC day is included only if both sources report it; otherwise the estimate
+ends at yesterday and exposes that coverage end. The existing
 hourly trigger initiates the first due attempt. The authenticated owner may
 also request `POST /v1/spend/refresh` using the same writer and same-origin
 JSON boundary and daily reservation. Reads of `/v1/spend` issue no SQL

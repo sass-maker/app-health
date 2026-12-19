@@ -77,6 +77,23 @@ test('later daily runs refresh only the previous partial day onward, retain comp
   assert.deepEqual(f.read({now:later}).providers[0].quotas,previous.providers[0].quotas);
 });
 
+test('a missing open-day source publishes through yesterday without fabricating open-day counts',async()=>{
+  const f=fixture();
+  f.binding.query=async request=>{
+    const response=request.query.includes('workersInvocations')
+      ? dailyRows(request,{requests:100,cpuMs:200},{requests:5,cpuMs:6})
+      : dailyRows(request,{reads:300,writes:400},{reads:7,writes:8});
+    if(request.query.includes('d1BackendRequest')){response.data.pop();response.rows--;}
+    return response;
+  };
+  const first='2027-01-01T00:05:00.000Z';assert.equal(await f.refresh({now:first}),false);
+  const second='2027-01-02T00:05:00.000Z';assert.equal(await f.refresh({now:second}),true);
+  const snapshot=f.read({now:second});assert.equal(snapshot.providers[0].period.end,'2027-01-01T23:59:59.999Z');
+  assert.deepEqual(snapshot.providers[0].quotas.map(row=>row.used),[100,200,300,400]);
+  assert.equal(snapshot.providers[0].estimatedCosts.reduce((sum,row)=>sum+row.amountUsd,0),5);
+  assert.equal(await f.refresh({now:'2027-01-02T12:00:00.000Z'}),false);
+});
+
 test('success in the next month preserves the previous month snapshot with its original evidence time',async()=>{
   const f=fixture();await f.refresh();const previous=f.read();
   const nextMonth='2027-01-01T15:00:00.000Z';
@@ -141,10 +158,17 @@ test('disabled binding and writer, stale seed and mid-query authorization loss f
   assert.equal(f.writes(), 0);
   assert.equal(f.calls.length, 0);
   let allowed = true;
-  f.binding.query = async request => { f.calls.push(request); allowed = false; return { rows: 1, data: [{ requests: 0, cpuMs: 0 }] }; };
+  f.binding.query = async request => { f.calls.push(request); allowed = false; return dailyRows(request,{requests:0,cpuMs:0},{requests:0,cpuMs:0}); };
   assert.equal(await f.refresh({ authorized: () => allowed }), false);
   assert.equal(f.calls.length, 1);
   assert.equal(f.read().latestAttempt.state, 'running');
   assert.equal(f.read({ seedDigest: 'b'.repeat(64) }).state,'not-collected');
   assert.deepEqual(f.read({ seedDigest: 'b'.repeat(64) }).providers[1].costs,[]);
+});
+
+test('authorization loss during a valid D1 response suppresses publication',async()=>{
+  const f=fixture();const original=f.binding.query;let allowed=true;
+  f.binding.query=async request=>{const response=await original(request);if(request.query.includes('d1BackendRequest'))allowed=false;return response;};
+  assert.equal(await f.refresh({authorized:()=>allowed}),false);
+  assert.equal(f.calls.length,2);assert.equal(f.writes(),1);assert.equal(f.read().observedAt,null);
 });

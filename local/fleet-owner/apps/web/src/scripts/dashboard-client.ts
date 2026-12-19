@@ -1508,6 +1508,7 @@ function spendPanel(
     .filter((quota: JsonRecord) => typeof quota.percent === "number" && Number.isFinite(quota.percent))
     .sort((left: JsonRecord, right: JsonRecord) => Number(right.percent) - Number(left.percent))[0];
   const staleEstimate = providers.some((provider: JsonRecord) => provider.estimatedCosts?.length && provider.evidenceStatus === "stale");
+  const estimateThrough = providers.find((provider: JsonRecord) => provider.estimatedCosts?.length)?.period?.end;
   return outcomePanel(
     "Infrastructure spend",
     spend.unavailable ? "unavailable" : spend.state ?? "not-collected",
@@ -1523,7 +1524,7 @@ function spendPanel(
       ...(estimates.length ? [{
         label: "Estimated covered charges",
         value: money(estimates),
-        detail: `${staleEstimate ? "Last good · " : ""}Cloudflare monthly analytics · Workers and D1 rows only`,
+        detail: `${staleEstimate ? "Last good · " : ""}Assumed $5 base + Workers and D1 row overages${estimateThrough ? ` · through ${estimateThrough.slice(0, 16).replace("T", " ")} UTC` : ""}`,
       }] : []),
       {
         label: "Providers",

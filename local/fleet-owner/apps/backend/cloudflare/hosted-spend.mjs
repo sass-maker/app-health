@@ -29,7 +29,10 @@ function monthStart(now) { return `${now.slice(0, 7)}-01T00:00:00.000Z`; }
 async function query(binding, sql, params, fields) {
   const response = await binding.query({ query: sql, params });
   const count = Math.floor(Date.parse(params.end.slice(0,10)) / day - Date.parse(params.start) / day) + 1;
-  if (count < 1 || count > 31 || response?.rows !== count || !Array.isArray(response.data) || response.data.length !== count) throw Error('Incomplete daily analytics');
+  // The open UTC day may not have emitted a row yet. Every completed day
+  // must be present; otherwise we cannot tell an idle day from expired data.
+  if (count < 1 || count > 31 || !Array.isArray(response?.data) || response.rows !== response.data.length
+    || ![count-1,count].includes(response.rows)) throw Error('Incomplete daily analytics');
   return response.data.map((row,index) => {
     const date = new Date(Date.parse(params.start) + index * day).toISOString().slice(0,10);
     if (row?.day !== date) throw Error('Incomplete daily analytics');
@@ -37,7 +40,7 @@ async function query(binding, sql, params, fields) {
   });
 }
 
-function observation(now, values) {
+function observation(now, through, values) {
   const quotas = metrics.map((metric, index) => ({ metric: metric.metric, unit: metric.unit, limit: metric.limit,
     used: values[index], percent: values[index] / metric.limit * 100 }));
   const estimatedCosts = metrics.map((metric, index) => ({ label: metric.metric,
@@ -45,9 +48,9 @@ function observation(now, values) {
     basis: 'Estimated usage above standard Workers Paid allowance' }));
   return {
     provider: 'cloudflare', spendState: 'unknown', evidenceStatus: 'partial', confidence: 'medium',
-    observedAt: now, period: { start: monthStart(now), end: now },
+    observedAt: now, period: { start: monthStart(now), end: through },
     costs: [], estimatedCosts: [{ label: 'Workers Paid base', amountUsd: 5, basis: 'Assumed standard Workers Paid monthly plan' }, ...estimatedCosts], quotas,
-    evidenceGaps: ['Sampled Cloudflare SQL analytics can differ from billing counters. Estimated charges cover Workers requests and CPU plus D1 rows only, using standard paid plan rates. Storage, Durable Objects, Vectorize, R2, other products, invoice fees, credits and taxes are unavailable.'],
+    evidenceGaps: ['Sampled Cloudflare SQL analytics can differ from billing counters. Estimates assume the $5 monthly Workers Paid subscription plus standard overage rates for Workers requests and CPU and D1 rows. Storage, Durable Objects, Vectorize, R2, other products, invoice fees, credits and taxes are unavailable.'],
   };
 }
 
@@ -75,9 +78,13 @@ export async function refreshHostedSpend({ binding, store, seedDigest, now, auth
     const workers = await query(binding, queries.workers, params, ['requests', 'cpuMs']);
     if (!authorized()) return false;
     const d1 = await query(binding, queries.d1, params, ['reads', 'writes']);
-    const nextDays = [...retainedDays.filter(row => row.date < start.slice(0,10)), ...workers.map((row,index) => ({ date:row.date, values:[...row.values,...d1[index].values] }))];
+    // Include the partial current date only when both sources returned it.
+    const paired = workers.slice(0,Math.min(workers.length,d1.length));
+    const nextDays = [...retainedDays.filter(row => row.date < start.slice(0,10)), ...paired.map((row,index) => ({ date:row.date, values:[...row.values,...d1[index].values] }))];
+    if (!nextDays.length) throw Error('Current month analytics not yet available');
+    const through = nextDays.at(-1).date === now.slice(0,10) ? now : new Date(Date.parse(now.slice(0,10))-1).toISOString();
     const totals = nextDays.reduce((sums,row) => sums.map((total,index) => nonnegative(total + row.values[index])), [0,0,0,0]);
-    lastGood = observation(now, totals);
+    lastGood = observation(now, through, totals);
     daily = nextDays;
     state = 'succeeded';
   } catch { /* Preserve the last good result and expose failed refresh state. */ }
