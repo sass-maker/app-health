@@ -483,6 +483,28 @@ const GEO_CLASS_NOTES: Record<string, string> = {
   C: "absent from page one",
 };
 
+function independentGeo(row: JsonRecord) {
+  return row.hostedImport?.source === "freeserp-global";
+}
+function geoMeasuredTotal(row: JsonRecord) {
+  return independentGeo(row) ? row.coverage?.observed || null : row.queries ?? null;
+}
+function geoClassCount(row: JsonRecord, key: string) {
+  return geoMeasuredTotal(row) === null ? null : numericEvidence(row.classes?.[key]);
+}
+function geoBatchHref(row: JsonRecord) {
+  return `/api/dashboard/v1/geo-observatory${independentGeo(row) ? "/provider" : ""}?date=${encodeURIComponent(row.hostedImport.date)}`;
+}
+const GEO_UNAVAILABLE_NOTES: Record<string, string> = {
+  "provider-unavailable": "Provider unavailable",
+  "invalid-response": "Provider response unavailable",
+  "insufficient-results": "Fewer than two results",
+  "insufficient-plausible-results": "Fewer than two plausible results",
+  "duplicate-result-evidence": "Duplicate ranked URLs; query unmeasured",
+  "provider-rate-limited": "Provider rate-limited; collection paused",
+  "provider-outage": "Provider unavailable; collection paused",
+  "not-attempted-provider-paused": "Not attempted after provider pause",
+};
 function geoQueryLedger(row: JsonRecord) {
   const observations = row.observations ?? [];
   if (!observations.length) {
@@ -494,12 +516,13 @@ function geoQueryLedger(row: JsonRecord) {
   }
   return element("ul", { class: "geo-query-ledger" }, observations.map((item: JsonRecord) => {
     const moved = item.previousClass && item.previousClass !== item.class;
-    return element("li", { class: `geo-query geo-query--${String(item.class).toLowerCase()}` }, [
-      element("span", { class: "geo-query__class", title: GEO_CLASS_NOTES[item.class] ?? "" }, [item.class]),
+    const unavailable = item.class == null;
+    return element("li", { class: `geo-query geo-query--${unavailable ? "unavailable" : String(item.class).toLowerCase()}` }, [
+      element("span", { class: "geo-query__class", title: unavailable ? "Unmeasured" : GEO_CLASS_NOTES[item.class] ?? "" }, [unavailable ? "—" : item.class]),
       element("div", {}, [
         element("strong", {}, [item.query ?? item.qid]),
         element("small", {}, [
-          [item.kind, moved ? `${item.previousClass} → ${item.class}` : item.previousClass ? "unchanged" : "first observation"]
+          [item.kind, unavailable ? GEO_UNAVAILABLE_NOTES[item.reason] ?? "Unmeasured" : moved ? `${item.previousClass} → ${item.class}` : item.previousClass ? "unchanged" : "first observation", independentGeo(row) ? `${item.plausibleCount ?? 0}/${item.resultCount ?? 0} plausible results` : null, independentGeo(row) && item.lastGood ? `last qualified ${item.lastGood.class} ${formatted(item.lastGood.observedAt)}` : null, independentGeo(row) && item.oldestCaptureAt ? `oldest capture ${formatted(item.oldestCaptureAt)}` : null]
             .filter(Boolean)
             .join(" · "),
         ]),
@@ -510,26 +533,27 @@ function geoQueryLedger(row: JsonRecord) {
 
 function geoResult(row: JsonRecord) {
   return element("div", { class: "geo-result" }, [
-    ...(row.hostedImport ? [element("p", { class: "measurement-boundary-note" }, [row.hostedImport.scope==="historical-policy"?"Retained previous-policy web search · ":"Owner-qualified live web search · ", element("a", { href: `/api/dashboard/v1/geo-observatory?date=${encodeURIComponent(row.hostedImport.date)}`, target: "_blank", rel: "noreferrer" }, ["View exact batch and evidence ↗"])])] : []),
-    ...(row.retainedGeo?.hostedImport ? [element("p",{class:"measurement-boundary-note"},["Retained earlier panel · ",element("a",{href:`/api/dashboard/v1/geo-observatory?date=${encodeURIComponent(row.retainedGeo.hostedImport.date)}`,target:"_blank",rel:"noreferrer"},["View previous batch ↗"])])] : []),
+    ...(row.hostedImport ? [element("p", { class: "measurement-boundary-note" }, [independentGeo(row) ? "FreeSerp Global independent-index rankings · " : row.hostedImport.scope==="historical-policy"?"Retained previous-policy web search · ":"Owner-qualified live web search · ", element("a", { href: geoBatchHref(row), target: "_blank", rel: "noreferrer" }, ["View exact batch and evidence ↗"])])] : []),
+    ...(row.retainedGeo?.hostedImport ? [element("p",{class:"measurement-boundary-note"},["Separate owner-qualified web-search panel · ",element("a",{href:geoBatchHref(row.retainedGeo),target:"_blank",rel:"noreferrer"},["View owner-qualified batch ↗"])])] : []),
+    ...(independentGeo(row) ? [element("p",{class:"measurement-boundary-note"},["Live query of a separate search index; underlying captures may be older. This ranking series uses FreeSerp Global.",Number.isFinite(row.medianCaptureAgeDays) ? ` Median underlying capture age: ${row.medianCaptureAgeDays} days.` : "",row.oldestCaptureAt ? ` Oldest returned capture: ${formatted(row.oldestCaptureAt)}.` : ""])] : []),
     ...(row.coverage?.expected > 0 ? [element("p", { class: "measurement-boundary-note" }, [
       `${row.coverage.scope === "root-search" ? "Current root panel" : "Legacy panel"}: ${row.coverage.observed}/${row.coverage.expected} queries observed${row.coverage.complete ? " · complete" : " · incomplete; missing queries are unmeasured"}.${row.coverage.legacy?.expected > 0 ? ` Separate legacy coverage: ${row.coverage.legacy.observed}/${row.coverage.legacy.expected}${row.coverage.legacy.observedAt ? ` observed ${formatted(row.coverage.legacy.observedAt)}` : " · never observed"}.` : ""}`,
     ])] : []),
     metricGrid([
-      { label: "Top three (A)", value: countOf(row.classes?.A, row.queries), detail: GEO_CLASS_NOTES.A },
+      { label: "Top three (A)", value: countOf(geoClassCount(row,"A"), geoMeasuredTotal(row)), detail: GEO_CLASS_NOTES.A },
       {
         label: "Page one (A+B)",
         value: countOf(
-          numericEvidence(row.classes?.A) !== null && numericEvidence(row.classes?.B) !== null ? row.classes.A + row.classes.B : null,
-          row.queries,
+          geoClassCount(row,"A") !== null && geoClassCount(row,"B") !== null ? row.classes.A + row.classes.B : null,
+          geoMeasuredTotal(row),
         ),
         detail: GEO_CLASS_NOTES.B,
       },
-      { label: "Absent (C)", value: countOf(row.classes?.C, row.queries), detail: GEO_CLASS_NOTES.C },
+      { label: "Absent (C)", value: countOf(geoClassCount(row,"C"), geoMeasuredTotal(row)), detail: GEO_CLASS_NOTES.C },
       {
         label: "Top-three rate",
         value: value(row.topThree, "%"),
-        detail: row.runCount > 1 ? `${row.runCount} runs of history` : "Baseline run only",
+        detail: independentGeo(row) && !row.coverage?.complete ? "Partial coverage; rate unmeasured" : row.runCount > 1 ? `${row.runCount} runs of history` : "Baseline run only",
       },
     ]),
     geoQueryLedger(row),
@@ -720,7 +744,7 @@ async function renderDomains() {
 // Coverage is the number the whole task exists to make visible: how many surfaces carry a
 // measurement versus how many were never collected. It is stated per section rather than left
 // to be inferred from a list of rows.
-function updateCoverage(slot: string, payload: JsonRecord, missingStates: string[], missingLabel = "not collected") {
+function updateCoverage(slot: string, payload: JsonRecord, missingStates: string[], missingLabel = "not collected", partialStates: string[] = []) {
   const count = document.querySelector<HTMLElement>(`[data-dashboard-count="${slot}"]`);
   const note = document.querySelector<HTMLElement>(`[data-dashboard-coverage="${slot}"]`);
   if (payload.unavailable) {
@@ -730,11 +754,12 @@ function updateCoverage(slot: string, payload: JsonRecord, missingStates: string
   }
   const rows = payload.rows ?? [];
   const missing = rows.filter((row: JsonRecord) => missingStates.includes(String(row.status)));
+  const partial = rows.filter((row: JsonRecord) => partialStates.includes(String(row.status)));
   if (count) count.textContent = String(rows.length - missing.length);
   if (note) {
-    note.textContent = missing.length
+    note.textContent = (missing.length
       ? `${rows.length - missing.length} of ${rows.length} measured · ${missing.length} ${missingLabel}`
-      : `${rows.length} of ${rows.length} measured`;
+      : `${rows.length} of ${rows.length} measured`) + (partial.length ? ` · ${partial.length} partial` : "");
   }
 }
 
@@ -852,19 +877,20 @@ async function renderAiAwareness() {
   const awarenessState = document.querySelector<HTMLElement>("[data-ai-awareness-state]");
   if (awarenessState) awarenessState.textContent = evidenceStateLabel(payload.source);
   if (geo.unavailable) replace("geo-awareness", empty("GEO Observatory unavailable"));
-  else evidenceTable("geo-awareness", geo.rows, "Organic ranking evidence", [
-    { id: "topThreeCount", label: "Top three", value: row => numericEvidence(row.classes?.A), display: row => countOf(row.classes?.A, row.queries) },
-    { id: "pageOneCount", label: "Page one", value: row => numericEvidence(row.classes?.A) !== null && numericEvidence(row.classes?.B) !== null ? row.classes.A + row.classes.B : null, display: row => countOf(numericEvidence(row.classes?.A) !== null && numericEvidence(row.classes?.B) !== null ? row.classes.A + row.classes.B : null, row.queries) },
-    { id: "absent", label: "Absent", value: row => numericEvidence(row.classes?.C), display: row => countOf(row.classes?.C, row.queries) },
+  else evidenceTable("geo-awareness", geo.rows, geo.source?.rootBatch?.source === "freeserp-global" ? "Independent-index ranking evidence" : "Organic ranking evidence", [
+    { id: "topThreeCount", label: "Top three", value: row => geoClassCount(row,"A"), display: row => countOf(geoClassCount(row,"A"), geoMeasuredTotal(row)) },
+    { id: "pageOneCount", label: "Page one", value: row => geoClassCount(row,"A") !== null && geoClassCount(row,"B") !== null ? row.classes.A + row.classes.B : null, display: row => countOf(geoClassCount(row,"A") !== null && geoClassCount(row,"B") !== null ? row.classes.A + row.classes.B : null, geoMeasuredTotal(row)) },
+    { id: "absent", label: "Absent", value: row => geoClassCount(row,"C"), display: row => countOf(geoClassCount(row,"C"), geoMeasuredTotal(row)) },
     signalColumn("topThree", "Top-three rate", "%"),
   ], geoResult);
-  updateCoverage("geo-awareness", geo, ["not-measured", "not-configured"]);
+  updateCoverage("geo-awareness", geo, ["not-measured", "not-configured", "unavailable"], "unmeasured", ["partial"]);
   const rootBatch=geo.source?.rootBatch,rootStatus=document.querySelector<HTMLElement>("[data-geo-root-batch]");
   if(rootStatus){
     rootStatus.hidden=!rootBatch;
     if(rootBatch)rootStatus.replaceChildren(
-      document.createTextNode(`${rootBatch.scope==="historical-policy"?"Retained previous-policy root panel":"Latest qualified root panel"} · ${rootBatch.observations}/${rootBatch.coverage.expected} queries across ${rootBatch.roots} roots · ${rootBatch.date} · ${rootBatch.state} · owner-qualified live web search. `),
-      element("a",{href:`/api/dashboard/v1/geo-observatory?date=${encodeURIComponent(rootBatch.date)}`,target:"_blank",rel:"noreferrer"},["View exact batch ↗"])
+      document.createTextNode(`${rootBatch.source==="freeserp-global"?(rootBatch.observations===0?"Latest FreeSerp Global attempt":"Latest FreeSerp Global panel"):rootBatch.scope==="historical-policy"?"Retained previous-policy root panel":"Latest qualified root panel"} · ${rootBatch.observations}/${rootBatch.coverage.expected} queries across ${rootBatch.roots} roots · ${rootBatch.date} · ${rootBatch.state} · ${rootBatch.source==="freeserp-global"?`FreeSerp Global independent-index rankings${Number.isFinite(rootBatch.medianCaptureAgeDays)?`; median underlying capture age ${rootBatch.medianCaptureAgeDays} days`:""}`:"owner-qualified live web search"}. `),
+      element("a",{href:`/api/dashboard/v1/geo-observatory${rootBatch.source==="freeserp-global"?"/provider":""}?date=${encodeURIComponent(rootBatch.date)}`,target:"_blank",rel:"noreferrer"},["View exact batch ↗"]),
+      ...(rootBatch.ownerRootBatch ? [document.createTextNode(" · Separate owner-qualified web-search panel "+rootBatch.ownerRootBatch.date+" · "),element("a",{href:"/api/dashboard/v1/geo-observatory?date="+encodeURIComponent(rootBatch.ownerRootBatch.date),target:"_blank",rel:"noreferrer"},["View owner-qualified batch ↗"])] : [])
     );
   }
   updateOutcomeTime(payload);
@@ -1660,18 +1686,18 @@ async function renderProject() {
           },
         ], "The seo-audit skill probes the live public surface. A surface with zero failures is audited and clean; a surface with no audit reports no counts at all."),
         outcomePanel("GEO / organic ranking", sourceStatus(geo, geoRow?.status), geoRow?.observedAt, [
-          { label: "Top three (A)", value: sourceValue(geo, countOf(geoRow?.classes?.A, geoRow?.queries)) },
+          { label: "Top three (A)", value: sourceValue(geo, countOf(geoClassCount(geoRow ?? {}, "A"), geoMeasuredTotal(geoRow ?? {}))) },
           { label: "Page one (A+B)", value: sourceValue(geo, countOf(
-            Number.isFinite(Number(geoRow?.classes?.A)) ? Number(geoRow.classes.A) + Number(geoRow.classes.B) : null,
-            geoRow?.queries,
+            geoClassCount(geoRow ?? {}, "A") !== null && geoClassCount(geoRow ?? {}, "B") !== null ? Number(geoRow?.classes.A) + Number(geoRow?.classes.B) : null,
+            geoMeasuredTotal(geoRow ?? {}),
           )) },
-          { label: "Absent (C)", value: sourceValue(geo, countOf(geoRow?.classes?.C, geoRow?.queries)) },
+          { label: "Absent (C)", value: sourceValue(geo, countOf(geoClassCount(geoRow ?? {}, "C"), geoMeasuredTotal(geoRow ?? {}))) },
           {
             label: "Top-three rate",
             value: sourceValue(geo, signalValue(geoRow?.topThree, "%")),
-            detail: geoRow?.runCount > 1 ? `${geoRow.runCount} runs of history` : "Baseline run only",
+            detail: independentGeo(geoRow ?? {}) && !geoRow?.coverage?.complete ? "Partial coverage; rate unmeasured" : geoRow?.runCount > 1 ? `${geoRow.runCount} runs of history` : "Baseline run only",
           },
-        ], "GEO Observatory classes each configured query against the live SERP: A = own domain in the top three, B = partial page-one visibility, C = absent."),
+        ], independentGeo(geoRow ?? {}) ? (`FreeSerp Global independent-index rankings. ${geoRow?.coverage.observed}/${geoRow?.coverage.expected} queries qualified. ${geoRow?.medianCaptureAgeDays == null ? "Underlying capture age unavailable." : "Median underlying capture age " + geoRow.medianCaptureAgeDays + " days."}`) : "GEO Observatory classes each configured query against the live SERP: A = own domain in the top three, B = partial page-one visibility, C = absent."),
         outcomePanel("AI Awareness", sourceStatus(awareness, aiRow?.status), signalTime(aiRow?.mention, aiRow?.recommendation), [
           { label: "Mentioned", value: sourceValue(awareness, signalValue(aiRow?.mention, "%")) },
           { label: "Recommended", value: sourceValue(awareness, signalValue(aiRow?.recommendation, "%")) },

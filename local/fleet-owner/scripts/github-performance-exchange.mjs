@@ -9,7 +9,7 @@ if (!['targets','observations','artifacts'].includes(mode) || !file || originUrl
   throw new Error('Collector exchange needs an exact HTTPS origin, mode and private file');
 }
 const family=process.env.FLEET_COLLECTOR_FAMILY??'performance';
-if(!['performance','domains','search','seo-audit','sitemap-inventory','ui-source'].includes(family))throw new Error('Unknown collector family');
+if(!['performance','domains','search','seo-audit','sitemap-inventory','ui-source','geo'].includes(family))throw new Error('Unknown collector family');
 if(mode==='artifacts'&&(family!=='sitemap-inventory'||!receiptFile))throw new Error('Inventory artifact publication needs a receipt file');
 const method = mode === 'targets' ? 'GET' : 'POST';
 const path = `/_internal/fleet-collectors/${family}/${mode}`;
@@ -49,3 +49,10 @@ if (mode === 'targets') {
 }
 
 if(mode==='artifacts'){const receipt=await response.json();if(!/^[a-f0-9]{64}$/.test(receipt?.digest??''))throw new Error('Invalid artifact publication receipt');await writeFile(receiptFile,JSON.stringify(receipt),{mode:0o600,flag:'wx'});}
+
+if(mode==='observations'&&family==='geo'){
+  const receipt=await response.json();
+  if(receipt?.source!=='freeserp-global'||!(/^[a-f0-9]{64}$/u.test(receipt.digest))||receipt.expected!==44||!Number.isSafeInteger(receipt.observations)||receipt.observations<0||receipt.observations>44)throw Error('Invalid GEO publication receipt');
+  console.log(`GEO provider publication accepted: ${receipt.observations}/${receipt.expected} qualified queries`);
+  if(receipt.observations===0)process.exitCode=2;
+}
