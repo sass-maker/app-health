@@ -3,6 +3,7 @@ import { admitGeoProvider,reserveGeoProvider,persistGeoProvider,completeGeoProvi
 import { geoBatchLimit,readGeoPolicy,qualifyGeoBatch,reserveGeoBatch,persistGeoBatch,completeGeoBatch,geoImportStatus,readGeoBatch,replayAcceptedGeoBatch } from './geo-import.mjs';
 import { admitSurfaceRun,prepareCohort,enrollCohort,dueFollowups,reserveFollowup,commitFollowup,hostedCohortSummaries,cohortDetails,overlayHostedCohorts } from './index-followups.mjs';
 import { buildOperationsSnapshot } from '../../../../../scripts/lib/operations-normalize.mjs';
+import { mcpHealthMetadataKey, mcpHealthPublication, mcpHealthRows, qualifyMcpHealth } from './mcp-health.mjs';
 import { projectFleetMetricSummary } from '../../../scripts/readiness-summary.mjs';
 import { isCurrentPortfolioProject as isCurrentBrandProject } from '../lib/dashboard-backend/domain-scope.mjs';
 import { uiSourceMetadataKey,overlayUiSource,hostedUiCoverage,reconcileUiSourceFeed } from './ui-source-feed.mjs';
@@ -160,6 +161,17 @@ export class DashboardState extends StoreState {
       const current=this.dashboardStore().getMetadata(uiSourceMetadataKey)?.value;
       if(current?.attempt?.manifestDigest===manifestDigest&&Date.parse(current.attempt.finishedAt)>=Date.parse(feed.attempt.finishedAt))return false;
       this.dashboardStore().setMetadata(uiSourceMetadataKey,reconcileUiSourceFeed(current,feed),{now:feed.attempt.finishedAt});return true;
+    });
+  }
+  publishMcpHealth(seedDigest,input,identity){
+    return this.transaction(()=>{
+      const runtime=this.runtime();
+      if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||hostedCollectorSeed(this.env,runtime)!==seedDigest||!validDigest(seedDigest))fail('MCP health publication unavailable',403);
+      const receipt=qualifyMcpHealth(input,identity,this.now());
+      const store=this.dashboardStore(),current=store.getMetadata(mcpHealthMetadataKey)?.value;
+      const publication=mcpHealthPublication(current,receipt,seedDigest);
+      if(publication.next)store.setMetadata(mcpHealthMetadataKey,publication.next,{now:receipt.checkedAt});
+      return publication.state;
     });
   }
   async uiSourceProjection(runtime,projects,store=this.dashboardStore()){
@@ -560,7 +572,8 @@ export class DashboardState extends StoreState {
     const weekly=store.getMetadata('cloud:weekly-review-latest')?.value;if(weekly)sources['weekly-review']={state:Date.parse(at)-Date.parse(weekly.generatedAt)<=3_600_000?'fresh':'stale',cadence:'hourly',observedAt:weekly.generatedAt,resultCount:current.length};
     if(!productionWriterActive(this.env,store.getMetadata('cloud:runtime')?.value))unavailable('Fleet production operations unavailable');
     for(const source of Object.values(sources)){if(source.failure)source.failure={message:typeof source.failure.code==='string'&&/^[A-Z0-9_-]{1,80}$/u.test(source.failure.code)?source.failure.code:'Collector evidence unavailable'};}
-    const operations=buildOperationsSnapshot({catalog:{projects:current.map(project=>({id:project.id,name:project.name,lifecycle:project.lifecycle,purpose:{audience:project.audience},classification:{kind:requestedKinds.get(project.id)}}))},siteHealth:{evidence:{generatedAt:at,sources},readiness},now:at});
+    const mcpHealth=store.getMetadata(mcpHealthMetadataKey)?.value;
+    const operations=buildOperationsSnapshot({catalog:{projects:current.map(project=>({id:project.id,name:project.name,lifecycle:project.lifecycle,purpose:{audience:project.audience},classification:{kind:requestedKinds.get(project.id)}}))},siteHealth:{evidence:{generatedAt:at,sources},readiness},mcpHealth:mcpHealthRows(mcpHealth?.seedDigest===runtime.productionSeedDigest?mcpHealth.receipt:null,current.map(({id})=>id),at),now:at});
     return opsProductionLabels(operations);
   }
   async handleRoute(request, runtime, projects, collections = []) {

@@ -20,6 +20,7 @@ import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
 import { AppStoreStore } from '../lib/app-store/store.mjs';
 import { collectorFeedLimit, overlayStagingObservations, qualifiedCollectorFeed } from '../cloudflare/staging-collector-feed.mjs';
 import { collectorAudience, performanceObservationsPath, performanceTargetsPath } from '../cloudflare/github-performance-exchange.mjs';
+import { mcpConnections } from '../cloudflare/mcp-health.mjs';
 import { createWorkspace, SCORE_CATEGORIES } from '../../web/src/features/readiness/scoreboard.ts';
 import { emptyWorkspace } from '../../web/src/features/app-store/domain.ts';
 import { prepareProductionSeed, prepareStagingSeed } from '../cloudflare/staging-seed.mjs';
@@ -708,6 +709,20 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
        mobile:{score:90,lcp:2400,samples:5,lighthouseVersion:'13.0.0'}}]};
    const earlyPost=document=>machineRequest(production,performanceObservationsPath,productionPost,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(document)});
    const metadataWrite=async(action,value)=>production.dispatchFetch('http://localhost/__test',{method:'POST',body:JSON.stringify({binding:'DASHBOARD',name:productionId,method:'test',args:[action,value]})});
+   const mcpPath='/_internal/fleet-collectors/mcp-health/observations',mcpSha='c'.repeat(40);
+   const mcpClaims={sub:'repo:sass-maker/saas-maker:environment:fleet-production-mcp-health',repository:'sass-maker/saas-maker',repository_id:'1167719851',environment:'fleet-production-mcp-health',workflow_ref:'sass-maker/saas-maker/.github/workflows/mcp-production-monitor.yml@refs/heads/main',run_id:'12345',run_attempt:'1',sha:mcpSha};
+   const mcpToken=await githubToken('production','POST',mcpPath,mcpClaims);
+   const mcpChecks=mcpConnections.flatMap(({plugin,required})=>required.map(id=>plugin==='starboard'&&id==='initialize'?{plugin,id,status:'failed',errorCode:'initialize_status_invalid'}:{plugin,id,status:'passed'})).sort((a,b)=>a.plugin.localeCompare(b.plugin)||a.id.localeCompare(b.id));
+   const mcpReceipt={schemaVersion:1,checkedAt:new Date().toISOString(),runId:'12345',runAttempt:1,sourceRevision:mcpSha,
+     checks:mcpChecks,summary:{passed:mcpChecks.length-1,failed:1,skipped:0,total:mcpChecks.length}};
+   const postMcp=(body=mcpReceipt,assertion=mcpToken)=>machineRequest(production,mcpPath,assertion,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+   assert.equal((await postMcp(mcpReceipt,await githubToken('production','POST',mcpPath))).status,401);
+   assert.equal((await postMcp({...mcpReceipt,sourceRevision:'d'.repeat(40)})).status,400);
+   assert.deepEqual(await (await postMcp()).json(),{accepted:true,state:'accepted'});
+   assert.deepEqual(await (await postMcp()).json(),{accepted:true,state:'unchanged'});
+   assert.equal((await postMcp({...mcpReceipt,checks:mcpChecks.map(check=>check.status==='failed'?{...check,errorCode:'request_unavailable'}:check)})).status,409);
+   assert.deepEqual((await (await metadataWrite('readMetadata','cloud:mcp-health')).json()).result.value,{seedDigest:productionSeed.digest,receipt:mcpReceipt});
+   assert.equal((await production.dispatchFetch(origin+mcpPath,{method:'POST'})).status,401);
    const nativeAt=new Date(Date.now()-11*86400000).toISOString();
    assert.equal((await metadataWrite('metadata',{key:'evidence-refresh:psi:portfolio',value:{runId:'native-psi-success',scope:'portfolio',state:'succeeded',lastAttemptAt:nativeAt,lastSuccessAt:nativeAt,finishedAt:nativeAt,resultCount:1}})).status,200);
    const firstRetry={...perfFeed,attemptProjectId:perfFeed.rows[0].projectId,finishedAt:new Date(Date.now()-12*86400000).toISOString(),rows:[]};

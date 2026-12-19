@@ -1,0 +1,296 @@
+// Connection identities owned by the production MCP monitor. Portfolio membership
+// is always supplied by the current App Health catalog, including on reads.
+const publicChecks = [
+  'health',
+  'host-isolation',
+  'initialize',
+  'tools-readonly',
+  'representative-read',
+  'mutation-absence',
+  'pagination',
+];
+const oauthChecks = [
+  'health',
+  'host-isolation',
+  'oauth-challenge',
+  'oauth-resource',
+  'oauth-server',
+];
+const directOAuth = ['direct-oauth-challenge', 'direct-oauth-resource', 'direct-oauth-server'];
+const hosted = (plugin, projectId, name, scope, required) => ({
+  plugin,
+  projectId,
+  name,
+  scope,
+  required,
+});
+export const mcpConnections = [
+  hosted('saas-maker', 'saas-maker', 'SaaS Maker · first-party MCP', 'public', [
+    'first-party-initialize',
+    'first-party-tools-readonly',
+    'first-party-representative-read',
+    'first-party-pagination',
+  ]),
+  hosted('calorie', 'calorie', 'Calorie · account MCP', 'protected', oauthChecks),
+  hosted('anime-list', 'anime-list', 'Anime List · account MCP', 'protected', [
+    ...oauthChecks,
+    'native-public-read',
+  ]),
+  hosted('starboard', 'starboard', 'Starboard · gateway MCP', 'public', publicChecks),
+  hosted('high-signal', 'high-signal', 'High Signal · gateway MCP', 'public', publicChecks),
+  hosted('high-signal-native', 'high-signal', 'High Signal · native MCP', 'public', [
+    'direct-initialize',
+    'direct-tools-read',
+    'direct-representative-read',
+  ]),
+  hosted(
+    'significant-hobbies',
+    'live',
+    'Significant Hobbies · gateway MCP',
+    'public',
+    publicChecks,
+  ),
+  hosted(
+    'swe-interview-prep',
+    'swe-interview-prep',
+    'SWE Interview Prep · account MCP',
+    'protected',
+    oauthChecks,
+  ),
+  hosted('techdata', 'techdata', 'TechData · gateway MCP', 'public', [
+    ...publicChecks,
+    'product-hunt-read',
+    'nomad-read',
+    'podcast-episodes-read',
+    'research-papers-read',
+  ]),
+  hosted('research-papers', 'techdata', 'Research Papers · public MCP', 'public', publicChecks),
+  hosted('anchor', 'anchor', 'Anchor · account MCP', 'protected', directOAuth),
+  hosted('fleet-owner', 'app-health', 'App Health · Fleet owner MCP', 'protected', directOAuth),
+  hosted('app-health-core', 'app-health', 'App Health · workspace MCP', 'protected', [
+    'direct-auth-boundary',
+  ]),
+  hosted('rolepatch', 'rolepatch', 'RolePatch · account MCP', 'protected', [
+    'direct-initialize',
+    'direct-tools-catalog',
+    ...directOAuth,
+  ]),
+  hosted('domain-inbox', 'domain-inbox', 'Fleet Mail · account MCP', 'protected', directOAuth),
+];
+
+// Device-only adapters cannot be exercised by a cloud runner. Their entries
+// convey applicability and remain explicitly unmeasured in this feed.
+export const localMcpConnections = [
+  ['codevetter', 'CodeVetter'],
+  ['pace', 'Pace'],
+  ['posttrainllm', 'PostTrainLLM'],
+  ['fleet-social', 'Fleet Social / Mashup'],
+  ['free-ai', 'Free AI'],
+  ['knowledge-base', 'Knowledge Base'],
+  ['rolepatch', 'RolePatch'],
+  ['app-health', 'App Health'],
+  ['anchor', 'Anchor'],
+  ['meme-lab', 'Meme Lab'],
+  ['nutrition-formula-engine', 'Nutrition Formula Engine'],
+  ['daddyrad', 'DaddyRad / StorageDaddy'],
+  ['techdata', 'TechData'],
+  ['domain-inbox', 'Fleet Mail'],
+];
+
+export const mcpHealthMetadataKey = 'cloud:mcp-health';
+export const mcpHealthLimit = 48 * 1024;
+export const mcpHealthMaximumAgeMs = 36 * 3_600_000;
+
+const record = (value) => value && typeof value === 'object' && !Array.isArray(value);
+const exactKeys = (value, keys) => record(value) && Object.keys(value).sort().join(',') === keys;
+const invalid = () => {
+  throw Object.assign(new Error('Invalid MCP health receipt'), { statusCode: 400 });
+};
+const pluginIds = new Set(mcpConnections.map(({ plugin }) => plugin));
+const requiredChecks = mcpConnections.flatMap(({ plugin, required }) =>
+  required.map((id) => `${plugin}/${id}`),
+);
+const checkId = /^[a-z][a-z0-9-]{0,79}$/u;
+const reason = /^[a-z][a-z0-9_]{0,79}$/u;
+const allowedPaginationSkip = ({ id, skipReason }) =>
+  ['pagination', 'first-party-pagination', 'authenticated-pagination'].includes(id) &&
+  skipReason === 'pagination_dataset_too_small';
+
+export function qualifyMcpHealth(input, identity, now = new Date().toISOString()) {
+  if (
+    !exactKeys(input, 'checkedAt,checks,runAttempt,runId,schemaVersion,sourceRevision,summary') ||
+    input.schemaVersion !== 1 ||
+    !identity ||
+    input.runId !== identity.runId ||
+    input.runAttempt !== identity.runAttempt ||
+    input.sourceRevision !== identity.sourceRevision ||
+    !/^[1-9][0-9]{0,19}$/u.test(input.runId) ||
+    !Number.isSafeInteger(input.runAttempt) ||
+    input.runAttempt < 1 ||
+    input.runAttempt > 999999 ||
+    !/^[a-f0-9]{40}$/u.test(input.sourceRevision) ||
+    typeof input.checkedAt !== 'string' ||
+    !Number.isFinite(Date.parse(input.checkedAt)) ||
+    new Date(input.checkedAt).toISOString() !== input.checkedAt ||
+    Date.parse(input.checkedAt) > Date.parse(now) + 60_000 ||
+    Date.parse(input.checkedAt) < Date.parse(now) - mcpHealthMaximumAgeMs ||
+    !Array.isArray(input.checks) ||
+    input.checks.length < 1 ||
+    input.checks.length > 180
+  )
+    invalid();
+  const seen = new Set();
+  const summary = { passed: 0, failed: 0, skipped: 0, total: input.checks.length };
+  const checks = input.checks
+    .map((row) => {
+      if (
+        !record(row) ||
+        !pluginIds.has(row.plugin) ||
+        typeof row.id !== 'string' ||
+        !checkId.test(row.id) ||
+        !['passed', 'failed', 'skipped'].includes(row.status)
+      )
+        invalid();
+      const field =
+        row.status === 'failed' ? 'errorCode' : row.status === 'skipped' ? 'skipReason' : null;
+      if (
+        !exactKeys(
+          row,
+          field === 'errorCode'
+            ? 'errorCode,id,plugin,status'
+            : field === 'skipReason'
+              ? 'id,plugin,skipReason,status'
+              : 'id,plugin,status',
+        ) ||
+        (field && (typeof row[field] !== 'string' || !reason.test(row[field])))
+      )
+        invalid();
+      const key = `${row.plugin}/${row.id}`;
+      if (seen.has(key)) invalid();
+      seen.add(key);
+      summary[row.status]++;
+      return {
+        plugin: row.plugin,
+        id: row.id,
+        status: row.status,
+        ...(field ? { [field]: row[field] } : {}),
+      };
+    })
+    .sort((a, b) => a.plugin.localeCompare(b.plugin) || a.id.localeCompare(b.id));
+  if (
+    !exactKeys(input.summary, 'failed,passed,skipped,total') ||
+    Object.keys(summary).some((key) => input.summary[key] !== summary[key]) ||
+    requiredChecks.some((key) => !seen.has(key))
+  )
+    invalid();
+  return {
+    schemaVersion: 1,
+    checkedAt: input.checkedAt,
+    checks,
+    summary,
+    runId: input.runId,
+    runAttempt: input.runAttempt,
+    sourceRevision: input.sourceRevision,
+  };
+}
+
+export function mcpHealthPublication(previous, receipt, seedDigest) {
+  const next = { seedDigest, receipt };
+  if (!previous || previous.seedDigest !== seedDigest) return { state: 'accepted', next };
+  const last = previous.receipt;
+  if (last.runId === receipt.runId && last.runAttempt === receipt.runAttempt) {
+    return { state: JSON.stringify(last) === JSON.stringify(receipt) ? 'unchanged' : 'conflict' };
+  }
+  if (
+    BigInt(last.runId) > BigInt(receipt.runId) ||
+    (last.runId === receipt.runId && last.runAttempt > receipt.runAttempt)
+  )
+    return { state: 'conflict' };
+  if (Date.parse(last.checkedAt) >= Date.parse(receipt.checkedAt)) return { state: 'conflict' };
+  return { state: 'accepted', next };
+}
+
+export function mcpHealthRows(receipt, activeIds, now) {
+  const active = new Set(activeIds);
+  const rows = mcpConnections
+    .filter(({ projectId }) => active.has(projectId))
+    .map((connection) => {
+      const checks = receipt?.checks.filter(({ plugin }) => plugin === connection.plugin) ?? [];
+      const missing = connection.required.filter((id) => !checks.some((check) => check.id === id));
+      const failed = checks.filter(({ status }) => status === 'failed');
+      const skipped = checks.filter(({ status }) => status === 'skipped');
+      const passed = checks.length - failed.length - skipped.length;
+      const observedAt = checks.length ? receipt.checkedAt : null;
+      const freshness =
+        observedAt === null
+          ? 'missing'
+          : Date.parse(now) - Date.parse(observedAt) > mcpHealthMaximumAgeMs
+            ? 'stale'
+            : 'current';
+      const skippedRequired = skipped.some(
+        (check) => connection.required.includes(check.id) && !allowedPaginationSkip(check),
+      );
+      const health =
+        freshness === 'missing'
+          ? 'unavailable'
+          : failed.length
+            ? 'failing'
+            : freshness === 'stale' || missing.length || skippedRequired
+              ? 'unknown'
+              : connection.scope === 'protected'
+                ? 'attention'
+                : 'healthy';
+      const limit =
+        connection.scope === 'protected'
+          ? 'Cloud verification covers the protocol and authentication boundary. Signed-in account tool reads are unmeasured.'
+          : 'Scheduled public protocol and bounded read-only checks.';
+      const failureDetails = failed
+        .slice(0, 5)
+        .map(({ id, errorCode }) => `${id}: ${errorCode}`)
+        .join('; ');
+      const summary = [
+        `${passed} passed · ${failed.length} failed · ${skipped.length} skipped.`,
+        missing.length ? `${missing.length} expected checks missing.` : '',
+        skippedRequired ? 'Required checks were skipped without a qualified pagination exemption.' : '',
+        failureDetails,
+        failed.length > 5 ? `${failed.length - 5} more failures in source evidence.` : '',
+      ].filter(Boolean).join(' ');
+      return {
+        id: `mcp:${connection.plugin}`,
+        name: connection.name,
+        projectId: connection.projectId,
+        observedAt,
+        freshness,
+        health,
+        scope: connection.scope,
+        checks,
+        summary: checks.length
+          ? summary
+          : receipt
+            ? 'The latest receipt omitted this connection.'
+            : 'Awaiting first production receipt.',
+        limitations: limit,
+        ...(observedAt
+          ? {
+              evidenceUrl: `https://github.com/sass-maker/saas-maker/actions/runs/${receipt.runId}/attempts/${receipt.runAttempt}`,
+            }
+          : {}),
+      };
+    });
+  for (const [projectId, name] of localMcpConnections) {
+    if (!active.has(projectId)) continue;
+    rows.push({
+      id: `mcp:local:${projectId}`,
+      projectId,
+      name: `${name} · local MCP`,
+      scope: 'local',
+      observedAt: null,
+      freshness: 'missing',
+      health: 'unavailable',
+      checks: [],
+      summary: 'Device-local adapter · runtime unmeasured.',
+      limitations: 'The production runner cannot exercise a device-local stdio or GUI adapter.',
+    });
+  }
+  return rows;
+}

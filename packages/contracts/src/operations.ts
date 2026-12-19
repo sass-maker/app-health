@@ -252,9 +252,11 @@ export function currentOperationsSnapshot(
     'deployments',
     'runners',
   ]);
+  const observations = [...snapshot.observations];
+  const observedFeeds = new Set(observations.map(({ feedId }) => feedId));
   return {
     ...snapshot,
-    feeds: snapshot.feeds.map((feed) => {
+    feeds: snapshot.feeds.map<OperationsFeed>((feed) => {
       const timestamp = collectionBased.has(feed.familyId) ? feed.collectedAt : feed.observedAt;
       const maximum =
         feed.maximumAgeMs ??
@@ -265,7 +267,25 @@ export function currentOperationsSnapshot(
           : now - Date.parse(timestamp) > maximum || Date.parse(timestamp) > now + 300_000
             ? 'stale'
             : feed.freshness;
+      if (feed.familyId === 'mcp-health' && freshness === 'stale') {
+        if (!observedFeeds.has(feed.id)) {
+          observations.push({
+            id: `${feed.id}:finding`,
+            feedId: feed.id,
+            projectId: feed.projectIds.length === 1 ? feed.projectIds[0] : null,
+            scope: 'mcp',
+            severity: 'warning',
+            status: 'unknown',
+            title: feed.name,
+            detail: feed.summary,
+            observedAt: feed.observedAt,
+            ...(feed.evidenceUrl ? { evidenceUrl: feed.evidenceUrl } : {}),
+          });
+        }
+        return { ...feed, freshness, health: feed.health === 'failing' ? 'failing' : 'unknown' };
+      }
       return { ...feed, freshness };
     }),
+    observations,
   };
 }

@@ -6,6 +6,7 @@ import { jsonResponse, readJson } from './http.mjs';
 import { uiSourceExchange } from './ui-source-feed.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { geoProviderBatchLimit } from './geo-provider-contract.mjs';
+import { mcpHealthLimit, qualifyMcpHealth } from './mcp-health.mjs';
 
 const issuer = 'https://token.actions.githubusercontent.com';
 const jwks = createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks`), {
@@ -24,6 +25,10 @@ export const collectorAudience = (origin, method, pathname) => `${origin}${pathn
 
 function lane(identity,family) {
   const tier = ownerEnvironment(identity);
+  if(family==='mcp-health')return tier==='production'?{
+    repository:'sass-maker/saas-maker',repoId:'1167719851',environment:'fleet-production-mcp-health',
+    workflow:`sass-maker/saas-maker/.github/workflows/mcp-production-monitor.yml@${ref}`,
+  }:null;
   if(family==='index-followups')return tier==='production'?{environment:'fleet-production',workflow:`${repository}/.github/workflows/fleet-production-search-console.yml@${ref}`}:null;
   if(family==='geo')return tier==='production'?{environment:'fleet-production',workflow:`${repository}/.github/workflows/fleet-production-geo.yml@${ref}`}:null;
   if(family==='ui-source')return tier==='production'?{environment:'fleet-production',workflow:`${repository}/.github/workflows/fleet-production-ui-source.yml@${ref}`}:null;
@@ -42,10 +47,11 @@ export async function verifyCollectorToken(token, { origin, method, pathname, id
       algorithms: ['RS256'], requiredClaims: ['sub', 'iat', 'nbf', 'exp', 'jti'], clockTolerance,
     });
     const now = Math.floor(Date.now() / 1000);
-    const subjects = [`repo:${repository}:environment:${expected.environment}`,
-      `repo:sass-maker@${ownerId}/app-health@${repoId}:environment:${expected.environment}`];
+    const expectedRepo=expected.repository??repository,expectedRepoId=expected.repoId??repoId;
+    const subjects = [`repo:${expectedRepo}:environment:${expected.environment}`,
+      `repo:sass-maker@${ownerId}/${expectedRepo.split('/')[1]}@${expectedRepoId}:environment:${expected.environment}`];
     const verified=payload.aud === audience && subjects.includes(payload.sub)
-      && payload.repository === repository && payload.repository_id === repoId
+      && payload.repository === expectedRepo && payload.repository_id === expectedRepoId
       && payload.repository_owner === 'sass-maker' && payload.repository_owner_id === ownerId
       && payload.ref === ref && payload.ref_type === 'branch' && payload.environment === expected.environment
       && payload.workflow_ref === expected.workflow && ['schedule', 'workflow_dispatch'].includes(payload.event_name)
@@ -56,6 +62,10 @@ export async function verifyCollectorToken(token, { origin, method, pathname, id
       && payload.nbf <= payload.exp && payload.exp > payload.iat && payload.exp - payload.iat <= tokenLifetime;
     if(family==='index-followups'||family==='geo')return verified&&/^[1-9][0-9]{0,19}$/u.test(payload.run_id??'')&&typeof payload.run_id==='string'&&/^[1-9][0-9]{0,5}$/u.test(payload.run_attempt??'')&&typeof payload.run_attempt==='string'?`${payload.run_id}:${payload.run_attempt}`:false;
     if(family==='ui-source')return verified&&typeof payload.sha==='string'&&/^[a-f0-9]{40}$/.test(payload.sha)?payload.sha:false;
+    if(family==='mcp-health')return verified&&typeof payload.sha==='string'&&/^[a-f0-9]{40}$/u.test(payload.sha)
+      &&typeof payload.run_id==='string'&&/^[1-9][0-9]{0,19}$/u.test(payload.run_id)
+      &&typeof payload.run_attempt==='string'&&/^[1-9][0-9]{0,5}$/u.test(payload.run_attempt)
+      ?{sourceRevision:payload.sha,runId:payload.run_id,runAttempt:Number(payload.run_attempt)}:false;
     return verified;
   } catch (error) {
     if (error instanceof TypeError || ['ERR_JWKS_TIMEOUT', 'ERR_JWKS_INVALID', 'ERR_JOSE_GENERIC'].includes(error?.code)) {
@@ -68,7 +78,8 @@ export async function verifyCollectorToken(token, { origin, method, pathname, id
 export async function collectorExchange(request, env, origin) {
   const { pathname, search } = new URL(request.url);
   const followup=pathname.match(/^\/_internal\/fleet-collectors\/(index-followups)\/(due|admit-surface|reserve|observations)$/);
-  const route=followup??pathname.match(/^\/_internal\/fleet-collectors\/(performance|domains|search|seo-audit|sitemap-inventory|ui-source|geo)\/(targets|observations|artifacts)$/);
+  const mcpHealth=pathname.match(/^\/_internal\/fleet-collectors\/(mcp-health)\/(observations)$/);
+  const route=followup??mcpHealth??pathname.match(/^\/_internal\/fleet-collectors\/(performance|domains|search|seo-audit|sitemap-inventory|ui-source|geo)\/(targets|observations|artifacts)$/);
   if(!route||search||(route[2]==='targets'?request.method!=='GET':request.method!=='POST'))return jsonResponse(404,{error:'route not found'});
   const family=route[1];
   if(route[2]==='artifacts'&&family!=='sitemap-inventory')return jsonResponse(404,{error:'route not found'});
@@ -86,6 +97,14 @@ export async function collectorExchange(request, env, origin) {
   const dashboard=env.DASHBOARD.getByName(identity);
   const runtime=await dashboard.runtime();
   const digest = hostedCollectorSeed(env, runtime);
+  if(family==='mcp-health'){
+    if(!digest)return jsonResponse(503,{error:'Collector exchange unavailable'});
+    if(request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return jsonResponse(415,{error:'MCP health observations require JSON'});
+    const input=await readJson(request,mcpHealthLimit,{requireBody:true});
+    const receipt=qualifyMcpHealth(input,verified);
+    const state=await dashboard.publishMcpHealth(digest,receipt,verified);
+    return state==='conflict'?jsonResponse(409,{error:'MCP health receipt is older or conflicts'}):jsonResponse(200,{accepted:true,state});
+  }
   if (!digest || !env.COLLECTOR_TARGETS || !env.COLLECTOR_EXCHANGE) return jsonResponse(503, { error: 'Collector exchange unavailable' });
   if(family==='index-followups'){
     if(env.SITE_HEALTH_PRODUCTION_INDEX_FOLLOWUPS!=='1')return jsonResponse(503,{error:'Fixed cohort collection unavailable'});

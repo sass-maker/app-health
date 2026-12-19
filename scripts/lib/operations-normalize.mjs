@@ -45,6 +45,13 @@ const definitions = [
     'HTTP availability only. This does not qualify sign-in, useful output, save, or recovery.',
   ],
   [
+    'mcp-health',
+    'MCP connections',
+    'Fleet MCP endpoints and local adapters',
+    'Daily SaaS Maker production MCP monitor',
+    'Public tool reads, authenticated boundaries and device-local adapters have separate verification scopes.',
+  ],
+  [
     'collectors',
     'Data collector health',
     'Site Health collectors',
@@ -368,6 +375,34 @@ function normalizeProbes(builder, probes) {
       });
   }
 }
+function normalizeMcpHealth(builder, rows) {
+  for (const row of rows ?? []) {
+    if (!builder.projects.some(({ id }) => id === row.projectId)) continue;
+    const feed = builder.add('mcp-health', {
+      id: row.id,
+      name: row.name,
+      projectIds: [row.projectId],
+      collectedAt: row.observedAt,
+      observedAt: row.observedAt,
+      maximumAgeMs: 36 * HOUR,
+      freshness: row.freshness,
+      health: row.health,
+      summary: row.summary,
+      limitations: row.limitations,
+      ...(row.evidenceUrl ? { evidenceUrl: row.evidenceUrl } : {}),
+    });
+    if (
+      row.scope !== 'local' &&
+      (['failing', 'unknown'].includes(feed.health) || feed.freshness !== 'current')
+    ) {
+      builder.observe(feed, {
+        scope: 'mcp',
+        severity: feed.health === 'failing' ? 'error' : 'warning',
+        status: feed.health === 'failing' ? 'open' : 'unknown',
+      });
+    }
+  }
+}
 function normalizeSiteHealth(builder, siteHealth) {
   if (!siteHealth) return;
   for (const [id, source] of Object.entries(siteHealth.evidence?.sources ?? {})) {
@@ -553,6 +588,7 @@ export function buildOperationsSnapshot({
   github,
   deployments,
   probes,
+  mcpHealth,
   siteHealth,
   workspace,
   security,
@@ -563,6 +599,7 @@ export function buildOperationsSnapshot({
   normalizeGithub(builder, github);
   normalizeDeployments(builder, deployments);
   normalizeProbes(builder, probes);
+  normalizeMcpHealth(builder, mcpHealth);
   normalizeSiteHealth(builder, siteHealth);
   normalizeRunners(builder, workspace);
   normalizeSecurity(builder, security);
