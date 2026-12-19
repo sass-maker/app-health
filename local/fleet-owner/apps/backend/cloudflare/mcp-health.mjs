@@ -258,11 +258,22 @@ export function qualifyMcpHealth(input, identity, now = new Date().toISOString()
 }
 
 function receiptCiIdentities(receipt) {
-  const identities = new Map([
-    [`sass-maker/saas-maker/${receipt.runId}`, ['mcp-production-monitor.yml', receipt.sourceRevision]],
-  ]);
+  const monitorKey = `sass-maker/saas-maker/${receipt.runId}`;
+  const identities = new Map([[monitorKey, ['mcp-production-monitor.yml', receipt.sourceRevision]]]);
   for (const row of receipt.localQualification ?? []) {
-    if (row.runId !== null) identities.set(`${row.repo}/${row.runId}`, [row.workflow, row.runRevision]);
+    if (row.runId === null) continue;
+    const key = `${row.repo}/${row.runId}`;
+    // The authenticated monitor identity is authoritative even when a legacy
+    // local row incorrectly reused that run ID.
+    if (key === monitorKey) continue;
+    const known = identities.get(key);
+    if (known && (known[0] !== row.workflow ||
+        (known[1] !== null && row.runRevision !== null && known[1] !== row.runRevision))) {
+      // Conflicting legacy rows establish ambiguity, never a qualified identity.
+      identities.set(key, [null, null]);
+    } else {
+      identities.set(key, [row.workflow, row.runRevision ?? known?.[1] ?? null]);
+    }
   }
   return identities;
 }
@@ -307,7 +318,7 @@ export function mcpHealthPublication(previous, receipt, seedDigest) {
   if (!ciIdentities) return { state: 'conflict' };
   return { state: 'accepted', next: {
     seedDigest, receipt,
-    ...(sameSeed?.ciIdentities || sameSeed?.receipt.localQualification || receipt.localQualification
+    ...(ciIdentities.length > 1 || sameSeed?.ciIdentities || sameSeed?.receipt.localQualification || receipt.localQualification
       ? { ciIdentities } : {}),
   } };
 }

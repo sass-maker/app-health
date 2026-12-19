@@ -185,6 +185,27 @@ test('qualifies cloud CI evidence for local adapters without claiming device run
   const after=raw(passed,{...finalIdentity,checkedAt:new Date(Date.parse(now)+1).toISOString(),
     localQualification:reusedKnownRun.map(row=>({...row,checkedAt:now}))});
   assert.equal(mcpHealthPublication(acceptedIntervening.next,qualifyMcpHealth(after,finalIdentity,now),seedDigest).state,'conflict');
+  const firstMonitorOnly=mcpHealthPublication(null,qualifyMcpHealth(raw(),identity,now),seedDigest);
+  assert.equal(firstMonitorOnly.next.ciIdentities,undefined);
+  const secondMonitorOnly=mcpHealthPublication(firstMonitorOnly.next,qualifyMcpHealth(raw(passed,{...laterIdentity,checkedAt:now}),laterIdentity,now),seedDigest);
+  assert.equal(secondMonitorOnly.state,'accepted');
+  assert.deepEqual(new Map(secondMonitorOnly.next.ciIdentities).get('sass-maker/saas-maker/'+identity.runId),['mcp-production-monitor.yml',identity.sourceRevision]);
+  const reusedFirstMonitor=raw(passed,{...finalIdentity,checkedAt:new Date(Date.parse(now)+1).toISOString(),
+    localQualification:reusedOldMonitor.map(row=>({...row,checkedAt:now}))});
+  assert.equal(mcpHealthPublication(secondMonitorOnly.next,qualifyMcpHealth(reusedFirstMonitor,finalIdentity,now),seedDigest).state,'conflict');
+  const corruptLegacyMonitor={...qualified,localQualification:qualified.localQualification.map(row=>
+    row.projectId==='free-ai'?{...row,runId:identity.runId,runRevision:null,status:'unverified',step:null}:row)};
+  assert.equal(mcpHealthPublication({seedDigest,receipt:corruptLegacyMonitor},later(reusedOldMonitor),seedDigest).state,'conflict');
+  const repairedMonitor=mcpHealthPublication({seedDigest,receipt:corruptLegacyMonitor},later(localQualification),seedDigest);
+  assert.equal(repairedMonitor.state,'accepted');
+  assert.deepEqual(new Map(repairedMonitor.next.ciIdentities).get('sass-maker/saas-maker/'+identity.runId),['mcp-production-monitor.yml',identity.sourceRevision]);
+  const ambiguousLegacy={...qualified,localQualification:qualified.localQualification.map(row=>
+    row.projectId==='daddyrad'?{...row,runId:localQualification[4].runId,runRevision:null,status:'unverified',step:null}:row)};
+  assert.equal(mcpHealthPublication({seedDigest,receipt:ambiguousLegacy},later(localQualification),seedDigest).state,'conflict');
+  const changedFixtureRuns=localQualification.map(row=>row.projectId==='free-ai'?{...row,runId:'1234567999'}:row);
+  const repairedAmbiguity=mcpHealthPublication({seedDigest,receipt:ambiguousLegacy},later(changedFixtureRuns),seedDigest);
+  assert.equal(repairedAmbiguity.state,'accepted');
+  assert.deepEqual(new Map(repairedAmbiguity.next.ciIdentities).get('sass-maker/saas-maker/'+localQualification[4].runId),[null,null]);
   const unknownLegacy={...qualified,localQualification:qualified.localQualification.map(row=>
     row.projectId==='codevetter'?{...row,runRevision:null,status:'unverified',step:null}:row)};
   const upgraded=mcpHealthPublication({seedDigest,receipt:unknownLegacy},later(localQualification),seedDigest);
