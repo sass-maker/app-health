@@ -222,6 +222,11 @@ test('separate provider receipts, applicable stale legacy coverage, and zero qua
   assert.equal(failed.source.resultCount,0);assert.equal(failed.source.rootBatch.state,'unavailable');assert.equal(failed.source.rootBatch.observedAt,null);assert.equal(failed.source.rootBatch.attemptedAt,laterAt);
   assert.ok(failed.rows.every(row=>row.observedAt===null&&row.classes.A===0&&row.status==='unavailable'));
   assert.equal(failed.rows[0].observations[0].lastGood.class,'A');
+  const stored=store.getMetadata('cloud:geo-freeserp').value;
+  stored.runs.at(-1).observedAt=laterAt;delete stored.runs.at(-1).attemptedAt;
+  store.setMetadata('cloud:geo-freeserp',stored);
+  assert.equal(geoProviderStatus(store,identity,seed).latest.observedAt,null);
+  assert.equal(overlayGeoProvider(store,baseline,laterAt,policyDigest,projects).hostedGeo.observedAt,null);
   assert.equal(readRefreshReceipt(store,'geo').runId,'owner');
   recordRefreshReceipt(store,{family:'geo',runId:'owner-next',state:'succeeded',startedAt:laterAt,finishedAt:laterAt,resultCount:44});
   assert.equal(readRefreshReceipt(store,'geo-freeserp').state,'failed');
@@ -268,4 +273,24 @@ test('query stripping preserves distinct original URL ranks sharing one redacted
  assert.equal(batch.observations[0].results[0].url,batch.observations[0].results[1].url);
  assert.deepEqual(batch.observations[0].results.map(row=>row.rank),[1,2]);
  assert.ok(batch.observations[0].results.every(row=>row.queryRedacted));
+});
+
+test('canonical-equivalent fragment, hostname and encoded-query results stay unmeasured without pausing the panel',async()=>{
+ const manifest=admit(storeFixture());
+ let calls=0;
+ const batch=await collectGeoProvider(manifest,{now:()=>at,pause:async()=>{},fetcher:async address=>{
+   calls++;
+   const query=new URL(address).searchParams.get('q'),target=manifest.targets.find(row=>row.query===query),index=manifest.targets.indexOf(target);
+   const root='https://'+target.rootDomain;
+   const urls=[
+     [root+'/watch#one',root+'/watch#two'],
+     ['https://'+target.rootDomain.toUpperCase()+'/watch',root+'/watch'],
+     [root+'/watch?q=%31&v=2',root+'/watch?v=2&q=1'],
+   ][index]??[root+'/watch?v=1',root+'/watch?v=2'];
+   const results=urls.map(url=>({url,source:{index:'FreeSerp Global',captured_at:capture,digest}}));
+   return Response.json({ok:true,...geoProviderSettings,filters:{lang:'en'},query,count:2,results});
+ }});
+ assert.equal(calls,47);
+ assert.ok(batch.observations.slice(0,3).every(row=>row.class===null&&row.reason==='duplicate-result-evidence'&&row.attempts===2));
+ assert.ok(batch.observations.slice(3).every(row=>row.class==='A'));
 });

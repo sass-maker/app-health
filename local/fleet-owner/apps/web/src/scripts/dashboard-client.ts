@@ -500,6 +500,7 @@ const GEO_UNAVAILABLE_NOTES: Record<string, string> = {
   "invalid-response": "Provider response unavailable",
   "insufficient-results": "Fewer than two results",
   "insufficient-plausible-results": "Fewer than two plausible results",
+  "duplicate-result-evidence": "Duplicate ranked URLs; query unmeasured",
   "provider-rate-limited": "Provider rate-limited; collection paused",
   "provider-outage": "Provider unavailable; collection paused",
   "not-attempted-provider-paused": "Not attempted after provider pause",
@@ -534,7 +535,7 @@ function geoResult(row: JsonRecord) {
   return element("div", { class: "geo-result" }, [
     ...(row.hostedImport ? [element("p", { class: "measurement-boundary-note" }, [independentGeo(row) ? "FreeSerp Global independent-index rankings · " : row.hostedImport.scope==="historical-policy"?"Retained previous-policy web search · ":"Owner-qualified live web search · ", element("a", { href: geoBatchHref(row), target: "_blank", rel: "noreferrer" }, ["View exact batch and evidence ↗"])])] : []),
     ...(row.retainedGeo?.hostedImport ? [element("p",{class:"measurement-boundary-note"},["Separate owner-qualified web-search panel · ",element("a",{href:geoBatchHref(row.retainedGeo),target:"_blank",rel:"noreferrer"},["View owner-qualified batch ↗"])])] : []),
-    ...(independentGeo(row) ? [element("p",{class:"measurement-boundary-note"},["Live query of a separate search index; underlying captures may be older. This ranking series uses FreeSerp Global; the Codex web-search series remains separately available.",Number.isFinite(row.medianCaptureAgeDays) ? ` Median underlying capture age: ${row.medianCaptureAgeDays} days.` : "",row.oldestCaptureAt ? ` Oldest returned capture: ${formatted(row.oldestCaptureAt)}.` : ""])] : []),
+    ...(independentGeo(row) ? [element("p",{class:"measurement-boundary-note"},["Live query of a separate search index; underlying captures may be older. This ranking series uses FreeSerp Global.",Number.isFinite(row.medianCaptureAgeDays) ? ` Median underlying capture age: ${row.medianCaptureAgeDays} days.` : "",row.oldestCaptureAt ? ` Oldest returned capture: ${formatted(row.oldestCaptureAt)}.` : ""])] : []),
     ...(row.coverage?.expected > 0 ? [element("p", { class: "measurement-boundary-note" }, [
       `${row.coverage.scope === "root-search" ? "Current root panel" : "Legacy panel"}: ${row.coverage.observed}/${row.coverage.expected} queries observed${row.coverage.complete ? " · complete" : " · incomplete; missing queries are unmeasured"}.${row.coverage.legacy?.expected > 0 ? ` Separate legacy coverage: ${row.coverage.legacy.observed}/${row.coverage.legacy.expected}${row.coverage.legacy.observedAt ? ` observed ${formatted(row.coverage.legacy.observedAt)}` : " · never observed"}.` : ""}`,
     ])] : []),
@@ -887,7 +888,7 @@ async function renderAiAwareness() {
   if(rootStatus){
     rootStatus.hidden=!rootBatch;
     if(rootBatch)rootStatus.replaceChildren(
-      document.createTextNode(`${rootBatch.source==="freeserp-global"?(rootBatch.observations===0?"Latest FreeSerp Global attempt":"Latest FreeSerp Global panel"):rootBatch.scope==="historical-policy"?"Retained previous-policy root panel":"Latest qualified root panel"} · ${rootBatch.observations}/${rootBatch.coverage.expected} queries across ${rootBatch.roots} roots · ${rootBatch.date} · ${rootBatch.state} · ${rootBatch.source==="freeserp-global"?`FreeSerp Global independent-index rankings; owner-qualified Codex panel retained${Number.isFinite(rootBatch.medianCaptureAgeDays)?`; median underlying capture age ${rootBatch.medianCaptureAgeDays} days`:""}`:"owner-qualified live web search"}. `),
+      document.createTextNode(`${rootBatch.source==="freeserp-global"?(rootBatch.observations===0?"Latest FreeSerp Global attempt":"Latest FreeSerp Global panel"):rootBatch.scope==="historical-policy"?"Retained previous-policy root panel":"Latest qualified root panel"} · ${rootBatch.observations}/${rootBatch.coverage.expected} queries across ${rootBatch.roots} roots · ${rootBatch.date} · ${rootBatch.state} · ${rootBatch.source==="freeserp-global"?`FreeSerp Global independent-index rankings${Number.isFinite(rootBatch.medianCaptureAgeDays)?`; median underlying capture age ${rootBatch.medianCaptureAgeDays} days`:""}`:"owner-qualified live web search"}. `),
       element("a",{href:`/api/dashboard/v1/geo-observatory${rootBatch.source==="freeserp-global"?"/provider":""}?date=${encodeURIComponent(rootBatch.date)}`,target:"_blank",rel:"noreferrer"},["View exact batch ↗"]),
       ...(rootBatch.ownerRootBatch ? [document.createTextNode(" · Separate owner-qualified web-search panel "+rootBatch.ownerRootBatch.date+" · "),element("a",{href:"/api/dashboard/v1/geo-observatory?date="+encodeURIComponent(rootBatch.ownerRootBatch.date),target:"_blank",rel:"noreferrer"},["View owner-qualified batch ↗"])] : [])
     );

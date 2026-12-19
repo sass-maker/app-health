@@ -10,7 +10,7 @@ export const geoProviderBatchLimit = 512 * 1024;
 export const geoProviderObservationLimit = 11 * 1024;
 export const geoProviderEndpoint = 'https://freeserp.ai/api.php';
 export const geoProviderSettings = Object.freeze({ index: 'web', lang: 'en', size: 10, ranking: 'bm25_trust', sort: 'relevance', from: 0 });
-export const geoProviderReasons = Object.freeze(['provider-unavailable', 'invalid-response', 'insufficient-results', 'insufficient-plausible-results', 'provider-rate-limited', 'provider-outage', 'not-attempted-provider-paused']);
+export const geoProviderReasons = Object.freeze(['provider-unavailable', 'invalid-response', 'insufficient-results', 'insufficient-plausible-results', 'duplicate-result-evidence', 'provider-rate-limited', 'provider-outage', 'not-attempted-provider-paused']);
 const kinds = ['brand', 'exact-domain', 'category', 'problem'];
 const stopWords = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with', 'by', 'that', 'can', 'be', 'is', 'your', 'you', 'from', 'how', 'what', 'are', 'as', 'at']);
 const fail = (message) => { throw Object.assign(new Error(message), { statusCode: 400 }); };

@@ -37,9 +37,18 @@ function providerResults(document, target, now) {
   const settings = geoProviderSettings;
   if(document?.engine_fallback===true)throw Error('provider-unavailable');
   if (!document || document.ok !== true || document.index !== settings.index || document.engine_fallback || document.query !== target.query || document.ranking !== settings.ranking || document.sort !== settings.sort || document.from !== settings.from || document.size !== settings.size || document.filters?.lang !== settings.lang || !Array.isArray(document.results) || document.results.length !== document.count || document.count > settings.size) throw Error('invalid-response');
-  if (new Set(document.results.map(hit => hit?.url)).size !== document.results.length) throw Error('invalid-response');
+  const canonicalIdentities = new Set();
   const results = document.results.map((hit, index) => {
     const url = geoResultUrl(hit.url);
+    // Canonicalize ephemeral full URLs before stripping query strings for storage.
+    // Fragments, host case, parameter ordering and equivalent encoding cannot
+    // manufacture separate plausible results.
+    const identity = new URL(hit.url);
+    identity.hash = '';
+    identity.searchParams.sort();
+    identity.search = identity.searchParams.toString();
+    if (canonicalIdentities.has(identity.href)) throw Error('duplicate-result-evidence');
+    canonicalIdentities.add(identity.href);
     const captured = hit.source?.captured_at;
     if (typeof captured !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(captured)) throw Error('invalid-response');
     const captureAt = Date.parse(captured);
@@ -63,7 +72,7 @@ async function observe(target, fetcher, now) {
     const bound = { product: target.product, qid: target.qid, query: target.query, observedAt: now(), class: null, reason: 'insufficient-plausible-results', results, attempts: 2 };
     if (Buffer.byteLength(JSON.stringify(bound)) > geoProviderObservationLimit) { results = []; throw Error('invalid-response'); }
   } catch (error) {
-    reason = error.message === 'provider-rate-limited' ? 'provider-rate-limited' : error.message === 'provider-unavailable' || error instanceof TypeError && error.message === 'fetch failed' || ['AbortError', 'TimeoutError'].includes(error.name) ? 'provider-unavailable' : 'invalid-response';
+    reason = ['provider-rate-limited','duplicate-result-evidence'].includes(error.message) ? error.message : error.message === 'provider-unavailable' || error instanceof TypeError && error.message === 'fetch failed' || ['AbortError', 'TimeoutError'].includes(error.name) ? 'provider-unavailable' : 'invalid-response';
   }
   const classification = geoProviderClass(target, results);
   if (classification === null && reason === null) reason = 'insufficient-plausible-results';

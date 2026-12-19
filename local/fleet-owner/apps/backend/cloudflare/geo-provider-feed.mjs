@@ -163,8 +163,11 @@ export async function replayGeoProvider(bucket, store, identity, seedDigest, inp
   if (!accepted || snapshotDigest(input) !== existing.digest) fail('Another GEO provider batch is published', 409);
   return { ...existing, created: false };
 }
+function publicReceipt(row) {
+  return row.observations > 0 ? row : { ...row, observedAt: null, attemptedAt: row.attemptedAt ?? null };
+}
 export function geoProviderStatus(store,identity,seedDigest) {
-  const all=state(store).runs.filter(row=>row.ownerStoreId===identity&&validDigest(row.seedDigest));
+  const all=state(store).runs.filter(row=>row.ownerStoreId===identity&&validDigest(row.seedDigest)).map(publicReceipt);
   const runs=all.filter(row=>row.seedDigest===seedDigest);
   return { source:geoProvider,latest:runs.at(-1)??null,runs,historicalRuns:all.filter(row=>row.seedDigest!==seedDigest) };
 }
@@ -212,7 +215,7 @@ export function overlayGeoProvider(store, payload, now, policyDigest, projects) 
   });
   const fresh = observationFreshness(latest.observedAt, now, EVIDENCE_POLICIES.geo.maximumAgeMs) === 'current';
   return { ...payload, generatedAt: Date.parse(latest.acceptedAt) > Date.parse(payload.generatedAt) ? latest.acceptedAt : payload.generatedAt,
-    hostedGeo: { ...latest, scope: 'current-root-policy', coverage: { expected: geoProviderQueryCount, observed: latest.observations, complete: latest.observations === geoProviderQueryCount },
+    hostedGeo: { ...publicReceipt(latest), scope: 'current-root-policy', coverage: { expected: geoProviderQueryCount, observed: latest.observations, complete: latest.observations === geoProviderQueryCount },
       state: !latest.observations ? 'unavailable' : fresh ? latest.observations === geoProviderQueryCount ? 'fresh' : 'partial' : 'stale',
       ownerRootBatch: payload.hostedGeo ?? null },
     outcomes: { ...payload.outcomes, geoAwareness: [...rows, ...previous.filter(row => !currentIds.has(row.projectId))] } };
