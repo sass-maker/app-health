@@ -6,7 +6,7 @@ import { SqlDashboardStore } from '../../../lib/dashboard-backend/store-core.mjs
 import dashboardSchema from '../../../lib/dashboard-backend/migrations/001-initial.sql';
 import { emptyReadinessState } from '../../../lib/dashboard-backend/readiness-model.mjs';
 import { commitOwnerWorkspaceRecord } from '../../../cloudflare/owner-workspaces.mjs';
-import { DurableObject } from 'cloudflare:workers';
+import { DurableObject,WorkerEntrypoint } from 'cloudflare:workers';
 export { FleetOwnerMcp,FleetProductionRead } from '../../../cloudflare/worker.mjs';
 export class DashboardState extends Dashboard {
   activeWriter(){return this.env.SITE_HEALTH_WRITER_ROLE === 'active' && (!this.env.OWNER_STORE_ID || this.env.OWNER_STORE_ID === 'fixture') || super.activeWriter();}
@@ -84,6 +84,17 @@ export class AppStoreState extends AppStore {
 export class JobState extends DurableObject {
   constructor(ctx,env) { super(ctx,env); this.database=durableSqlDatabase(ctx.storage); this.transaction=durableTransaction(ctx.storage); this.clock=0; this.jobs=new DurableJobs(this.database,this.transaction,{now:()=>this.clock,leaseMs:1000}); }
   test(action, args) { if (action==='clock') {this.clock=args;return true;} return this.jobs[action](...args); }
+}
+export class TestFleetSocialUsageAggregate extends WorkerEntrypoint {
+  async read(...args){
+    if(this.env.TEST_FLEET_SOCIAL_USAGE!=='1'||args.length)throw Error('Invalid synthetic ledger call');
+    const key='test-fleet-social-read-count';
+    const previous=await this.env.EVIDENCE.get(key);
+    await this.env.EVIDENCE.put(key,String(Number(previous?await previous.text():0)+1));
+    const observedAt=new Date().toISOString(),windowStart=new Date(Date.parse(observedAt)-30*86400000).toISOString();
+    const absent=await this.env.EVIDENCE.get('test-fleet-social-disabled');
+    return {format:'app-health.fleet-social.aggregate.v1',source:'fleet-social.aggregate-ledger',status:absent?'unavailable':'available',reason:absent?'disabled':'measured',count:absent?null:3,unit:'users',actionEvents:absent?null:8,observedAt,windowStart,windowEnd:observedAt,window:`${windowStart} to ${observedAt}`,sampled:false,gap:'Synthetic distinct account and retained workflow-event proxy.'};
+  }
 }
 export default {
   async fetch(request,env) {

@@ -570,3 +570,15 @@ Owner `GET /v1/geo-observatory` returns the current policy and accepted batch in
 `GET /v1/geo-observatory?date=YYYY-MM-DD` returns the exact qualified evidence recorded for that date.
 This import records an explicitly observed organic-search panel. It does not schedule external searches or
 substitute brand API model checks for the historical consumer-assistant AI-awareness panel.
+
+### Fleet Social usage aggregate
+
+When the exact current Fleet Social project is in a production usage batch, bind
+`FLEET_SOCIAL_USAGE` to the provider's private named `FleetSocialUsageAggregate` entrypoint.
+The collector calls its no-argument read once with a ten-second deadline. The response must identify
+the existing `fleet-social.aggregate-ledger` source, a current exact rolling 30-day window, and
+qualified compact account and workflow event totals. The canonical ledger row replaces the redundant
+browser report for that project; other browser aggregates continue on their existing cadence.
+An absent binding, unavailable source, missing retained evidence or invalid response retains prior
+history and does not synthesize a zero count. The measurement remains a workflow-account proxy,
+not qualified human adoption. There is no public route or new external provider request.

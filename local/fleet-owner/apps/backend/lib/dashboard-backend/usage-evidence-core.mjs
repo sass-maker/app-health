@@ -1,4 +1,4 @@
-import { INTERNAL_USAGE_SOURCES as INTERNAL_SOURCES } from './measurement-contract.mjs';
+import { FLEET_SOCIAL_USAGE_PROVIDER, INTERNAL_USAGE_SOURCES as INTERNAL_SOURCES } from './measurement-contract.mjs';
 import { isCurrentPortfolioProject } from './domain-scope.mjs';
 
 const ORIGIN = 'https://health.sassmaker.com';
@@ -96,9 +96,11 @@ export function mergeUsageSnapshots(snapshot, previous) {
     if (internalRow(id, row) && !internalRow(id, old)) return [id, row];
     const failed = row.status === 'failed';
     const legacyUnknown = row.status === undefined && row.count === null;
-    return [id, (failed || legacyUnknown) && number(old?.count) !== null
+    const retainedCount=number(old?.count),retainedEvents=id==='fleet-social'&&internalRow(id,old)?number(old?.actionEvents):null;
+    const retainedLabel=retainedCount!==null?`${old.count} ${usageUnit(old.unit)??'units'}`:retainedEvents!==null?`${retainedEvents} workflow events`:null;
+    return [id, (failed || legacyUnknown) && retainedLabel!==null
       ? { ...old, status: 'retained', lastAttemptAt: snapshot.observedAt,
-        gap: `${failed ? 'Refresh failed' : 'Incoming row had no numeric count'}; retained last-known ${old.count} ${usageUnit(old.unit) ?? 'units'} observed ${old.observedAt}. ${row.gap ?? ''}`.slice(0, 1600) }
+        gap: `${failed ? 'Refresh failed' : 'Incoming row had no numeric count'}; retained last-known ${retainedLabel} observed ${old.observedAt}. ${row.gap ?? ''}`.slice(0, 1600) }
       : row];
   }));
   const reportRequestDiagnostics = snapshot.reportRequestDiagnostics ??
@@ -120,13 +122,14 @@ export function usageObservations(projects, snapshot) {
     const invalidWindow = row && !['failed', 'unmapped', 'retained'].includes(row.status) && !validWindow;
     const status = invalidWindow ? 'invalid' : row?.status;
     const local = internalRow(project.id, row);
+    const socialCloud=local&&project.id==='fleet-social'&&row.providerSource===FLEET_SOCIAL_USAGE_PROVIDER;
     return [
-      { id: local ? 'monthly-local-proxy' : 'monthly-browser-proxy', label: local ? '30-day local / workflow activity proxy' : '30-day browser / session proxy', value: retained || !usageUnit(row?.unit) ? null : number(row?.count),
+      { id: local ? 'monthly-local-proxy' : 'monthly-browser-proxy', label: socialCloud?'30-day cloud workflow account proxy':local ? '30-day local / workflow activity proxy' : '30-day browser / session proxy', value: retained || !usageUnit(row?.unit) ? null : number(row?.count),
         unit: usageUnit(row?.unit) ?? '', observedAt: row?.observedAt ?? null,
         window: row?.window ?? 'rolling 30 days', qualification: retained || !usageUnit(row?.unit) || number(row?.count) === null ? 'unknown' : 'proxy',
         status: status ?? (number(row?.count) === null ? 'unknown' : 'available'),
         gap: [invalidWindow ? 'Missing or invalid 30-day evaluation window.' : null, row?.gap ?? 'Browser identifiers are not people; QA and automation may remain. No qualified core-action or churn cohort.'].filter(Boolean).join(' ') },
-      { id: 'high-intent-events', metricId: 'high-intent', label: 'Named action events (unqualified)', value: retained ? null : number(row?.actionEvents),
+      { id: 'high-intent-events', metricId: 'high-intent', label: socialCloud?'Workflow ledger events (unqualified)':'Named action events (unqualified)', value: retained ? null : number(row?.actionEvents),
         unit: 'events', observedAt: row?.observedAt ?? null, window: row?.window ?? 'rolling 30 days',
         qualification: retained || number(row?.actionEvents) === null ? 'unknown' : 'proxy',
         status: status ?? (number(row?.actionEvents) === null ? 'unknown' : 'available'),
@@ -136,7 +139,7 @@ export function usageObservations(projects, snapshot) {
             : `Last-known ${row.actionEvents} events observed ${row.observedAt}; retained historical value, current refresh unavailable.`
           : row?.gap,
         'Event occurrences are not completed core workflows or distinct active people.'].filter(Boolean).join(' ') },
-    ].map((observation) => ({ ...observation, projectId: project.id, source: local ? row.source : 'app-health.browser-report', context: { method: local ? 'Automatic local/workflow aggregate; not qualified human adoption' : '30-day browser aggregate; does not cover all local/native usage', scope: local ? 'Local counter / retained workflow metadata' : 'Production browser tracking', sampled: row?.sampled ?? null, detail: row?.providerSource ? `Provider source: ${row.providerSource}` : 'Sampling status unavailable in retained source' } }));
+    ].map((observation) => ({ ...observation, projectId: project.id, source: local ? row.source : 'app-health.browser-report', context: { method: socialCloud?'Automatic production workflow aggregate; not qualified human adoption':local ? 'Automatic local/workflow aggregate; not qualified human adoption' : '30-day browser aggregate; does not cover all local/native usage', scope: socialCloud?'Fleet Social production ledger':local ? 'Local counter / retained workflow metadata' : 'Production browser tracking', sampled: row?.sampled ?? null, detail: row?.providerSource ? `Provider source: ${row.providerSource}` : 'Sampling status unavailable in retained source' } }));
   });
 }
 

@@ -2,6 +2,7 @@ import { EVIDENCE_POLICIES } from './evidence-freshness.mjs';
 
 const DAY = 86_400_000;
 export const CLOCK_TOLERANCE_MS = 5 * 60_000;
+export const FLEET_SOCIAL_USAGE_PROVIDER = 'Fleet Social production aggregate ledger';
 export const INTERNAL_USAGE_SOURCES = Object.freeze({
   'site-health': 'site-health.local-interactions',
   'fleet-social': 'fleet-social.aggregate-ledger',
