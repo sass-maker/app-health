@@ -93,29 +93,35 @@ function isProductListing(url, target, canonicalOnly = false) {
   const slug = url.pathname.replace(/\/$/u, '').slice(prefix.length);
   return url.pathname.startsWith(prefix) && [target.product, target.rootDomain.split('.')[0]].includes(slug);
 }
-// Slice already-lowercased text using the same ASCII token boundaries as words().
-function completeTokenWindow(text, offset, end) {
-  let excerpt = text.slice(offset, end);
-  if (offset > 0 && /[a-z0-9]/u.test(text[offset - 1])) excerpt = excerpt.replace(/^[a-z0-9]+/u, '');
-  if (end < text.length && /[a-z0-9]/u.test(text[end])) excerpt = excerpt.replace(/[a-z0-9]+$/u, '');
-  return excerpt;
+// Slice already-lowercased text using the same token alphabet as its matcher.
+const wordCharacter = /[a-z0-9]/u;
+const domainCharacter = /[a-z0-9.-]/u;
+function completeTokenWindow(text, offset, limit, character = wordCharacter) {
+  let start = offset;
+  let end = Math.min(limit, text.length);
+  while (start > 0 && start < end && character.test(text[start - 1]) && character.test(text[start])) start++;
+  while (end > start && end < text.length && character.test(text[end - 1]) && character.test(text[end])) end--;
+  return text.slice(start, end);
 }
-function boundedMetadata(value, limit, enriched) {
+function boundedMetadata(value, limit, enriched, character) {
   const text = String(value ?? '');
   if (!enriched) return text.slice(0, limit);
   const normalized = text.slice(0, limit + 1).toLowerCase();
-  return completeTokenWindow(normalized, 0, limit);
+  return completeTokenWindow(normalized, 0, limit, character);
 }
 export function geoProviderPlausible(target, hit, provider = geoProvider) {
   const url = new URL(geoResultUrl(hit.url));
   if (ownsRoot(url, target) || isProductListing(url, target)) return true;
   const enriched = provider === tavilyRichProvider;
-  const text = [url.hostname, url.pathname, boundedMetadata(hit.title, 300, enriched), boundedMetadata(hit.snippet, 1800, enriched)].join(' ');
+  const character = target.kind === 'exact-domain' ? domainCharacter : wordCharacter;
+  const fields = [url.hostname, url.pathname, boundedMetadata(hit.title, 300, enriched, character), boundedMetadata(hit.snippet, 1800, enriched, character)];
+  const text = fields.join(' ');
   if (target.kind === 'exact-domain') {
     return text.toLowerCase().split(/[^a-z0-9.-]+/u).some(part => part === target.rootDomain || part.endsWith('.' + target.rootDomain));
   }
   if (target.kind === 'brand') {
-    return target.brandNames.some(name => compact(text).includes(name));
+    const evidence = enriched ? fields : [text];
+    return target.brandNames.some(name => evidence.some(field => compact(field).includes(name)));
   }
   const queryWords = words(target.query, enriched);
   if (enriched && queryWords.size > 2) {

@@ -536,3 +536,45 @@ test('title and snippet metadata never manufacture a complete token or skip a ne
     assert.deepEqual(calls.filter(call => call.query === target.query).map(call => call.raw), [false, 'text']);
   }
 });
+
+
+test('brand evidence stays within each field and exact domains cannot be manufactured at punctuation or Unicode cutoffs', async () => {
+  const manifest = admitGeoProvider(storeFixture(), policy, policyDigest, projects, catalogDigest, '124:1', now, tavilyRichProvider);
+  const brand = manifest.targets.find(row => row.kind === 'brand');
+  brand.query = 'codevetter';
+  brand.brandNames = ['codevetter'];
+  const domain = manifest.targets.find(row => row.kind === 'exact-domain');
+  domain.query = 'example.com';
+  domain.rootDomain = 'example.com';
+  const unrelated = 'https://unrelated.net/';
+  const incompleteBrand = { title: 'code proj'.padStart(300) + 'ect', content: 'vetter' };
+  assert.equal(geoProviderPlausible(brand, { url: unrelated, title: incompleteBrand.title, snippet: incompleteBrand.content }, tavilyRichProvider), false);
+  assert.equal(geoProviderPlausible(brand, { url: unrelated, title: 'Code Vetter', snippet: '' }, tavilyRichProvider), true);
+  const incompleteDomain = (limit, continuation) => 'İ' + 'example.com'.padStart(limit - 2) + continuation;
+  for (const [field, limit] of [['title', 300], ['snippet', 1800]]) {
+    for (const continuation of ['.evil', '-evil']) {
+      assert.equal(geoProviderPlausible(domain, { url: unrelated, [field]: incompleteDomain(limit, continuation) }, tavilyRichProvider), false);
+    }
+    assert.equal(geoProviderPlausible(domain, { url: unrelated, [field]: 'example.com'.padStart(limit) }, tavilyRichProvider), true);
+  }
+  const calls = [];
+  const batch = await collectGeoProvider(manifest, { apiKey: 'fixture', now: () => at, pause: async () => {}, fetcher: async (_address, options) => {
+    const body = JSON.parse(options.body);
+    const current = manifest.targets.find(row => row.query === body.query);
+    calls.push({ query: body.query, raw: body.include_raw_content });
+    const fixtures = current === brand ? [incompleteBrand, incompleteBrand] : current === domain ? [
+      { title: incompleteDomain(300, '.evil'), content: '' },
+      { title: '', content: incompleteDomain(1800, '-evil') },
+    ] : null;
+    const results = fixtures ? fixtures.map((fixture, index) => ({ url: unrelated + index, score: 0.9, ...fixture })) :
+      [0, 1].map(index => ({ url: 'https://' + current.rootDomain + '/' + index, title: current.query, content: current.query, score: 0.9 }));
+    return Response.json({ query: body.query, usage: { credits: 1 }, results });
+  } });
+  for (const target of [brand, domain]) {
+    const reading = batch.observations.find(row => row.qid === target.qid);
+    assert.equal(reading.class, null);
+    assert.equal(reading.reason, 'insufficient-plausible-results');
+    assert.deepEqual(calls.filter(call => call.query === target.query).map(call => call.raw), [false, false]);
+  }
+  assert.equal(batch.observations.filter(row => row.class !== null).length, 42);
+});

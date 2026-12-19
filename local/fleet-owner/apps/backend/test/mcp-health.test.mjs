@@ -177,6 +177,30 @@ test('qualifies cloud CI evidence for local adapters without claiming device run
     ? {...row,runRevision:'c'.repeat(40),sourceRevision:'c'.repeat(40)}:row);
   assert.equal(mcpHealthPublication(previous,later(revisedKnownRun),seedDigest).state,'conflict');
   assert.equal(mcpHealthPublication(previous,later(revisedKnownRun),'e'.repeat(64)).state,'accepted');
+  const intervening=localQualification.map(row=>row.projectId==='free-ai'
+    ? {...row,runId:null,runRevision:null,status:'unverified',step:null}:row);
+  const acceptedIntervening=mcpHealthPublication(previous,later(intervening),seedDigest);
+  assert.equal(acceptedIntervening.state,'accepted');
+  const finalIdentity={...identity,runId:'50469068621'};
+  const after=raw(passed,{...finalIdentity,checkedAt:new Date(Date.parse(now)+1).toISOString(),
+    localQualification:reusedKnownRun.map(row=>({...row,checkedAt:now}))});
+  assert.equal(mcpHealthPublication(acceptedIntervening.next,qualifyMcpHealth(after,finalIdentity,now),seedDigest).state,'conflict');
+  const unknownLegacy={...qualified,localQualification:qualified.localQualification.map(row=>
+    row.projectId==='codevetter'?{...row,runRevision:null,status:'unverified',step:null}:row)};
+  const upgraded=mcpHealthPublication({seedDigest,receipt:unknownLegacy},later(localQualification),seedDigest);
+  assert.equal(upgraded.state,'accepted');
+  assert.equal(new Map(upgraded.next.ciIdentities).size,16);
+  assert.deepEqual(new Map(upgraded.next.ciIdentities).get('Codevetter/codevetter/123456789'),['ci.yml','a'.repeat(40)]);
+  const manyOldIdentities=Array.from({length:512},(_,i)=>[`Codevetter/codevetter/${i+1}`,['ci.yml','a'.repeat(40)]]);
+  const bounded=mcpHealthPublication({...previous,ciIdentities:manyOldIdentities},later(localQualification),seedDigest);
+  assert.equal(bounded.state,'accepted');
+  assert.equal(bounded.next.ciIdentities.length,512);
+  assert.equal(new Map(bounded.next.ciIdentities).has('Codevetter/codevetter/1'),false);
+  assert.equal(new Map(bounded.next.ciIdentities).has('Codevetter/codevetter/123456789'),true);
+  const oldFormat=qualifyMcpHealth(raw(passed,{...finalIdentity,checkedAt:new Date(Date.parse(now)+1).toISOString()}),finalIdentity,now);
+  const retained=mcpHealthPublication(acceptedIntervening.next,oldFormat,seedDigest);
+  assert.equal(retained.state,'accepted');
+  assert.equal(new Map(retained.next.ciIdentities).has('sass-maker/saas-maker/123456793'),true);
   const priorClaimsNewMonitor=qualifyMcpHealth(raw(passed,{localQualification:localQualification.map(row=>row.projectId==='free-ai'?{...row,runId:laterIdentity.runId}:row)}),identity,now);
   assert.equal(mcpHealthPublication({seedDigest,receipt:priorClaimsNewMonitor},later(localQualification),seedDigest).state,'conflict');
   const contradictoryRun = localQualification.map(row=>row.projectId==='daddyrad'

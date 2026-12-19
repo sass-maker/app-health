@@ -267,30 +267,49 @@ function receiptCiIdentities(receipt) {
   return identities;
 }
 
-function ciIdentityConflict(previous, receipt) {
-  const known = receiptCiIdentities(previous);
+// Retain the 512 most recently observed run identities for same-seed replay
+// protection. This bounds the existing metadata row without an extra write or
+// scheduled job. Identical runs remain recent while the collector observes them.
+const ciIdentityLimit = 512;
+function recordCiIdentities(known, receipt) {
   for (const [key, [workflow, revision]] of receiptCiIdentities(receipt)) {
     const identity = known.get(key);
-    if (identity && (identity[0] !== workflow || identity[1] !== revision)) return true;
+    if (identity && (identity[0] !== workflow ||
+        (identity[1] !== null && revision !== null && identity[1] !== revision))) return false;
+    known.delete(key);
+    known.set(key, [workflow, revision ?? identity?.[1] ?? null]);
   }
-  return false;
+  return true;
+}
+
+function reconcileCiIdentities(previous, receipt) {
+  const known = new Map(previous?.ciIdentities ?? []);
+  if (previous && !recordCiIdentities(known, previous.receipt)) return null;
+  if (!recordCiIdentities(known, receipt)) return null;
+  return [...known].slice(-ciIdentityLimit);
 }
 
 export function mcpHealthPublication(previous, receipt, seedDigest) {
-  const next = { seedDigest, receipt };
-  if (!previous || previous.seedDigest !== seedDigest) return { state: 'accepted', next };
-  const last = previous.receipt;
-  if (last.runId === receipt.runId && last.runAttempt === receipt.runAttempt) {
-    return { state: JSON.stringify(last) === JSON.stringify(receipt) ? 'unchanged' : 'conflict' };
+  const sameSeed = previous?.seedDigest === seedDigest ? previous : null;
+  if (sameSeed) {
+    const last = sameSeed.receipt;
+    if (last.runId === receipt.runId && last.runAttempt === receipt.runAttempt) {
+      return { state: JSON.stringify(last) === JSON.stringify(receipt) ? 'unchanged' : 'conflict' };
+    }
+    if (
+      BigInt(last.runId) > BigInt(receipt.runId) ||
+      (last.runId === receipt.runId && last.runAttempt > receipt.runAttempt)
+    )
+      return { state: 'conflict' };
+    if (Date.parse(last.checkedAt) >= Date.parse(receipt.checkedAt)) return { state: 'conflict' };
   }
-  if (
-    BigInt(last.runId) > BigInt(receipt.runId) ||
-    (last.runId === receipt.runId && last.runAttempt > receipt.runAttempt)
-  )
-    return { state: 'conflict' };
-  if (Date.parse(last.checkedAt) >= Date.parse(receipt.checkedAt)) return { state: 'conflict' };
-  if (ciIdentityConflict(last, receipt)) return { state: 'conflict' };
-  return { state: 'accepted', next };
+  const ciIdentities = reconcileCiIdentities(sameSeed, receipt);
+  if (!ciIdentities) return { state: 'conflict' };
+  return { state: 'accepted', next: {
+    seedDigest, receipt,
+    ...(sameSeed?.ciIdentities || sameSeed?.receipt.localQualification || receipt.localQualification
+      ? { ciIdentities } : {}),
+  } };
 }
 
 export function mcpHealthRows(receipt, activeIds, now) {
