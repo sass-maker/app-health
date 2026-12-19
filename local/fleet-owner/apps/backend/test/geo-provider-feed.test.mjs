@@ -277,25 +277,29 @@ test('query stripping preserves distinct original URL ranks sharing one redacted
  assert.ok(batch.observations[0].results.every(row=>row.queryRedacted));
 });
 
-test('canonical-equivalent fragment, hostname and encoded-query results stay unmeasured without pausing the panel',async()=>{
- const manifest=admit(storeFixture());
+test('both providers reject equivalent URLs but preserve repeated-name parameter order',async()=>{
+ for(const provider of [geoProvider,tavilyProvider]){
+ const manifest=admitGeoProvider(storeFixture(),policy,policyDigest,projects,catalogDigest,'123:1',now,provider);
  let calls=0;
- const batch=await collectGeoProvider(manifest,{now:()=>at,pause:async()=>{},fetcher:async address=>{
+ const batch=await collectGeoProvider(manifest,{apiKey:'fixture',now:()=>at,pause:async()=>{},fetcher:async (address,options)=>{
    calls++;
-   const query=new URL(address).searchParams.get('q'),target=manifest.targets.find(row=>row.query===query),index=manifest.targets.indexOf(target);
+   const query=provider===tavilyProvider?JSON.parse(options.body).query:new URL(address).searchParams.get('q'),target=manifest.targets.find(row=>row.query===query),index=manifest.targets.indexOf(target);
    const root='https://'+target.rootDomain;
    const urls=[
      [root+'/watch#one',root+'/watch#two'],
      ['https://'+target.rootDomain.toUpperCase()+'/watch',root+'/watch'],
      [root+'/watch?q=%31&v=2',root+'/watch?v=2&q=1'],
-     [root+'/watch?q=%31&q=2',root+'/watch?q=2&q=1'],
+     [root+'/watch?q=%31&q=2&v=1',root+'/watch?v=1&q=1&q=2'],
+     [root+'/watch?q=1&q=2',root+'/watch?q=2&q=1'],
    ][index]??[root+'/watch?v=1',root+'/watch?v=2'];
+   if(provider===tavilyProvider)return Response.json({query,usage:{credits:1},results:urls.map(url=>({url,score:.9,title:query,content:query}))});
    const results=urls.map(url=>({url,source:{index:'FreeSerp Global',captured_at:capture,digest}}));
    return Response.json({ok:true,...geoProviderSettings,filters:{lang:'en'},query,count:2,results});
  }});
  assert.equal(calls,48);
  assert.ok(batch.observations.slice(0,4).every(row=>row.class===null&&row.reason==='duplicate-result-evidence'&&row.attempts===2));
  assert.ok(batch.observations.slice(4).every(row=>row.class==='A'));
+ }
 });
 
 

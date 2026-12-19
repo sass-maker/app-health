@@ -40,15 +40,15 @@ async function readProviderResponse(response) {
   try { const body=Buffer.concat(parts); return {document:JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)),responseDigest:createHash('sha256').update(body).digest('hex')}; }
   catch { throw Error('invalid-response'); }
 }
-function rankedResults(hits, target, transform) {
+function rankedResults(hits, transform) {
   const canonicalIdentities = new Set();
   return hits.map((hit, index) => {
     const url = geoResultUrl(hit.url);
     // Normalize full URLs before stripping query strings for evidence storage.
     const identity = new URL(hit.url);
     identity.hash = '';
-    const encodedPairs = [...identity.searchParams].map(pair => new URLSearchParams([pair]).toString());
-    identity.search = encodedPairs.sort().join('&');
+    // Sort names stably because repeated-name values can be order-sensitive.
+    identity.searchParams.sort();
     if (canonicalIdentities.has(identity.href)) throw Error('duplicate-result-evidence');
     canonicalIdentities.add(identity.href);
     return transform(hit, url, index + 1);
@@ -57,7 +57,7 @@ function rankedResults(hits, target, transform) {
 function tavilyResults(document, target) {
   const normalizeQuery=value=>value.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase();
   if (!document || typeof document.query !== 'string' || normalizeQuery(document.query)!==normalizeQuery(target.query) || !Array.isArray(document.results) || document.results.length > tavilyProviderSettings.max_results || document.usage?.credits !== 1) throw Error('invalid-response');
-  return rankedResults(document.results,target,(hit,url,rank)=>{
+  return rankedResults(document.results,(hit,url,rank)=>{
     if (!Number.isFinite(hit.score) || hit.score<0 || hit.score>1 || typeof hit.title!=='string' || typeof hit.content!=='string') throw Error('invalid-response');
     // Fast general search excludes Tavily's synthesized company records. If the provider contract changes, decline the cell rather than re-rank a mixed list.
     if(new URL(hit.url).hostname==='tavily.com'&&new URL(hit.url).pathname.startsWith('/knowledge/'))throw Error('invalid-response');
@@ -68,7 +68,7 @@ function providerResults(document, target, now) {
   const settings = geoProviderSettings;
   if(document?.engine_fallback===true)throw Error('provider-unavailable');
   if (!document || document.ok !== true || document.index !== settings.index || document.engine_fallback || document.query !== target.query || document.ranking !== settings.ranking || document.sort !== settings.sort || document.from !== settings.from || document.size !== settings.size || document.filters?.lang !== settings.lang || !Array.isArray(document.results) || document.results.length !== document.count || document.count > settings.size) throw Error('invalid-response');
-  return rankedResults(document.results, target, (hit, url, rank) => {
+  return rankedResults(document.results, (hit, url, rank) => {
     const captured = hit.source?.captured_at;
     if (typeof captured !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(captured)) throw Error('invalid-response');
     const captureAt = Date.parse(captured);
