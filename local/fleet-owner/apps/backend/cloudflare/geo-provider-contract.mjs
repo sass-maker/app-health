@@ -53,7 +53,13 @@ export function geoResultUrl(value) {
 }
 export function tavilyWebResult(value) {
   const url = new URL(geoResultUrl(value));
-  return !((url.hostname === 'tavily.com' || url.hostname.endsWith('.tavily.com')) && url.pathname.startsWith('/knowledge/'));
+  if(url.hostname!=='tavily.com'&&!url.hostname.endsWith('.tavily.com'))return true;
+  if(/%(?:2f|5c|00)/iu.test(url.pathname))return false;
+  let path;
+  try{path=decodeURIComponent(url.pathname).toLowerCase();}catch{return false;}
+  // The provider's synthesized records use the knowledge namespace. Ambiguous
+  // encoded Tavily paths cannot safely establish independent web evidence.
+  return path.split('/').filter(Boolean)[0]!=='knowledge'&&!/%[a-f0-9]{2}/iu.test(path);
 }
 function ownsRoot(url, target) {
   return url.hostname === target.rootDomain || url.hostname.endsWith('.' + target.rootDomain);

@@ -594,8 +594,8 @@ secret `TAVILY_API_KEY` only in the provider query step. It issues `fast` search
 (1 credit, excludes synthesized entity records), with 10 results, English
 preference, `auto_parameters=false`, no answers, raw content, or images. At most
 88 requests per weekly panel and at most 440 credits in a five-run month at the
-documented one credit per request. An absent or unexpected reported charge stops
-the run immediately. The dedicated free Researcher plan and 600-credit key cap prevent paid usage. Tavily's exact
+documented one credit per request. Any received response with an absent or unexpected
+charge stops the run immediately. The dedicated free Researcher plan and 600-credit key cap prevent paid usage. Tavily's exact
 response digest and redacted ranked URLs, score and derived relevance are stored;
 underlying page capture dates are unavailable. No returned snippets are retained.
 

@@ -343,14 +343,33 @@ test('Tavily stops on quota or auth denial and a malformed cell cannot poison la
     let calls=0;const result=await collectGeoProvider(active,{apiKey:'fixture',now:()=>at,pause:async()=>{},fetcher:async()=>{calls++;return new Response(null,{status});}});
     assert.equal(calls,1);assert.equal(result.observations[0].reason,reason);assert.ok(result.observations.slice(1).every(row=>row.attempts===0));
   }
-  for(const response of [()=>Response.json({usage:{credits:2}}),()=>Response.json({}),()=>new Response('invalid JSON',{headers:{'content-type':'application/json'}})]){
+  for(const response of [()=>Response.json({usage:{credits:2}}),()=>Response.json({}),()=>new Response('invalid JSON',{headers:{'content-type':'application/json'}}),()=>Response.json({usage:{credits:2}},{status:500}),()=>Response.json({},{status:503})]){
     let calls=0;const result=await collectGeoProvider(active,{apiKey:'fixture',now:()=>at,pause:async()=>{},fetcher:async()=>{calls++;return response();}});
     assert.equal(calls,1);assert.equal(result.observations[0].reason,'provider-credit-unverified');assert.ok(result.observations.slice(1).every(row=>row.attempts===0));
   }
   let calls=0;const result=await collectGeoProvider(active,{apiKey:'fixture',now:()=>at,pause:async()=>{},fetcher:async(_url,options)=>{
     calls++;const query=JSON.parse(options.body).query,target=active.targets.find(row=>row.query===query);
-    if(target===active.targets[0])return Response.json({query,usage:{credits:1},results:[{url:'https://tavily.com/knowledge/company/test',score:.9,title:'synthesized record',content:'test'}]});
+    if(target===active.targets[0])return Response.json({query,usage:{credits:1},results:[{url:calls===1?'https://tavily.com/knowledge/company/test':'https://tavily.com/%6Bnowledge/company/test',score:.9,title:'synthesized record',content:'test'}]});
     return Response.json({query,usage:{credits:1},results:[0,1].map(rank=>({url:`https://${target.rootDomain}/${rank}`,title:query,content:query,score:.9}))});
   }});
   assert.equal(calls,45);assert.equal(result.observations[0].reason,'invalid-response');assert.equal(result.observations[0].attempts,2);assert.ok(result.observations.slice(1).every(row=>row.class==='A'));
+});
+
+test('explicit providers pending before publication keep seeded root and legacy coverage historical',()=>{
+  const store=storeFixture();
+  const legacy={scope:'legacy-panel',expected:4,observed:4,complete:true,observedAt:at};
+  const seeded={generatedAt:at,outcomes:{geoAwareness:[
+    {projectId:projects[0].id,name:projects[0].name,domain:projects[0].domains[0],status:'top-three',observedAt:at,coverage:{...legacy,scope:'root-search'},topThree:{value:100,series:[]}},
+    {projectId:projects[1].id,observedAt:at,coverage:legacy},
+    {projectId:projects[2].id,observedAt:null,coverage:{...legacy,observedAt:null,observed:0,complete:false}},
+  ]}};
+  for(const source of [geoProvider,tavilyProvider,'invalid-setting']){
+    const projected=overlayGeoProvider(store,seeded,at,policyDigest,projects,source);
+    assert.equal(projected.hostedGeo.observations,0);assert.equal(projected.outcomes.geoAwareness[0].status,'retained');assert.equal(projected.outcomes.geoAwareness[0].coverage.scope,'historical-panel');
+  }
+  assert.equal(overlayGeoProvider(store,seeded,at,policyDigest,projects),seeded);
+  admitGeoProvider(store,policy,policyDigest,projects,catalogDigest,'125:1',now,tavilyProvider);
+  const projected=overlayGeoProvider(store,seeded,at,policyDigest,projects,tavilyProvider);
+  assert.equal(projected.outcomes.geoAwareness[1].coverage.observed,0);assert.deepEqual(projected.outcomes.geoAwareness[1].coverage.legacy,legacy);
+  assert.deepEqual(projected.outcomes.geoAwareness[2].coverage.legacy,seeded.outcomes.geoAwareness[2].coverage);
 });

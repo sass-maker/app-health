@@ -555,7 +555,7 @@ function geoResult(row: JsonRecord) {
     ...(row.retainedProviderGeo?.hostedImport ? [element("p",{class:"measurement-boundary-note"},["Prior FreeSerp Global independent-index panel · ",element("a",{href:geoBatchHref(row.retainedProviderGeo),target:"_blank",rel:"noreferrer"},["View prior provider batch ↗"])])] : []),
     ...(independentGeo(row) && row.hostedImport?.date ? [element("p",{class:"measurement-boundary-note"},[`Live query of ${geoProviderLabel(row.hostedImport?.source)}. `,independentGeoAge(row),row.oldestCaptureAt ? ` Oldest returned capture: ${formatted(row.oldestCaptureAt)}.` : ""])] : []),
     ...(row.coverage?.expected > 0 ? [element("p", { class: "measurement-boundary-note" }, [
-      `${row.coverage.scope === "root-search" ? "Current root panel" : "Legacy panel"}: ${row.coverage.observed}/${row.coverage.expected} queries observed${row.coverage.complete ? " · complete" : " · incomplete; missing queries are unmeasured"}.${row.coverage.legacy?.expected > 0 ? ` Separate legacy coverage: ${row.coverage.legacy.observed}/${row.coverage.legacy.expected}${row.coverage.legacy.observedAt ? ` observed ${formatted(row.coverage.legacy.observedAt)}` : " · never observed"}.` : ""}`,
+      `${row.status === "retained" || row.coverage.scope === "historical-panel" ? "Retained historical panel" : row.coverage.scope === "root-search" ? "Current root panel" : "Legacy panel"}: ${row.coverage.observed}/${row.coverage.expected} queries observed${row.coverage.complete ? " · complete" : " · incomplete; missing queries are unmeasured"}.${row.coverage.legacy?.expected > 0 ? ` Separate legacy coverage: ${row.coverage.legacy.observed}/${row.coverage.legacy.expected}${row.coverage.legacy.observedAt ? ` observed ${formatted(row.coverage.legacy.observedAt)}` : " · never observed"}.` : ""}`,
     ])] : []),
     metricGrid([
       { label: "Top three (A)", value: countOf(geoClassCount(row,"A"), geoMeasuredTotal(row)), detail: GEO_CLASS_NOTES.A },
@@ -571,7 +571,7 @@ function geoResult(row: JsonRecord) {
       {
         label: "Top-three rate",
         value: value(row.topThree, "%"),
-        detail: independentGeo(row) && !row.coverage?.complete ? "Partial coverage; rate unmeasured" : row.runCount > 1 ? `${row.runCount} runs of history` : "Baseline run only",
+        detail: row.status === "retained" ? "Historical rate" : independentGeo(row) && !row.coverage?.complete ? "Partial coverage; rate unmeasured" : row.runCount > 1 ? `${row.runCount} runs of history` : "Baseline run only",
       },
     ]),
     geoQueryLedger(row),
@@ -1714,9 +1714,9 @@ async function renderProject() {
           {
             label: "Top-three rate",
             value: sourceValue(geo, signalValue(geoRow?.topThree, "%")),
-            detail: independentGeo(geoRow ?? {}) && !geoRow?.coverage?.complete ? "Partial coverage; rate unmeasured" : geoRow?.runCount > 1 ? `${geoRow.runCount} runs of history` : "Baseline run only",
+            detail: geoRow?.status === "retained" ? "Historical rate" : independentGeo(geoRow ?? {}) && !geoRow?.coverage?.complete ? "Partial coverage; rate unmeasured" : geoRow?.runCount > 1 ? `${geoRow.runCount} runs of history` : "Baseline run only",
           },
-        ], independentGeo(geoRow ?? {}) ? (`${geoProviderLabel(geoRow?.hostedImport?.source)} independent-index rankings. ${geoRow?.coverage.observed}/${geoRow?.coverage.expected} queries qualified. ${independentGeoAge(geoRow ?? {})}`) : "GEO Observatory classes each configured query against the live SERP: A = own domain in the top three, B = partial page-one visibility, C = absent."),
+        ], geoRow?.status === "retained" ? "Historical GEO measurements retained while current provider coverage is unavailable." : independentGeo(geoRow ?? {}) ? (`${geoProviderLabel(geoRow?.hostedImport?.source)} independent-index rankings. ${geoRow?.coverage.observed}/${geoRow?.coverage.expected} queries qualified. ${independentGeoAge(geoRow ?? {})}`) : "GEO Observatory classes each configured query against the live SERP: A = own domain in the top three, B = partial page-one visibility, C = absent."),
         outcomePanel("AI Awareness", sourceStatus(awareness, aiRow?.status), signalTime(aiRow?.mention, aiRow?.recommendation), [
           { label: "Mentioned", value: sourceValue(awareness, signalValue(aiRow?.mention, "%")) },
           { label: "Recommended", value: sourceValue(awareness, signalValue(aiRow?.recommendation, "%")) },

@@ -1009,8 +1009,10 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
      observations:tavilyTargets.targets.map(target=>({product:target.product,qid:target.qid,query:target.query,observedAt:tavilyTargets.admittedAt,attempts:1,class:'A',reason:null,responseDigest:'c'.repeat(64),results:[0,1].map(rank=>({rank:rank+1,url:`https://${target.rootDomain}/${rank}`,plausible:true,queryRedacted:false,score:.9}))}))};
    const tavilyPost=await githubToken('production','POST',geoPostPath,tavilyClaims);
    assert.equal((await postProvider(providerBatch,tavilyPost)).status,409);
-   const syntheticTavily=structuredClone(tavilyBatch);syntheticTavily.observations[0].results[0].url='https://tavily.com/knowledge/company/fixture';
-   assert.equal((await postProvider(syntheticTavily,tavilyPost)).status,400);
+   for(const path of ['/knowledge/company/fixture','/%6Bnowledge/company/fixture']){
+     const syntheticTavily=structuredClone(tavilyBatch);syntheticTavily.observations[0].results[0].url='https://tavily.com'+path;
+     assert.equal((await postProvider(syntheticTavily,tavilyPost)).status,400);
+   }
    const tavilyAccepted=await postProvider(tavilyBatch,tavilyPost);assert.equal(tavilyAccepted.status,200);const tavilyReceipt=await tavilyAccepted.json();assert.equal(tavilyReceipt.observations,44);assert.equal(tavilyReceipt.medianCaptureAgeDays,null);
    assert.equal(snapshotDigest(await(await productionRequest('/v1/geo-observatory/provider?date='+targets.date)).json()),providerReceipt.digest);
    assert.equal(snapshotDigest(await(await productionRequest('/v1/geo-observatory/provider?source=tavily-search&date='+tavilyTargets.date)).json()),tavilyReceipt.digest);

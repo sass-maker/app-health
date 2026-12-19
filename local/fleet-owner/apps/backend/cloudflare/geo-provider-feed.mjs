@@ -240,14 +240,20 @@ function pendingProvider(store,payload,earlier,now,policyDigest,projects,source)
     const row=rootProjection(queries,pending,projects.find(project=>project.id===product),null,batch,null);
     const prior=priorRows.find(item=>item.projectId===product);
     const owner=payload.outcomes?.geoAwareness?.find(item=>item.projectId===product);
-    return {...row,coverage:{...row.coverage,legacy:prior?.coverage?.legacy??null},...(owner?.observedAt?{retainedGeo:{hostedImport:owner.hostedImport,coverage:owner.coverage,observedAt:owner.observedAt}}:{})};
+    const legacy=prior?.coverage?.scope==='legacy-panel'?prior.coverage:prior?.coverage?.legacy??null;
+    return {...row,coverage:{...row.coverage,legacy},...(owner?.observedAt?{retainedGeo:{hostedImport:owner.hostedImport,coverage:owner.coverage,observedAt:owner.observedAt}}:{})};
   });
   const expired=eligibleManifest&&Date.parse(now)-Date.parse(manifest.admittedAt)>maximumAdmissionMs;
-  return {...payload,hostedGeo:{source,date:null,scope:'current-root-policy',policyDigest,observations:0,roots:rows.length,observedAt:null,coverage:{expected:geoProviderQueryCount,observed:0,complete:false},state:source===invalidGeoProvider||expired?'unavailable':'pending',medianCaptureAgeDays:null,ownerRootBatch:payload.hostedGeo??null},outcomes:{...payload.outcomes,geoAwareness:[...rows,...(payload.outcomes?.geoAwareness??[]).filter(row=>!groups.has(row.projectId)).map(row=>row.observedAt?{...row,status:'retained'}:row)]}};
+  const historical=(payload.outcomes?.geoAwareness??[]).filter(row=>!groups.has(row.projectId)).map(row=>row.observedAt?{...row,status:'retained',coverage:row.coverage?.scope==='root-search'?{...row.coverage,scope:'historical-panel'}:row.coverage}:row);
+  return {...payload,hostedGeo:{source,date:null,scope:'current-root-policy',policyDigest,observations:0,roots:rows.length,observedAt:null,coverage:{expected:geoProviderQueryCount,observed:0,complete:false},state:source===invalidGeoProvider||expired?'unavailable':'pending',medianCaptureAgeDays:null,ownerRootBatch:payload.hostedGeo??null},outcomes:{...payload.outcomes,geoAwareness:[...rows,...historical]}};
 }
 
-export function overlayGeoProvider(store,payload,now,policyDigest,projects,source=geoProvider){
-  if(source===geoProvider)return overlaySource(store,payload,now,policyDigest,projects,source);
+export function overlayGeoProvider(store,payload,now,policyDigest,projects,source){
+  if(source===undefined)return overlaySource(store,payload,now,policyDigest,projects,geoProvider);
+  if(source===geoProvider){
+    const current=overlaySource(store,payload,now,policyDigest,projects,source);
+    return current===payload?pendingProvider(store,payload,payload,now,policyDigest,projects,source):current;
+  }
   if(!knownGeoProvider(source))source=invalidGeoProvider;
   const earlier=overlaySource(store,payload,now,policyDigest,projects,geoProvider);
   const selected=source===tavilyProvider?overlaySource(store,payload,now,policyDigest,projects,source):payload;

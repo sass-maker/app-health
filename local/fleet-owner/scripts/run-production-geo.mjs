@@ -13,7 +13,7 @@ const wait = (delay) => new Promise(resolve => setTimeout(resolve, delay));
 
 async function readProviderResponse(response) {
   if (!response.ok) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(()=>{});
     if (response.status === 429) throw Error('provider-rate-limited');
     if ([401, 403].includes(response.status)) throw Error('provider-auth-unavailable');
     if ([432, 433].includes(response.status)) throw Error('provider-quota-exhausted');
@@ -100,7 +100,7 @@ async function observe(target, fetcher, now, provider, apiKey) {
     }
     const response=await fetcher(url,options);
     const body=await readProviderResponse(response).catch(error=>{
-      if(provider===tavilyProvider&&response.ok)throw Error('provider-credit-unverified');
+      if(provider===tavilyProvider&&(response.ok||![401,403,429,432,433].includes(response.status)))throw Error('provider-credit-unverified');
       throw error;
     });
     results=provider===tavilyProvider?tavilyResults(body.document,target):providerResults(body.document,target,Date.parse(now()));
