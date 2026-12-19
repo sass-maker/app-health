@@ -198,3 +198,33 @@ it('does not requalify old or missing observations when current projection time 
   value.feeds[1].observedAt = null;
   expect(currentOperationsSnapshot(value, clock).feeds[1].freshness).toBe('missing');
 });
+it('ages hosted MCP checks into an actionable stale warning and preserves existing failures', () => {
+  const value = fixture();
+  const original = value.feeds[0];
+  value.feeds = [
+    {
+      ...original,
+      id: 'mcp:one',
+      name: 'One MCP',
+      familyId: 'mcp-health',
+      health: 'healthy',
+      maximumAgeMs: 36 * 3_600_000,
+    },
+    {
+      ...original,
+      id: 'mcp:two',
+      name: 'Two MCP',
+      familyId: 'mcp-health',
+      maximumAgeMs: 36 * 3_600_000,
+    },
+  ];
+  value.observations = [{ ...value.observations[0], feedId: 'mcp:two' }];
+  const current = currentOperationsSnapshot(value, Date.parse(observed) + 36 * 3_600_000);
+  expect(current.feeds[0].health).toBe('healthy');
+  const aged = currentOperationsSnapshot(current, Date.parse(observed) + 36 * 3_600_000 + 1);
+  expect(aged.feeds.map(({ health }) => health)).toEqual(['unknown', 'failing']);
+  expect(aged.observations.map(({ feedId }) => feedId)).toEqual(['mcp:two', 'mcp:one']);
+  expect(
+    currentOperationsSnapshot(aged, Date.parse(observed) + 37 * 3_600_000).observations,
+  ).toEqual(aged.observations);
+});

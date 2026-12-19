@@ -4,6 +4,7 @@ import { generateKeyPair, SignJWT } from 'jose';
 import { collectorAudience, verifyCollectorToken } from '../cloudflare/github-performance-exchange.mjs';
 import { mcpConnections, mcpHealthRows, qualifyMcpHealth, mcpHealthPublication } from '../cloudflare/mcp-health.mjs';
 import { buildOperationsSnapshot } from '../../../../../scripts/lib/operations-normalize.mjs';
+import { currentOperationsSnapshot, readOperationsSnapshot } from '../../../../../packages/contracts/src/operations.ts';
 
 const epoch = Math.floor(Date.now() / 1000);
 const now = new Date().toISOString();
@@ -49,13 +50,14 @@ test('bounded receipt, exact signed identity, idempotency and monotonic replacem
   const first = mcpHealthPublication(null, qualified, seedDigest);
   assert.equal(first.state, 'accepted');
   assert.equal(mcpHealthPublication(first.next, qualified, seedDigest).state, 'unchanged');
-  const changed = qualifyMcpHealth(raw(passed.slice(1)), identity, now);
+  const changed = qualifyMcpHealth(raw(passed.map((row,index) => index===0?{...row,status:'failed',errorCode:'request_unavailable'}:row)), identity, now);
   assert.equal(mcpHealthPublication(first.next, changed, seedDigest).state, 'conflict');
   const newer = qualifyMcpHealth(raw(passed, { checkedAt: now, runAttempt: 2 }), { ...identity, runAttempt: 2 }, now);
   assert.equal(mcpHealthPublication(first.next, newer, seedDigest).state, 'accepted');
   const old = { ...qualified, runId: '1', checkedAt: now };
   assert.equal(mcpHealthPublication(first.next, old, seedDigest).state, 'conflict');
   for (const invalid of [
+    raw(passed.slice(1)),
     raw([...passed, passed[0]]), raw([{ ...passed[0], evidence: { body: 'private' } }]),
     raw([{ ...passed[0], plugin: 'unknown' }]), raw([{ ...passed[0], status: 'failed', errorCode: 'raw response' }]),
     raw(passed, { runId: '1' }), raw(passed, { summary: { failed: 0, skipped: 0, passed: 1, total: 1 } }),
@@ -64,8 +66,10 @@ test('bounded receipt, exact signed identity, idempotency and monotonic replacem
 });
 
 test('production Operations distinguishes public, protected, failing, stale, incomplete and local connections', () => {
-  const checks = passed.filter(row => !(row.plugin === 'high-signal-native' && row.id === 'direct-initialize')).map(row =>
-    row.plugin === 'saas-maker' ? { ...row, status: 'failed', errorCode: 'request_unavailable' } : row);
+  const checks = passed.map(row =>
+    row.plugin === 'saas-maker' ? { ...row, status: 'failed', errorCode: 'request_unavailable' } :
+    row.plugin === 'high-signal-native' && row.id === 'direct-initialize' ? {...row,status:'skipped',skipReason:'pagination_dataset_too_small'} :
+    row.plugin==='starboard'&&row.id==='pagination'?{...row,status:'skipped',skipReason:'pagination_dataset_too_small'}:row);
   const receipt = qualifyMcpHealth(raw(checks), identity, now);
   const activeIds = ['saas-maker', 'starboard', 'anchor', 'app-health', 'high-signal', 'techdata', 'linkedin-insights'];
   const rows = mcpHealthRows(receipt, activeIds, now);
@@ -75,6 +79,7 @@ test('production Operations distinguishes public, protected, failing, stale, inc
   assert.equal(row('anchor').health, 'attention');
   assert.match(row('anchor').limitations, /Signed-in account tool reads are unmeasured/);
   assert.equal(row('high-signal-native').health, 'unknown');
+  assert.match(row('high-signal-native').summary,/Required checks were skipped/);
   assert.equal(row('local:app-health').health, 'unavailable');
   assert.equal(row('research-papers').projectId, 'techdata');
   assert.equal(row('calorie'), undefined);
@@ -84,6 +89,30 @@ test('production Operations distinguishes public, protected, failing, stale, inc
   assert.equal(snapshot.families.find(family => family.id === 'mcp-health').connected, true);
   assert.equal(snapshot.feeds.find(feed => feed.id === 'mcp:saas-maker').health, 'failing');
   assert.ok(snapshot.observations.some(observation => observation.feedId === 'mcp:saas-maker'));
+  assert.ok(snapshot.observations.some(observation => observation.feedId === 'mcp:high-signal-native'));
   assert.ok(!snapshot.observations.some(observation => observation.feedId === 'mcp:local:app-health'));
   assert.equal(snapshot.feeds.find(feed => feed.id === 'mcp:starboard').maximumAgeMs, 36 * 3_600_000);
+  const future=Date.parse(checkedAt)+36*3_600_000+1;
+  const aged=currentOperationsSnapshot(readOperationsSnapshot(snapshot),future);
+  assert.equal(aged.feeds.find(feed=>feed.id==='mcp:starboard').health,'unknown');
+  assert.equal(aged.feeds.find(feed=>feed.id==='mcp:starboard').freshness,'stale');
+  assert.equal(aged.observations.filter(observation=>observation.feedId==='mcp:starboard').length,1);
+  assert.equal(aged.observations.filter(observation=>observation.feedId==='mcp:saas-maker').length,1);
+  assert.ok(!aged.observations.some(observation=>observation.feedId==='mcp:local:app-health'));
+  const omitted=mcpHealthRows({...receipt,checks:receipt.checks.filter(check=>check.plugin!=='starboard')},activeIds,now);
+  assert.match(omitted.find(connection=>connection.id==='mcp:starboard').summary,/latest receipt omitted/);
+});
+
+test('maximum bounded receipt preserves useful failure detail without invalidating Operations',()=>{
+  const checks=[...passed,...Array.from({length:100},(_,index)=>({
+    plugin:'starboard',id:`test-${String(index).padStart(3,'0')}-${'x'.repeat(70)}`,status:'failed',errorCode:'x'.repeat(80)
+  }))];
+  const receipt=qualifyMcpHealth(raw(checks),identity,now);
+  const rows=mcpHealthRows(receipt,['starboard'],now);
+  const catalog={projects:[{id:'starboard',name:'Starboard',lifecycle:{status:'active'},purpose:{audience:'public'},classification:{kind:'web'}}]};
+  const snapshot=readOperationsSnapshot(buildOperationsSnapshot({catalog,mcpHealth:rows,now}));
+  assert.equal(snapshot.feeds[0].health,'failing');
+  assert.match(snapshot.feeds[0].summary,/100 failed/);
+  assert.match(snapshot.feeds[0].summary,/95 more failures/);
+  assert.ok(snapshot.feeds[0].summary.length<2000);
 });

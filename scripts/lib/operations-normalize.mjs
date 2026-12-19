@@ -391,7 +391,10 @@ function normalizeMcpHealth(builder, rows) {
       limitations: row.limitations,
       ...(row.evidenceUrl ? { evidenceUrl: row.evidenceUrl } : {}),
     });
-    if (row.scope !== 'local' && (feed.health === 'failing' || feed.freshness !== 'current')) {
+    if (
+      row.scope !== 'local' &&
+      (['failing', 'unknown'].includes(feed.health) || feed.freshness !== 'current')
+    ) {
       builder.observe(feed, {
         scope: 'mcp',
         severity: feed.health === 'failing' ? 'error' : 'warning',

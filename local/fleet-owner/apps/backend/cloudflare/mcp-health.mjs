@@ -107,8 +107,14 @@ const invalid = () => {
   throw Object.assign(new Error('Invalid MCP health receipt'), { statusCode: 400 });
 };
 const pluginIds = new Set(mcpConnections.map(({ plugin }) => plugin));
+const requiredChecks = mcpConnections.flatMap(({ plugin, required }) =>
+  required.map((id) => `${plugin}/${id}`),
+);
 const checkId = /^[a-z][a-z0-9-]{0,79}$/u;
 const reason = /^[a-z][a-z0-9_]{0,79}$/u;
+const allowedPaginationSkip = ({ id, skipReason }) =>
+  ['pagination', 'first-party-pagination', 'authenticated-pagination'].includes(id) &&
+  skipReason === 'pagination_dataset_too_small';
 
 export function qualifyMcpHealth(input, identity, now = new Date().toISOString()) {
   if (
@@ -173,7 +179,8 @@ export function qualifyMcpHealth(input, identity, now = new Date().toISOString()
     .sort((a, b) => a.plugin.localeCompare(b.plugin) || a.id.localeCompare(b.id));
   if (
     !exactKeys(input.summary, 'failed,passed,skipped,total') ||
-    Object.keys(summary).some((key) => input.summary[key] !== summary[key])
+    Object.keys(summary).some((key) => input.summary[key] !== summary[key]) ||
+    requiredChecks.some((key) => !seen.has(key))
   )
     invalid();
   return {
@@ -221,8 +228,7 @@ export function mcpHealthRows(receipt, activeIds, now) {
             ? 'stale'
             : 'current';
       const skippedRequired = skipped.some(
-        ({ id, skipReason }) =>
-          connection.required.includes(id) && skipReason !== 'pagination_dataset_too_small',
+        (check) => connection.required.includes(check.id) && !allowedPaginationSkip(check),
       );
       const health =
         freshness === 'missing'
@@ -238,6 +244,17 @@ export function mcpHealthRows(receipt, activeIds, now) {
         connection.scope === 'protected'
           ? 'Cloud verification covers the protocol and authentication boundary. Signed-in account tool reads are unmeasured.'
           : 'Scheduled public protocol and bounded read-only checks.';
+      const failureDetails = failed
+        .slice(0, 5)
+        .map(({ id, errorCode }) => `${id}: ${errorCode}`)
+        .join('; ');
+      const summary = [
+        `${passed} passed · ${failed.length} failed · ${skipped.length} skipped.`,
+        missing.length ? `${missing.length} expected checks missing.` : '',
+        skippedRequired ? 'Required checks were skipped without a qualified pagination exemption.' : '',
+        failureDetails,
+        failed.length > 5 ? `${failed.length - 5} more failures in source evidence.` : '',
+      ].filter(Boolean).join(' ');
       return {
         id: `mcp:${connection.plugin}`,
         name: connection.name,
@@ -248,8 +265,10 @@ export function mcpHealthRows(receipt, activeIds, now) {
         scope: connection.scope,
         checks,
         summary: checks.length
-          ? `${passed} passed · ${failed.length} failed · ${skipped.length} skipped. ${missing.length ? `${missing.length} expected checks missing. ` : ''}${failed.map(({ id, errorCode }) => `${id}: ${errorCode}`).join('; ')}`.trim()
-          : 'Awaiting first production receipt.',
+          ? summary
+          : receipt
+            ? 'The latest receipt omitted this connection.'
+            : 'Awaiting first production receipt.',
         limitations: limit,
         ...(observedAt
           ? {
