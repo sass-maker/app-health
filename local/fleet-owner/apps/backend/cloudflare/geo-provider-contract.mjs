@@ -104,7 +104,10 @@ function validTarget(target) {
 }
 export function validateGeoProviderManifest(manifest) {
   if (manifest?.format !== geoProviderTargetFormat || manifest.source !== geoProvider || typeof manifest.admitted !== 'boolean') fail('GEO collector targets unavailable');
-  if (!manifest.admitted) return manifest;
+  if (!manifest.admitted) {
+    if (!exactKeys(manifest,'admitted,format,reason,source') || !['already-published','published-without-measurement','admitted-without-publication'].includes(manifest.reason)) fail('Invalid GEO admission decision');
+    return manifest;
+  }
   if (!exactKeys(manifest, 'admitted,admittedAt,date,format,ownerStoreId,policyDigest,runId,seedDigest,source,targets') || !/^production-[a-z0-9-]{1,100}$/u.test(manifest.ownerStoreId) || !validDigest(manifest.seedDigest) || !validDigest(manifest.policyDigest) || !date(manifest.date) || !runId(manifest.runId) || !iso(manifest.admittedAt) || !Array.isArray(manifest.targets) || manifest.targets.length !== geoProviderQueryCount || !manifest.targets.every(validTarget) || new Set(manifest.targets.map(target => target.qid)).size !== geoProviderQueryCount) fail('Invalid GEO collector target panel');
   return manifest;
 }
@@ -118,15 +121,17 @@ function validateObservation(row, target, admittedAt, now) {
   if (!exactKeys(row, 'attempts,class,observedAt,product,qid,query,reason,results') || row.product !== target.product || row.qid !== target.qid || row.query !== target.query || ![0, 1, 2].includes(row.attempts) || !iso(row.observedAt) || Date.parse(row.observedAt) < Date.parse(admittedAt) - 60_000 || Date.parse(row.observedAt) > now + 300_000 || !Array.isArray(row.results) || row.results.length > geoProviderSettings.size) fail('Invalid GEO observation');
   if (new TextEncoder().encode(JSON.stringify(row)).length > geoProviderObservationLimit) fail('GEO observation exceeds the evidence limit');
   row.results.forEach((result, index) => validateResult(result, target, index, now));
-  if (new Set(row.results.map(result => result.url)).size !== row.results.length) fail('Duplicate GEO result URL');
+  // Distinct ranked URLs can share a path after credential-safe query removal.
+  const unredacted = row.results.filter(result => !result.queryRedacted);
+  if (new Set(unredacted.map(result => result.url)).size !== unredacted.length) fail('Duplicate unredacted GEO result URL');
   const qualified = geoProviderClass(target, row.results);
   if (row.class !== qualified || (qualified !== null && (row.reason !== null || row.attempts < 1))) fail('GEO class conflicts with evidence');
   if (qualified === null) {
     if (!geoProviderReasons.includes(row.reason)) fail('Unqualified GEO observation requires a failure reason');
     if (row.reason === 'not-attempted-provider-paused') {
       if (row.attempts !== 0 || row.results.length) fail('Paused GEO query cannot have search evidence');
-    } else if (row.reason === 'provider-rate-limited') {
-      if (row.attempts < 1 || row.results.length) fail('Rate-limited GEO query cannot have search evidence');
+    } else if (row.reason === 'provider-rate-limited' || row.reason === 'provider-outage') {
+      if (row.attempts < 1 || row.results.length) fail('Paused provider query cannot have search evidence');
     } else if (row.attempts !== 2) fail('Unqualified GEO observation requires a bounded retry');
   }
   if (row.results.length && row.reason !== null && row.reason !== (row.results.length < 2 ? 'insufficient-results' : 'insufficient-plausible-results')) fail('GEO failure reason conflicts with evidence');
@@ -136,11 +141,14 @@ export function qualifyGeoProviderBatch(input, manifest, now) {
   const observations = new Map(input.observations.map(row => [row?.qid, row]));
   if (observations.size !== geoProviderQueryCount) fail('Duplicate GEO provider observations');
   let providerPaused = false;
+  let previousReason = null;
   for (const target of manifest.targets) {
     const row = observations.get(target.qid);
     validateObservation(row, target, manifest.admittedAt, now);
     if (providerPaused !== (row.reason === 'not-attempted-provider-paused')) fail('GEO provider pause sequence is invalid');
+    if (row.reason === 'provider-outage' && row.attempts === 1 && !['provider-unavailable','invalid-response'].includes(previousReason)) fail('GEO provider outage sequence is invalid');
     if (row.reason === 'provider-rate-limited' || row.reason === 'provider-outage') providerPaused = true;
+    previousReason = row.reason;
   }
   const result = { ...input, observations: manifest.targets.map(target => observations.get(target.qid)) };
   if (new TextEncoder().encode(JSON.stringify(result)).length > geoProviderBatchLimit) fail('GEO provider batch exceeds the byte limit');

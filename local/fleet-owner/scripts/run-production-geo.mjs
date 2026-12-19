@@ -37,6 +37,7 @@ function providerResults(document, target, now) {
   const settings = geoProviderSettings;
   if(document?.engine_fallback===true)throw Error('provider-unavailable');
   if (!document || document.ok !== true || document.index !== settings.index || document.engine_fallback || document.query !== target.query || document.ranking !== settings.ranking || document.sort !== settings.sort || document.from !== settings.from || document.size !== settings.size || document.filters?.lang !== settings.lang || !Array.isArray(document.results) || document.results.length !== document.count || document.count > settings.size) throw Error('invalid-response');
+  if (new Set(document.results.map(hit => hit?.url)).size !== document.results.length) throw Error('invalid-response');
   const results = document.results.map((hit, index) => {
     const url = geoResultUrl(hit.url);
     const captured = hit.source?.captured_at;
@@ -48,7 +49,6 @@ function providerResults(document, target, now) {
     if (hit.source?.index !== 'FreeSerp Global' || !Number.isFinite(captureAt) || captureAt > now + 300_000 || typeof captureDigest !== 'string' || !/^(?:sha1:[A-Z2-7]{32}|sha256:[a-f0-9]{64})$/u.test(captureDigest)) throw Error('invalid-response');
     return { rank: index + 1, url, queryRedacted:new URL(hit.url).search!==new URL(url).search, captureAt: new Date(captureAt).toISOString(), captureDigest, plausible: geoProviderPlausible(target, hit) };
   });
-  if (new Set(results.map(result => result.url)).size !== results.length) throw Error('invalid-response');
   return results;
 }
 async function observe(target, fetcher, now) {
@@ -71,26 +71,35 @@ async function observe(target, fetcher, now) {
 }
 export async function collectGeoProvider(manifest, { fetcher = fetch, now = () => new Date().toISOString(), pause = wait } = {}) {
   validateGeoProviderManifest(manifest);
-  if (!manifest.admitted) return null;
+  if (!manifest.admitted) {
+    if(manifest.reason==='already-published')return null;
+    throw Error('Weekly GEO admission has no qualified publication');
+  }
   const observations = [];
   const outage = reason => ['provider-unavailable', 'invalid-response'].includes(reason);
   let providerPaused = false;
+  let consecutiveOutages = 0;
+  function track(result) {
+    consecutiveOutages=outage(result.reason)?consecutiveOutages+1:0;
+    if(consecutiveOutages>=2)return {...result,reason:'provider-outage'};
+    return result;
+  }
+  const stops = result => ['provider-rate-limited','provider-outage'].includes(result.reason);
   for (const target of manifest.targets) {
     if (providerPaused) {
       observations.push({ product:target.product,qid:target.qid,query:target.query,observedAt:now(),class:null,reason:'not-attempted-provider-paused',results:[],attempts:0 });
       continue;
     }
     if (observations.length) await pause(requestIntervalMs);
-    const first = await observe(target, fetcher, now);
-    if (first.class !== null || first.reason === 'provider-rate-limited') {
+    const first = track(await observe(target, fetcher, now));
+    if (first.class !== null || stops(first)) {
       observations.push({ ...first, attempts: 1 });
-      providerPaused = first.reason === 'provider-rate-limited';
+      providerPaused = stops(first);
     } else {
       await pause(retryIntervalMs);
-      const second = await observe(target, fetcher, now);
-      const repeatedOutage = outage(first.reason) && outage(second.reason);
-      providerPaused = repeatedOutage || second.reason === 'provider-rate-limited';
-      observations.push({ ...second, reason: repeatedOutage ? 'provider-outage' : second.reason, attempts: 2 });
+      const second = track(await observe(target, fetcher, now));
+      providerPaused = stops(second);
+      observations.push({ ...second, attempts: 2 });
     }
   }
   return qualifyGeoProviderBatch({
@@ -104,7 +113,7 @@ async function main(args) {
   const manifest = JSON.parse(await readFile(args[0], 'utf8'));
   const batch = await collectGeoProvider(manifest);
   if (!batch) {
-    console.log('Weekly GEO collection already admitted or published.');
+    console.log('Weekly GEO collection already published qualified evidence.');
     return;
   }
   await writeFile(args[1], JSON.stringify(batch), { mode: 0o600, flag: 'wx' });

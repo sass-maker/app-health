@@ -41,7 +41,7 @@ test('weekly production admission is pinned and results cannot turn unqualified 
   const store = storeFixture(), manifest = admit(store);
   assert.equal(manifest.targets.length, 44);
   assert.deepEqual(admit(store), manifest);
-  assert.equal(admit(store, '123:2').admitted, false);
+  assert.equal(admit(store, '123:2').reason, 'admitted-without-publication');
   assert.equal(admit(store, '124:1').admitted, false);
   const batch = batchFor(manifest, true);
   assert.equal(qualifyGeoProviderBatch(batch, manifest, now).observations.length, 44);
@@ -99,7 +99,7 @@ test('collector uses only exact queries and bounded requests, verifies ordered p
   assert.ok(!JSON.stringify(batch).includes('private-marker'));
   const problem = manifest.targets[3];
   assert.equal(geoProviderPlausible(problem, { url: 'https://unrelated.net/', title: 'random lookup' }), false);
-  const unavailable = await collectGeoProvider({ format: manifest.format, source: manifest.source, admitted: false }, { fetcher: () => assert.fail('No second run should issue requests') });
+  const unavailable = await collectGeoProvider({ format: manifest.format, source: manifest.source, admitted: false, reason:'already-published' }, { fetcher: () => assert.fail('No second run should issue requests') });
   assert.equal(unavailable, null);
 });
 
@@ -162,7 +162,7 @@ test('private durable publication preserves earlier web-search history and withh
   assert.equal(nextRows[1].topThree.series.length,2);
 });
 
-test('verified same-owner seed rollover retains old private batches and starts a fresh series',async()=>{
+test('metadata-layer seed isolation retains same-store batches and starts a fresh series; production reseed requires a fresh identity',async()=>{
   const store=storeFixture(),bucket=bucketFixture(),manifest=admit(store),first=batchFor(manifest),reserved=reserve(store,first);
   await persistGeoProvider(bucket,first,reserved.digest);completeGeoProvider(store,first,reserved.digest,projects,now);
   const newSeed='e'.repeat(64),newPolicy={...policy,seedDigest:newSeed},newPolicyDigest=snapshotDigest(newPolicy);
@@ -219,10 +219,53 @@ test('separate provider receipts, applicable stale legacy coverage, and zero qua
   await persistGeoProvider(bucket,emptyClaim.batch,emptyClaim.digest);completeGeoProvider(store,emptyClaim.batch,emptyClaim.digest,projects,later);
   const failed=outcomeProjection(overlayGeoProvider(store,baseline,laterAt,policyDigest,projects),'geo-awareness',{receipt:readRefreshReceipt(store,'geo-freeserp'),now:laterAt});
   assert.equal(failed.source.state,'failed');
-  assert.equal(failed.source.resultCount,0);
+  assert.equal(failed.source.resultCount,0);assert.equal(failed.source.rootBatch.state,'unavailable');assert.equal(failed.source.rootBatch.observedAt,null);assert.equal(failed.source.rootBatch.attemptedAt,laterAt);
   assert.ok(failed.rows.every(row=>row.observedAt===null&&row.classes.A===0&&row.status==='unavailable'));
   assert.equal(failed.rows[0].observations[0].lastGood.class,'A');
   assert.equal(readRefreshReceipt(store,'geo').runId,'owner');
   recordRefreshReceipt(store,{family:'geo',runId:'owner-next',state:'succeeded',startedAt:laterAt,finishedAt:laterAt,resultCount:44});
   assert.equal(readRefreshReceipt(store,'geo-freeserp').state,'failed');
+  const denied=admit(store,'999:2',later+1000);
+  assert.equal(denied.reason,'published-without-measurement');
+  await assert.rejects(collectGeoProvider(denied,{fetcher:()=>assert.fail('No repeated collection')}),/no qualified publication/);
+  const thirdTime=later+7*86400000,thirdManifest=admit(store,'1000:1',thirdTime),third=batchFor(thirdManifest),thirdClaim=reserve(store,third,thirdTime);
+  await persistGeoProvider(bucket,thirdClaim.batch,thirdClaim.digest);completeGeoProvider(store,thirdClaim.batch,thirdClaim.digest,projects,thirdTime);
+  const thirdAt=new Date(thirdTime).toISOString(),ownerAt=new Date(thirdTime+1000).toISOString();
+  const newer={...baseline,hostedGeo:{date:ownerAt.slice(0,10),policyDigest,provenance:'owner-qualified-web-search'},outcomes:{geoAwareness:[{...prior,observedAt:ownerAt,hostedImport:{date:ownerAt.slice(0,10),policyDigest,scope:'current-root-policy',source:'owner-qualified-web-search'}}]}};
+  const recovered=overlayGeoProvider(store,newer,ownerAt,policyDigest,projects);
+  assert.equal(recovered.outcomes.geoAwareness[0].observations[0].previousClass,'A');
+  assert.equal(recovered.outcomes.geoAwareness[0].retainedGeo.hostedImport.scope,'current-root-policy');
+  assert.equal(recovered.hostedGeo.ownerRootBatch.provenance,'owner-qualified-web-search');
+});
+
+test('denied unpublished admission fails without re-running queries and consecutive outage spans queries',async()=>{
+ const store=storeFixture(),manifest=admit(store);
+ const denied=admit(store,'123:2',now+2*3600000);
+ assert.equal(denied.reason,'admitted-without-publication');
+ await assert.rejects(collectGeoProvider(denied,{fetcher:()=>assert.fail('No extra provider query')}),/no qualified publication/);
+ let calls=0;
+ const batch=await collectGeoProvider(manifest,{now:()=>at,pause:async()=>{},fetcher:async address=>{
+   calls++;
+   if(calls>1)return new Response(null,{status:503});
+   return Response.json({ok:true,...geoProviderSettings,filters:{lang:'en'},query:new URL(address).searchParams.get('q'),count:0,results:[]});
+ }});
+ assert.equal(calls,3);
+ assert.equal(batch.observations[0].reason,'provider-unavailable');
+ assert.equal(batch.observations[1].reason,'provider-outage');assert.equal(batch.observations[1].attempts,1);
+ assert.ok(batch.observations.slice(2).every(row=>row.attempts===0));
+});
+
+test('query stripping preserves distinct original URL ranks sharing one redacted path',async()=>{
+ const manifest=admit(storeFixture());
+ let calls=0;
+ const batch=await collectGeoProvider(manifest,{now:()=>at,pause:async()=>{},fetcher:async address=>{
+   calls++;
+   const query=new URL(address).searchParams.get('q'),target=manifest.targets.find(row=>row.query===query);
+   const results=[1,2].map(index=>({url:'https://'+target.rootDomain+'/watch?v='+index,source:{index:'FreeSerp Global',captured_at:capture,digest}}));
+   return Response.json({ok:true,...geoProviderSettings,filters:{lang:'en'},query,count:2,results});
+ }});
+ assert.equal(calls,44);assert.ok(batch.observations.every(row=>row.class==='A'));
+ assert.equal(batch.observations[0].results[0].url,batch.observations[0].results[1].url);
+ assert.deepEqual(batch.observations[0].results.map(row=>row.rank),[1,2]);
+ assert.ok(batch.observations[0].results.every(row=>row.queryRedacted));
 });

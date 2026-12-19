@@ -26,19 +26,23 @@ function sameIdentity(row, identity, seedDigest) {
 function keyForBatch(batch, digest) {
   return `geo-provider-batches/${geoProvider}/${batch.ownerStoreId}/${batch.seedDigest}/${batch.policyDigest}/${batch.date}-${digest}.json`;
 }
-function noAdmission() {
-  return { format: geoProviderTargetFormat, source: geoProvider, admitted: false };
+function noAdmission(reason) {
+  return { format: geoProviderTargetFormat, source: geoProvider, admitted: false, reason };
 }
 export function admitGeoProvider(store, policy, policyDigest, projects, catalogDigest, runId, now) {
   if (ownerEnvironment(policy.ownerStoreId) !== 'production' || !validDigest(policy.seedDigest) || !validDigest(policyDigest) || !validDigest(catalogDigest) || !/^[1-9]\d{0,19}:[1-9]\d{0,5}$/u.test(runId)) fail('GEO provider admission unavailable', 503);
   const current = state(store);
   if (current.runs.some(row => row.ownerStoreId !== policy.ownerStoreId)) fail('GEO provider history belongs to another owner', 409);
   const week = weekStart(now);
-  if (current.runs.some(row => row.week === week)) return noAdmission();
+  const published = current.runs.find(row => row.week === week);
+  if (published) {
+    if (!sameIdentity(published, policy.ownerStoreId, policy.seedDigest) || published.policyDigest !== policyDigest) return noAdmission('admitted-without-publication');
+    return noAdmission(published.observations > 0 ? 'already-published' : 'published-without-measurement');
+  }
   const previous = current.admission;
   if (previous?.week === week) {
     if (previous.manifest.runId === runId && !previous.pendingDigest && now - Date.parse(previous.manifest.admittedAt) <= maximumAdmissionMs && sameIdentity(previous.manifest, policy.ownerStoreId, policy.seedDigest) && previous.manifest.policyDigest === policyDigest && previous.catalogDigest === catalogDigest) return previous.manifest;
-    return noAdmission();
+    return noAdmission('admitted-without-publication');
   }
   if (previous?.pendingDigest && now - Date.parse(previous.manifest.admittedAt) <= maximumAdmissionMs) fail('Earlier GEO provider publication requires recovery', 409);
   if (current.runs.length >= maximumRuns) fail('GEO provider history is full', 409);
@@ -96,7 +100,7 @@ function rootProjection(targets, observations, project, previous, batch, accepte
     return { qid: target.qid, query: target.query, kind: target.kind, class: row.class, source: geoProvider,
       reason: row.reason, attempts:row.attempts, lastGood, resultCount: row.results.length, plausibleCount: row.results.filter(result => result.plausible).length,
       oldestCaptureAt: captures[0] ?? null, newestCaptureAt: captures.at(-1) ?? null,
-      observedAt: row.observedAt, previousClass: row.class === null ? null : previousReading?.class ?? null };
+      observedAt: row.observedAt, previousClass: row.class === null ? null : previousReading?.class ?? previousReading?.lastGood?.class ?? null };
   });
   const observed = counts.A + counts.B + counts.C;
   const complete = observed === targets.length;
@@ -133,7 +137,9 @@ export function completeGeoProvider(store, batch, digest, projects, now) {
   const receipt = { source: geoProvider, provenance: 'github-hosted-independent-index', ownerStoreId: batch.ownerStoreId, seedDigest: batch.seedDigest,
     policyDigest: batch.policyDigest, date: batch.date, digest, runId: batch.runId, week: admission.week,
     observations: measured, expected: geoProviderQueryCount, requests: batch.observations.reduce((sum, row) => sum + row.attempts, 0),
-    roots: projection.length, medianCaptureAgeDays: medianCaptureAge(batch.observations), observedAt: batch.observations.map(row => row.observedAt).sort().at(-1), acceptedAt };
+    roots: projection.length, medianCaptureAgeDays: medianCaptureAge(batch.observations),
+    observedAt: batch.observations.filter(row => row.class !== null).map(row => row.observedAt).sort().at(-1) ?? null,
+    attemptedAt: batch.observations.filter(row => row.attempts > 0).map(row => row.observedAt).sort().at(-1) ?? null, acceptedAt };
   store.setMetadata(metadataKey, { runs: [...current.runs, receipt], projection, admission: null }, { now: acceptedAt });
   recordRefreshReceipt(store, { family: 'geo-freeserp', scope: 'portfolio', runId: 'geo-provider:' + digest,
     label: 'FreeSerp Global independent-index queries', state: measured === geoProviderQueryCount ? 'succeeded' : 'failed',
@@ -202,11 +208,12 @@ export function overlayGeoProvider(store, payload, now, policyDigest, projects) 
     if (!retained?.observedAt) return projected;
     const { retainedGeo: _older, ...earlier } = retained;
     return { ...projected, retainedGeo: { ...earlier, status: 'retained', coverage: earlier.coverage ? { ...earlier.coverage, scope: 'historical-panel' } : null,
-      ...(earlier.hostedImport ? { hostedImport: { ...earlier.hostedImport, scope: 'historical-policy' } } : {}) } };
+      ...(earlier.hostedImport ? { hostedImport: earlier.hostedImport } : {}) } };
   });
   const fresh = observationFreshness(latest.observedAt, now, EVIDENCE_POLICIES.geo.maximumAgeMs) === 'current';
   return { ...payload, generatedAt: Date.parse(latest.acceptedAt) > Date.parse(payload.generatedAt) ? latest.acceptedAt : payload.generatedAt,
     hostedGeo: { ...latest, scope: 'current-root-policy', coverage: { expected: geoProviderQueryCount, observed: latest.observations, complete: latest.observations === geoProviderQueryCount },
-      state: fresh ? latest.observations === geoProviderQueryCount ? 'fresh' : 'partial' : 'stale' },
+      state: !latest.observations ? 'unavailable' : fresh ? latest.observations === geoProviderQueryCount ? 'fresh' : 'partial' : 'stale',
+      ownerRootBatch: payload.hostedGeo ?? null },
     outcomes: { ...payload.outcomes, geoAwareness: [...rows, ...previous.filter(row => !currentIds.has(row.projectId))] } };
 }
