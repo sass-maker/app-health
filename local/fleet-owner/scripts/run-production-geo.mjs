@@ -2,7 +2,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import {
-  geoProvider, geoProviderBatchFormat, geoProviderEndpoint, geoProviderSettings, geoProviderResponseLimit,
+  geoProvider, geoProviderBatchFormat, geoProviderEndpoint, geoProviderSettings, geoProviderResponseLimit, geoProviderObservationLimit,
   geoResultUrl, geoProviderPlausible, geoProviderClass, validateGeoProviderManifest, qualifyGeoProviderBatch,
 } from '../apps/backend/cloudflare/geo-provider-contract.mjs';
 
@@ -11,7 +11,7 @@ const retryIntervalMs = 31_000; // The provider documents a 30-second edge cache
 const wait = (delay) => new Promise(resolve => setTimeout(resolve, delay));
 
 async function readProviderResponse(response) {
-  if (!response.ok) { await response.body?.cancel(); throw Error('provider-unavailable'); }
+  if (!response.ok) { await response.body?.cancel(); throw Error(response.status===429?'provider-rate-limited':'provider-unavailable'); }
   if (!response.body || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') { await response.body?.cancel(); throw Error('invalid-response'); }
   const length = response.headers.get('content-length');
   if (length && (!/^\d+$/u.test(length) || Number(length) > geoProviderResponseLimit)) { await response.body.cancel(); throw Error('invalid-response'); }
@@ -35,13 +35,18 @@ async function readProviderResponse(response) {
 }
 function providerResults(document, target, now) {
   const settings = geoProviderSettings;
+  if(document?.engine_fallback===true)throw Error('provider-unavailable');
   if (!document || document.ok !== true || document.index !== settings.index || document.engine_fallback || document.query !== target.query || document.ranking !== settings.ranking || document.sort !== settings.sort || document.from !== settings.from || document.size !== settings.size || document.filters?.lang !== settings.lang || !Array.isArray(document.results) || document.results.length !== document.count || document.count > settings.size) throw Error('invalid-response');
   const results = document.results.map((hit, index) => {
     const url = geoResultUrl(hit.url);
-    const captureAt = Date.parse(hit.source?.captured_at);
+    const captured = hit.source?.captured_at;
+    if (typeof captured !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u.test(captured)) throw Error('invalid-response');
+    const captureAt = Date.parse(captured);
+    const expected = captured.length === 20 ? captured.replace('Z', '.000Z') : captured;
+    if (!Number.isFinite(captureAt) || new Date(captureAt).toISOString() !== expected) throw Error('invalid-response');
     const captureDigest = hit.source?.digest;
     if (hit.source?.index !== 'FreeSerp Global' || !Number.isFinite(captureAt) || captureAt > now + 300_000 || typeof captureDigest !== 'string' || !/^(?:sha1:[A-Z2-7]{32}|sha256:[a-f0-9]{64})$/u.test(captureDigest)) throw Error('invalid-response');
-    return { rank: index + 1, url, captureAt: new Date(captureAt).toISOString(), captureDigest, plausible: geoProviderPlausible(target, hit) };
+    return { rank: index + 1, url, queryRedacted:new URL(hit.url).search!==new URL(url).search, captureAt: new Date(captureAt).toISOString(), captureDigest, plausible: geoProviderPlausible(target, hit) };
   });
   if (new Set(results.map(result => result.url)).size !== results.length) throw Error('invalid-response');
   return results;
@@ -55,8 +60,10 @@ async function observe(target, fetcher, now) {
     const response = await fetcher(url.href, { redirect: 'error', signal: AbortSignal.timeout(25_000), headers: { accept: 'application/json', 'user-agent': 'AppHealth-GEO/1.0 (+https://health.sassmaker.com)' } });
     results = providerResults(await readProviderResponse(response), target, Date.parse(now()));
     if (results.length < 2) reason = 'insufficient-results';
+    const bound = { product: target.product, qid: target.qid, query: target.query, observedAt: now(), class: null, reason: 'insufficient-plausible-results', results, attempts: 2 };
+    if (Buffer.byteLength(JSON.stringify(bound)) > geoProviderObservationLimit) { results = []; throw Error('invalid-response'); }
   } catch (error) {
-    reason = error.message === 'provider-unavailable' || error instanceof TypeError && error.message === 'fetch failed' || ['AbortError', 'TimeoutError'].includes(error.name) ? 'provider-unavailable' : 'invalid-response';
+    reason = error.message === 'provider-rate-limited' ? 'provider-rate-limited' : error.message === 'provider-unavailable' || error instanceof TypeError && error.message === 'fetch failed' || ['AbortError', 'TimeoutError'].includes(error.name) ? 'provider-unavailable' : 'invalid-response';
   }
   const classification = geoProviderClass(target, results);
   if (classification === null && reason === null) reason = 'insufficient-plausible-results';
@@ -66,14 +73,24 @@ export async function collectGeoProvider(manifest, { fetcher = fetch, now = () =
   validateGeoProviderManifest(manifest);
   if (!manifest.admitted) return null;
   const observations = [];
+  const outage = reason => ['provider-unavailable', 'invalid-response'].includes(reason);
+  let providerPaused = false;
   for (const target of manifest.targets) {
+    if (providerPaused) {
+      observations.push({ product:target.product,qid:target.qid,query:target.query,observedAt:now(),class:null,reason:'not-attempted-provider-paused',results:[],attempts:0 });
+      continue;
+    }
     if (observations.length) await pause(requestIntervalMs);
     const first = await observe(target, fetcher, now);
-    if (first.class !== null) observations.push({ ...first, attempts: 1 });
-    else {
+    if (first.class !== null || first.reason === 'provider-rate-limited') {
+      observations.push({ ...first, attempts: 1 });
+      providerPaused = first.reason === 'provider-rate-limited';
+    } else {
       await pause(retryIntervalMs);
       const second = await observe(target, fetcher, now);
-      observations.push({ ...second, attempts: 2 });
+      const repeatedOutage = outage(first.reason) && outage(second.reason);
+      providerPaused = repeatedOutage || second.reason === 'provider-rate-limited';
+      observations.push({ ...second, reason: repeatedOutage ? 'provider-outage' : second.reason, attempts: 2 });
     }
   }
   return qualifyGeoProviderBatch({

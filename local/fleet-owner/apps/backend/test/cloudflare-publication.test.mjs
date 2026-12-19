@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {build,transform} from 'esbuild';
 import {Miniflare} from 'miniflare';
 import {generateKeyPair,exportJWK,SignJWT} from 'jose';
+import {numericEvidence} from '../../web/src/lib/evidence-table.mjs';
 import {writeEvidence} from '../cloudflare/evidence.mjs';
 import {clarityPolicy} from './fixtures/cloudflare/policy.mjs';
 const origin='https://dashboard.fixture.example',issuer='https://fixture.cloudflareaccess.com';
@@ -326,4 +327,22 @@ test('a scheduled missing catalog reference records a safe unavailable attempt a
    await f.rpc('configureRuntime',{...f.manifest,catalog:{...f.manifest.catalog,digest:'0'.repeat(64)},collectors:{usage:{enabled:true,schedule:true}}},1);await f.rpc('runAlarm');
    const control=await f.rpc('control'),receipt=control.metadata.find(row=>row.key==='evidence-refresh:usage:portfolio').value;assert.equal(receipt.failure.code,'SCHEDULE_REFERENCE_UNAVAILABLE');assert.ok(control.schedules[0].next_due>Date.parse(f.state.clock));assert.equal(f.state.requests.length,0);
  }finally{await f.close();}
+});
+
+test('dashboard GEO measurement counts exclude unavailable roots and keep partial roots explicit',async()=>{
+ const source=await readFile('apps/web/src/scripts/dashboard-client.ts','utf8');
+ const geoHelpers=source.slice(source.indexOf('function independentGeo('),source.indexOf('function geoBatchHref('));
+ const coverageHelper=source.slice(source.indexOf('function updateCoverage('),source.indexOf('function indexCoverageCount('));
+ const compiled=(await transform(geoHelpers+coverageHelper,{loader:'ts',format:'esm'})).code;
+ const count={textContent:null},note={textContent:null};
+ const {geoClassCount,geoMeasuredTotal,updateCoverage}=new Function('numericEvidence','document',compiled+';return {geoClassCount,geoMeasuredTotal,updateCoverage};')(numericEvidence,{querySelector:selector=>selector.includes('count')?count:note});
+ const unavailable={hostedImport:{source:'freeserp-global'},status:'unavailable',coverage:{observed:0,expected:4},queries:4,classes:{A:0,B:0,C:0}};
+ const partial={...unavailable,status:'partial',coverage:{observed:2,expected:4},classes:{A:1,B:0,C:1}};
+ const complete={...partial,status:'top-three',coverage:{observed:4,expected:4},classes:{A:2,B:1,C:1}};
+ assert.equal(geoClassCount(unavailable,'A'),null);assert.equal(geoMeasuredTotal(unavailable),null);
+ assert.equal(geoMeasuredTotal(partial),2);assert.equal(geoClassCount(partial,'A'),1);
+ updateCoverage('geo-awareness',{rows:Array(11).fill(unavailable)},['not-measured','not-configured','unavailable'],'unmeasured',['partial']);
+ assert.equal(count.textContent,'0');assert.match(note.textContent,/0 of 11 measured/);
+ updateCoverage('geo-awareness',{rows:[unavailable,partial,complete]},['not-measured','not-configured','unavailable'],'unmeasured',['partial']);
+ assert.equal(count.textContent,'2');assert.match(note.textContent,/1 partial/);
 });

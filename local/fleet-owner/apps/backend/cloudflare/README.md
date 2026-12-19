@@ -601,12 +601,12 @@ The exact machine paths `/_internal/fleet-collectors/geo/targets` and
 endpoint/method-specific GitHub OIDC verification and exact workflow identity.
 Only the current verified production seed and root policy may admit a run, once
 per UTC week. The runner limits each query to ten results and two attempts,
-at least one second between requests and 31 seconds before a retry. An
+at least one second between requests and 31 seconds before a retry. A rate limit stops the run immediately; two consecutive provider errors also pause the remaining queries, which carry zero attempts. An
 unavailable or insufficiently plausible result remains unmeasured; partial
 panels expose coverage but no complete-panel percentage. Provider failure never
 silently substitutes the Main index or the previous search source.
 
 Owner `GET /v1/geo-observatory/provider` lists independent-index receipts;
 `GET /v1/geo-observatory/provider?date=YYYY-MM-DD` reads the immutable exact
-provider evidence. The original owner-qualified web-search import and its
+provider evidence (an explicit historical seed digest allows same-owner prior-seed readback). The original owner-qualified web-search import and its
 dated readback remain separate. A provider batch cannot rewrite them.

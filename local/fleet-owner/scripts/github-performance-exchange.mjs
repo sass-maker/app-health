@@ -54,4 +54,5 @@ if(mode==='observations'&&family==='geo'){
   const receipt=await response.json();
   if(receipt?.source!=='freeserp-global'||!(/^[a-f0-9]{64}$/u.test(receipt.digest))||receipt.expected!==44||!Number.isSafeInteger(receipt.observations)||receipt.observations<0||receipt.observations>44)throw Error('Invalid GEO publication receipt');
   console.log(`GEO provider publication accepted: ${receipt.observations}/${receipt.expected} qualified queries`);
+  if(receipt.observations===0)process.exitCode=2;
 }

@@ -35,4 +35,13 @@ jobs:
         run: |
           file="$RUNNER_TEMP/fleet-geo-observations.json"
           [[ -f "$file" ]] || exit 0
-          node local/fleet-owner/scripts/github-performance-exchange.mjs observations "$file"
+          # Each retry uses the same admitted batch and a new exact-route assertion.
+          for delay in 0 10 30; do
+            sleep "$delay"
+            status=0
+            node local/fleet-owner/scripts/github-performance-exchange.mjs observations "$file" || status=$?
+            [[ "$status" != 0 ]] || exit 0
+            # A terminal zero-observation receipt was published; expose the failure.
+            [[ "$status" != 2 ]] || exit 1
+          done
+          exit 1

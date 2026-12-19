@@ -393,8 +393,9 @@ export class DashboardState extends StoreState {
     if(request.method!=='GET')return jsonResponse(405,{error:'Use GET'});
     const url=new URL(request.url),store=this.dashboardStore(),identity=this.env.OWNER_STORE_ID,seedDigest=runtime.productionSeedDigest;
     if(!url.search)return jsonResponse(200,geoProviderStatus(store,identity,seedDigest));
-    if(url.searchParams.size!==1||!url.searchParams.has('date'))return jsonResponse(400,{error:'Use one GEO provider date'});
-    const batch=await readGeoProviderBatch(this.env.EVIDENCE,store,identity,seedDigest,url.searchParams.get('date'));
+    const requestedSeed=url.searchParams.get('seedDigest')??seedDigest;
+    if((url.searchParams.size!==1&&url.searchParams.size!==2)||!url.searchParams.has('date')||(url.searchParams.size===2&&!url.searchParams.has('seedDigest'))||!validDigest(requestedSeed))return jsonResponse(400,{error:'Use one GEO provider date and optional historical seed digest'});
+    const batch=await readGeoProviderBatch(this.env.EVIDENCE,store,identity,requestedSeed,url.searchParams.get('date'));
     return jsonResponse(batch?200:404,batch??{error:'GEO provider batch not found'});
   }
   indexFollowupsEnabled(runtime=this.runtime()){
@@ -528,7 +529,7 @@ export class DashboardState extends StoreState {
     const readiness=await this.readOnlyReadiness(store,runtime,payload,projections,selected,at);
     const productionCoverage=store.getMetadata('cloud:production-performance-coverage');
     const coverageObservedAt=productionCoverage?(productionCoverage.value?.oldestObservedAt??null):store.getMetadata('cloud:staging-attempt:performance')?null:undefined;
-    const sources=Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source])=>{const receipt=readRefreshReceipt(store,source);return [source,{...outcomeProjection(payload,family,{receipt,now:at,latestPeriod:family==='search',coverageObservedAt:family==='performance'?coverageObservedAt:undefined}).source,refreshState:['failed','unavailable'].includes(receipt?.state)?receipt.state:'idle'}];}));
+    const sources=Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source])=>{const receipt=readRefreshReceipt(store,source==='geo'&&payload.hostedGeo?.source==='freeserp-global'?'geo-freeserp':source);return [source,{...outcomeProjection(payload,family,{receipt,now:at,latestPeriod:family==='search',coverageObservedAt:family==='performance'?coverageObservedAt:undefined}).source,refreshState:['failed','unavailable'].includes(receipt?.state)?receipt.state:'idle'}];}));
     const inventoryReceipt=readRefreshReceipt(store,'sitemap-inventory');sources['sitemap-inventory']={...buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:at}),refreshState:['failed','unavailable'].includes(inventoryReceipt?.state)?inventoryReceipt.state:'idle'};
     for(const family of HTTP_FAMILIES){
       const receipt=readRefreshReceipt(store,family),source=family==='clarity'?'clarity':family==='usage'?'app-health.browser-report':'app-health.provider-revenue';
@@ -633,13 +634,13 @@ export class DashboardState extends StoreState {
     const performanceCoverageAt=productionCoverage?(productionCoverage.value?.oldestObservedAt??null):runtime.productionSeedDigest&&this.dashboardStore().getMetadata('cloud:staging-attempt:performance')?null:undefined;
     const outcome = url.pathname.match(/^\/v1\/outcomes\/(domains|search|seo-audit|geo-awareness|ai-awareness|performance)$/);
     if (outcome) {const result=outcomeProjection(payload, outcome[1], {
-      receipt: readRefreshReceipt(this.dashboardStore(), OUTCOME_SOURCES[outcome[1]]), now: this.now(),
+      receipt: readRefreshReceipt(this.dashboardStore(), outcome[1]==='geo-awareness'&&payload.hostedGeo?.source==='freeserp-global'?'geo-freeserp':OUTCOME_SOURCES[outcome[1]]), now: this.now(),
       latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && outcome[1] === 'search',
       coverageObservedAt:outcome[1]==='performance'?performanceCoverageAt:undefined,
     });if(outcome[1]==='search')result.inventorySource=inventorySource();return jsonResponse(200,result);}
     if (url.pathname === '/v1/evidence-status') return jsonResponse(200, { schemaVersion: 'site-health.evidence-status.v1', generatedAt: this.now(),
       sources:{...Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source]) => [source, outcomeProjection(payload, family, {
-        receipt: readRefreshReceipt(this.dashboardStore(),source), now: this.now(), latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && family === 'search',
+        receipt: readRefreshReceipt(this.dashboardStore(),source==='geo'&&payload.hostedGeo?.source==='freeserp-global'?'geo-freeserp':source), now: this.now(), latestPeriod: !!(runtime.stagingSeedDigest || runtime.productionSeedDigest) && family === 'search',
         coverageObservedAt:family==='performance'?performanceCoverageAt:undefined,
       }).source])),'sitemap-inventory':inventorySource()},
       campaigns: this.dashboardStore().getMetadata('campaign-reconciliation:portfolio')?.value??payload.campaigns??null, weeklyReview:this.dashboardStore().getMetadata('cloud:weekly-review-latest')?.value??null, capabilities: runtime.collectors ?? {} });
