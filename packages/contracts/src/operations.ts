@@ -94,6 +94,7 @@ export interface OperationsFeed {
   localRuntime?: LocalRuntimeObservation;
   qualifiedEmptyUsage?: true;
   usageNotApplicable?: true;
+  telemetryNotApplicable?: true;
 }
 export interface OperationsObservation {
   id: string;
@@ -223,6 +224,17 @@ function validFeedQualifications(value: Record<string, unknown>): boolean {
     validLocalCiFeed(value) &&
     validLocalRuntimeFeed(value) &&
     validQualifiedEmptyUsage(value) &&
+    (value.telemetryNotApplicable === undefined ||
+      (value.telemetryNotApplicable === true &&
+        value.familyId === 'runtime-telemetry' &&
+        typeof value.id === 'string' &&
+        ((value.id.startsWith('runtime:') && value.producer === 'App Health SDKs') ||
+          (value.id.startsWith('analytics:') && value.producer === 'App Health analytics')) &&
+        Array.isArray(value.projectIds) &&
+        value.projectIds.length > 0 &&
+        value.observedAt === null &&
+        value.freshness === 'missing' &&
+        value.health === 'unknown')) &&
     (value.usageNotApplicable === undefined ||
       (value.usageNotApplicable === true &&
         value.familyId === 'usage' &&
@@ -331,6 +343,7 @@ function publicFeed(feed: OperationsFeed): OperationsFeed {
     localRuntime,
     qualifiedEmptyUsage,
     usageNotApplicable,
+    telemetryNotApplicable,
   } = feed;
   return {
     id,
@@ -349,6 +362,7 @@ function publicFeed(feed: OperationsFeed): OperationsFeed {
     ...(maximumAgeMs ? { maximumAgeMs } : {}),
     ...(qualifiedEmptyUsage ? { qualifiedEmptyUsage } : {}),
     ...(usageNotApplicable ? { usageNotApplicable } : {}),
+    ...(telemetryNotApplicable ? { telemetryNotApplicable } : {}),
     ...(localRuntime
       ? { localRuntime: { checkedAt: localRuntime.checkedAt, status: localRuntime.status } }
       : {}),

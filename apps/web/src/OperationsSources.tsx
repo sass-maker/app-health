@@ -11,6 +11,9 @@ export function dateLabel(value: string | null): string {
 export function isDeviceLocalMcp(feed: OperationsFeed): boolean {
   return feed.familyId === 'mcp-health' && feed.id.startsWith('mcp:local:');
 }
+export function isNotApplicableFeed(feed: OperationsFeed): boolean {
+  return Boolean(feed.usageNotApplicable || feed.telemetryNotApplicable);
+}
 export function currentDeviceRuntime(feed: OperationsFeed) {
   return (
     isDeviceLocalMcp(feed) &&
@@ -23,7 +26,7 @@ function HealthBadge({ feed }: { feed: OperationsFeed }): ReactElement {
   const critical = local
     ? feed.localRuntime?.status === 'failed'
     : feed.health === 'failing' || feed.health === 'unavailable';
-  const label = feed.usageNotApplicable
+  const label = isNotApplicableFeed(feed)
     ? 'not applicable'
     : local
       ? 'device-local'
@@ -36,7 +39,7 @@ function HealthBadge({ feed }: { feed: OperationsFeed }): ReactElement {
     <span className="flex flex-wrap gap-1.5">
       <Badge variant={critical ? 'destructive' : 'secondary'}>{label}</Badge>
       <Badge variant="outline">
-        {feed.usageNotApplicable
+        {isNotApplicableFeed(feed)
           ? 'catalog policy'
           : local
             ? feed.localRuntime
@@ -108,10 +111,10 @@ export function SourceInventory({
         .map((family) => {
           const matching = feeds.filter((feed) => feed.familyId === family.id);
           const hosted = matching.filter(
-            (feed) => !isDeviceLocalMcp(feed) && !feed.usageNotApplicable,
+            (feed) => !isDeviceLocalMcp(feed) && !isNotApplicableFeed(feed),
           );
           const localCount = matching.filter(isDeviceLocalMcp).length;
-          const exempt = matching.filter((feed) => feed.usageNotApplicable).length;
+          const exempt = matching.filter(isNotApplicableFeed).length;
           const measuredLocal = matching.filter(currentDeviceRuntime).length;
           const available = hosted.filter((feed) => feed.health !== 'unavailable').length;
           const unavailable = hosted.length - available;

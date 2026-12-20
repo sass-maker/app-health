@@ -117,6 +117,31 @@ it('qualifies only the bounded attributed operations projection and retains appr
   doc.feeds[0].evidenceUrl = 'https://fixture.example/home/feed';
   expect(readOperationsSnapshot(doc).feeds[0].evidenceUrl).toBe(doc.feeds[0].evidenceUrl);
 });
+it('accepts catalog-exempt ingest feeds only without received evidence', () => {
+  const value = fixture();
+  value.families[1].id = 'runtime-telemetry';
+  value.feeds[1] = {
+    ...value.feeds[1],
+    id: 'runtime:app:prod',
+    familyId: 'runtime-telemetry',
+    producer: 'App Health SDKs',
+    telemetryNotApplicable: true,
+  };
+  value.observations[1].feedId = value.feeds[1].id;
+  expect(readOperationsSnapshot(value).feeds[1].telemetryNotApplicable).toBe(true);
+  expect(() =>
+    readOperationsSnapshot({
+      ...value,
+      feeds: [value.feeds[0], { ...value.feeds[1], observedAt: observed, freshness: 'current' }],
+    }),
+  ).toThrow();
+  expect(() =>
+    readOperationsSnapshot({
+      ...value,
+      feeds: [value.feeds[0], { ...value.feeds[1], producer: 'Different producer' }],
+    }),
+  ).toThrow();
+});
 it('rejects invalid envelope, date, source, private text and relationships', () => {
   const bad: ((value: OperationsSnapshot) => void)[] = [
     (value) => {

@@ -108,6 +108,7 @@ export interface FleetCatalogMember {
   app_id: string;
   kind: string | null;
   browser_visitors?: 'applicable' | 'not_applicable' | 'unknown' | null;
+  server_requests?: 'applicable' | 'not_applicable' | 'unknown' | null;
 }
 
 function fleetMembershipKey(rows: FleetCatalogMember[]) {
@@ -119,10 +120,10 @@ export async function readFleetWorkspaceMembership(db: D1DatabaseLike, owner: Ow
   const { results } = await db
     .prepare(
       `
-    SELECT w.owner_id, active.catalog_id, active.app_id, active.kind, active.browser_visitors
+    SELECT w.owner_id, active.catalog_id, active.app_id, active.kind, active.browser_visitors, active.server_requests
     FROM workspaces w
     LEFT JOIN (
-      SELECT catalog.catalog_id, catalog.app_id, catalog.kind, catalog.browser_visitors
+      SELECT catalog.catalog_id, catalog.app_id, catalog.kind, catalog.browser_visitors, catalog.server_requests
       FROM current_workspace_catalog catalog
       JOIN workspace_apps membership ON membership.workspace_id=catalog.workspace_id AND membership.app_id=catalog.app_id
       JOIN apps ON apps.id=catalog.app_id AND apps.archived_at IS NULL
@@ -147,11 +148,12 @@ export async function readFleetWorkspaceMembership(db: D1DatabaseLike, owner: Ow
     )
   )
     throw Error('Invalid active Fleet catalog');
-  return members.map(({ catalog_id, app_id, kind, browser_visitors }) => ({
+  return members.map(({ catalog_id, app_id, kind, browser_visitors, server_requests }) => ({
     catalog_id,
     app_id,
     kind,
     ...(browser_visitors ? { browser_visitors } : {}),
+    ...(server_requests ? { server_requests } : {}),
   }));
 }
 
@@ -184,7 +186,9 @@ export async function assertFleetMembershipUnchanged(
   if (
     fleetMembershipKey(current) !== fleetMembershipKey(before) ||
     current.some(
-      (row, index) => (row.browser_visitors ?? null) !== (before[index]?.browser_visitors ?? null),
+      (row, index) =>
+        (row.browser_visitors ?? null) !== (before[index]?.browser_visitors ?? null) ||
+        (row.server_requests ?? null) !== (before[index]?.server_requests ?? null),
     )
   )
     throw new FleetWorkspaceOwnerChanged('Fleet workspace membership or applicability changed');

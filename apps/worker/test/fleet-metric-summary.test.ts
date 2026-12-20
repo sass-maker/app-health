@@ -32,7 +32,7 @@ beforeAll(async () => {
     'CREATE TABLE workspaces (id TEXT PRIMARY KEY, owner_id TEXT)',
     'CREATE TABLE apps (id TEXT PRIMARY KEY, archived_at INTEGER)',
     'CREATE TABLE workspace_apps (workspace_id TEXT, app_id TEXT)',
-    'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT,kind TEXT,browser_visitors TEXT)',
+    'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT,kind TEXT,browser_visitors TEXT,server_requests TEXT)',
     'CREATE TABLE catalog_publishers (id TEXT PRIMARY KEY, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER,label TEXT,last_attempt_at INTEGER,last_success_at INTEGER,last_error TEXT)',
     await readFile(
       new URL('../migrations/0050_catalog_publisher_fleet_metrics.sql', import.meta.url),
@@ -487,11 +487,11 @@ test('production Operations includes scoped runtime and latest actual journey re
   expect((await get())?.status).toBe(403);
 });
 
-test('explicit catalog browser telemetry exemption is informational and never hides a different producer', async () => {
+test('explicit catalog telemetry exemptions are informational and never hide received evidence or other producers', async () => {
   await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
   await db
     .prepare(
-      "UPDATE current_workspace_catalog SET browser_visitors='not_applicable' WHERE catalog_id='one'",
+      "UPDATE current_workspace_catalog SET browser_visitors='not_applicable',server_requests='not_applicable' WHERE catalog_id='one'",
     )
     .run();
   const generatedAt = new Date(now).toISOString();
@@ -537,7 +537,8 @@ test('explicit catalog browser telemetry exemption is informational and never hi
       },
     ],
   };
-  let race = false;
+  let race: 'browser' | 'server' | null = null;
+  let hasEvidence = false;
   const get = async () =>
     handleFleetOperations(
       new Request('https://app.example.com/v1/workspace/operations', {
@@ -551,17 +552,59 @@ test('explicit catalog browser telemetry exemption is informational and never hi
         FLEET_PRODUCTION_READ: {
           fleetMetricSummary: async () => Response.json({}),
           fleetOperations: async () => {
-            if (race)
+            if (race === 'browser')
               await db
                 .prepare(
                   "UPDATE current_workspace_catalog SET browser_visitors='applicable' WHERE catalog_id='one'",
+                )
+                .run();
+            if (race === 'server')
+              await db
+                .prepare(
+                  "UPDATE current_workspace_catalog SET server_requests='applicable' WHERE catalog_id='one'",
                 )
                 .run();
             return Response.json(base);
           },
         },
       },
-      { runtime: async () => null, monitoring: async () => null },
+      {
+        runtime: async () => ({
+          refreshed_at: now,
+          window_end: now,
+          window: '24h',
+          environments: [
+            {
+              app_id: 'a',
+              app_name: 'One',
+              environment_id: 'prod',
+              environment_name: 'production',
+              analytics: {
+                enabled: hasEvidence,
+                first_received_at: hasEvidence ? now - 100 : null,
+                last_received_at: hasEvidence ? now - 100 : null,
+              },
+              endpoints: {
+                state: hasEvidence ? 'connected' : 'waiting',
+                runtime: hasEvidence ? 'node' : null,
+                first_received_at: hasEvidence ? now - 100 : null,
+                last_received_at: hasEvidence ? now - 100 : null,
+                metrics: hasEvidence
+                  ? {
+                      request_count: 30,
+                      error_count: 10,
+                      error_rate: 1 / 3,
+                      p95_ms: 2000,
+                      last_seen: now - 100,
+                      health_state: 'unhealthy',
+                    }
+                  : null,
+              },
+            },
+          ],
+        }),
+        monitoring: async () => null,
+      },
       now,
     );
   try {
@@ -580,16 +623,50 @@ test('explicit catalog browser telemetry exemption is informational and never hi
       status: 'unknown',
       title: 'One: browser usage not applicable',
     });
+    for (const id of ['runtime:a:prod', 'analytics:a:prod']) {
+      expect(first.feeds.find((row) => row.id === id)).toMatchObject({
+        telemetryNotApplicable: true,
+        observedAt: null,
+        freshness: 'missing',
+        health: 'unknown',
+      });
+      expect(first.observations.find((row) => row.feedId === id)).toMatchObject({
+        severity: 'info',
+        status: 'unknown',
+      });
+    }
+    hasEvidence = true;
+    const measured = readOperationsSnapshot(await (await get())!.json());
+    expect(measured.feeds.find((row) => row.id === 'runtime:a:prod')).toMatchObject({
+      freshness: 'current',
+      health: 'failing',
+    });
+    expect(
+      measured.feeds.find((row) => row.id === 'runtime:a:prod')?.telemetryNotApplicable,
+    ).toBeUndefined();
+    expect(
+      measured.feeds.find((row) => row.id === 'analytics:a:prod')?.telemetryNotApplicable,
+    ).toBeUndefined();
+    hasEvidence = false;
     base.feeds[0].producer = 'owner.workflows';
     const other = readOperationsSnapshot(await (await get())!.json());
     expect(
       other.observations.find((row: { feedId: string }) => row.feedId === 'usage:one')?.severity,
     ).toBe('warning');
-    race = true;
+    race = 'server';
+    expect((await get())?.status).toBe(403);
+    race = null;
+    const applicable = readOperationsSnapshot(await (await get())!.json());
+    expect(
+      applicable.feeds.find((row) => row.id === 'runtime:a:prod')?.telemetryNotApplicable,
+    ).toBeUndefined();
+    race = 'browser';
     expect((await get())?.status).toBe(403);
   } finally {
     await db
-      .prepare("UPDATE current_workspace_catalog SET browser_visitors=NULL WHERE catalog_id='one'")
+      .prepare(
+        "UPDATE current_workspace_catalog SET browser_visitors=NULL,server_requests=NULL WHERE catalog_id='one'",
+      )
       .run();
   }
 });

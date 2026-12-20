@@ -46,7 +46,7 @@ const clean = (value: string) =>
   value.replace(/\/(?:Users|home|private|tmp)\/[^\s]+/g, '[private path]').slice(0, 160);
 function recordFeed(snapshot: OperationsSnapshot, feed: OperationsFeed, scope: string) {
   snapshot.feeds.push(feed);
-  if (feed.health !== 'unavailable')
+  if (feed.health !== 'unavailable' && !feed.telemetryNotApplicable)
     snapshot.families = snapshot.families.map((family) =>
       family.id === feed.familyId ? { ...family, connected: true } : family,
     );
@@ -98,6 +98,7 @@ function qualifyBrowserUsageApplicability(snapshot: OperationsSnapshot, members:
   const excluded = new Set<string>();
   snapshot.feeds = snapshot.feeds.map((feed) => {
     delete feed.usageNotApplicable;
+    delete feed.telemetryNotApplicable;
     if (
       feed.familyId !== 'usage' ||
       feed.producer !== 'app-health.browser-report' ||
@@ -132,9 +133,9 @@ function appendOperationsSources(
   now: number,
 ): OperationsSnapshot {
   const allowed = new Set(members.map((row) => row.catalog_id)),
-    idsByApp = new Map<string, string[]>();
+    membersByApp = new Map<string, CatalogMember[]>();
   for (const row of members)
-    idsByApp.set(row.app_id, [...(idsByApp.get(row.app_id) ?? []), row.catalog_id]);
+    membersByApp.set(row.app_id, [...(membersByApp.get(row.app_id) ?? []), row]);
   snapshot.families = snapshot.families.map((family) =>
     family.id === 'runtime-telemetry'
       ? {
@@ -152,7 +153,7 @@ function appendOperationsSources(
           }
         : family,
   );
-  appendRuntimeSources(snapshot, idsByApp, runtime, now);
+  appendRuntimeSources(snapshot, membersByApp, runtime, now);
   appendMonitoringSources(snapshot, allowed, monitoring, now);
   return readOperationsSnapshot(snapshot);
 }
@@ -179,21 +180,27 @@ function endpointHealth(
 }
 function appendRuntimeSources(
   snapshot: OperationsSnapshot,
-  idsByApp: Map<string, string[]>,
+  membersByApp: Map<string, CatalogMember[]>,
   runtime: WorkspaceHealth | null,
   now: number,
 ) {
   if (!runtime) unavailableFeed(snapshot, 'runtime-telemetry', 'Production runtime telemetry', now);
   else
     for (const environment of runtime.environments) {
-      const projectIds = idsByApp.get(environment.app_id);
-      if (!projectIds?.length || environment.environment_name.toLowerCase() !== 'production')
-        continue;
+      const members = membersByApp.get(environment.app_id);
+      if (!members?.length || environment.environment_name.toLowerCase() !== 'production') continue;
+      const projectIds = members.map((row) => row.catalog_id);
       const endpoints = environment.endpoints,
         metrics = endpoints.metrics,
         observed = endpoints.last_received_at,
         freshness = age(observed, now, 15 * 60_000);
       const health = endpointHealth(endpoints, freshness);
+      const endpointExempt =
+        members.every((row) => row.server_requests === 'not_applicable') &&
+        (endpoints.state === 'unconfigured' || endpoints.state === 'waiting') &&
+        endpoints.first_received_at === null &&
+        observed === null &&
+        metrics === null;
       recordFeed(
         snapshot,
         {
@@ -208,12 +215,20 @@ function appendRuntimeSources(
           maximumAgeMs: 15 * 60_000,
           freshness,
           health,
-          summary: `${endpoints.state}${metrics ? ` · ${metrics.request_count} requests · ${metrics.error_count} errors · p95 ${Math.round(metrics.p95_ms)} ms in 24h` : ''}`,
+          ...(endpointExempt ? { telemetryNotApplicable: true as const } : {}),
+          summary: endpointExempt
+            ? `Server request telemetry not applicable by catalog policy · ${endpoints.state}`
+            : `${endpoints.state}${metrics ? ` · ${metrics.request_count} requests · ${metrics.error_count} errors · p95 ${Math.round(metrics.p95_ms)} ms in 24h` : ''}`,
           limitations: `24-hour measured request window.${metrics?.upstream_sampled ? ' Upstream sampled.' : ''}${metrics?.successes_at_edge ? ' Successes at edge.' : ''}`,
         },
         'production',
       );
       const analytics = environment.analytics;
+      const analyticsExempt =
+        members.every((row) => row.browser_visitors === 'not_applicable') &&
+        !analytics.enabled &&
+        analytics.first_received_at === null &&
+        analytics.last_received_at === null;
       recordFeed(
         snapshot,
         {
@@ -228,9 +243,12 @@ function appendRuntimeSources(
           maximumAgeMs: 24 * 3_600_000,
           freshness: age(analytics.last_received_at, now, 24 * 3_600_000),
           health: 'unknown',
-          summary: analytics.enabled
-            ? 'Analytics enabled · last accepted receipt shown'
-            : 'Analytics not enabled',
+          ...(analyticsExempt ? { telemetryNotApplicable: true as const } : {}),
+          summary: analyticsExempt
+            ? 'Browser analytics not applicable by catalog policy'
+            : analytics.enabled
+              ? 'Analytics enabled · last accepted receipt shown'
+              : 'Analytics not enabled',
           limitations:
             'Receipt freshness does not establish interactive product use or availability.',
         },
