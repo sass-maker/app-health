@@ -20,13 +20,16 @@ export function fleetSocialUsageEligible(env,family,projects){
   return family==='usage'&&ownerEnvironment(env.OWNER_STORE_ID)==='production'&&env.SITE_HEALTH_WRITER_ROLE==='active'
     &&projects.some(project=>project.id==='fleet-social'&&isCurrentPortfolioProject(project));
 }
-function approvedCloudUsageIds(env,family,projects){
+export function readCloudUsageAuthority(store){
+  return Object.entries(CLOUD_USAGE_SOURCES).filter(([id,source])=>store.getMetadata(usageAuthorityKey(id))?.value===source).map(([id])=>id);
+}
+function approvedCloudUsageIds(env,family,projects,authority=[]){
   if(family!=='usage'||ownerEnvironment(env.OWNER_STORE_ID)!=='production'||env.SITE_HEALTH_WRITER_ROLE!=='active')return [];
   const bindings=approvedBindings(env);
-  return projects.filter(isCurrentPortfolioProject).map(project=>project.id).filter(id=>Object.hasOwn(bindings,id)&&bindings[id]);
+  return projects.filter(isCurrentPortfolioProject).map(project=>project.id).filter(id=>Object.hasOwn(bindings,id)&&(bindings[id]||authority.includes(id)));
 }
-export function cloudUsageEligible(env,family,projects){
-  return fleetSocialUsageEligible(env,family,projects)||approvedCloudUsageIds(env,family,projects).length>0;
+export function cloudUsageEligible(env,family,projects,authority=[]){
+  return fleetSocialUsageEligible(env,family,projects)||approvedCloudUsageIds(env,family,projects,authority).length>0;
 }
 export async function cloudProviderFetch(input,init={}) {
   const url=new URL(input);
@@ -64,7 +67,7 @@ export async function sourceSnapshot(store,bucket,family){
   const reference=store.getMetadata(`cloud:source:${family}`)?.value??null;
   return reference?validateHttpSnapshot(family,(await readEvidence(bucket,reference,family)).payload):null;
 }
-export async function collectHttpBatch({family,projects,env,registry,now,fetcher=cloudProviderFetch,tokenlessUsagePortfolio=false}) {
+export async function collectHttpBatch({family,projects,env,registry,now,fetcher=cloudProviderFetch,tokenlessUsagePortfolio=false,usageAuthority=[]}) {
   if(family==='clarity'){
     const rows=[];
     for(const project of projects){
@@ -76,7 +79,7 @@ export async function collectHttpBatch({family,projects,env,registry,now,fetcher
     return {family,rows};
   }
   const collectSocial=fleetSocialUsageEligible(env,family,projects);
-  const approved=approvedCloudUsageIds(env,family,projects);
+  const approved=approvedCloudUsageIds(env,family,projects,usageAuthority);
   const cloudIds=new Set([...approved,...(collectSocial?['fleet-social']:[])]);
   const missingBrowserAllowed=tokenlessUsagePortfolio&&family==='usage'&&ownerEnvironment(env.OWNER_STORE_ID)==='production'&&env.SITE_HEALTH_WRITER_ROLE==='active';
   if(!env.APP_HEALTH_READ_TOKEN&&!cloudIds.size&&!missingBrowserAllowed)throw unavailable('App Health read token binding unavailable');
@@ -118,12 +121,17 @@ export async function prepareBatchPublication({store,bucket,job,batch,now}) {
   const previous=previousReference?(await readEvidence(bucket,previousReference,job.family)).payload:null;
   // A bounded batch must preserve observations for products not in this batch.
   // Shared merge rules still decide failures, explicit unknowns and local feeds.
-  const incoming={...batch.snapshot,records:{...(previous?.records??{}),...batch.snapshot.records}};
+  const attempted={...batch.snapshot.records};
+  if(job.family==='usage')for(const id of Object.keys(attempted)){
+    if(cloudUsageRow(id,previous?.records?.[id])&&!cloudUsageRow(id,attempted[id]))
+      attempted[id]=id==='fleet-social'?failedFleetSocialUsage('source-unavailable',batch.snapshot.observedAt):failedApprovedUsage(id,batch.snapshot.observedAt);
+  }
+  const incoming={...batch.snapshot,records:{...(previous?.records??{}),...attempted}};
   const snapshot=(job.family==='usage'?mergeUsageSnapshots:mergeProviderRevenueSnapshots)(incoming,previous);
   validateHttpSnapshot(job.family,snapshot);
   const reference=await writeEvidence(bucket,{schema:'site-health.cloud-evidence.v1',family:job.family,source:job.family==='usage'&&Object.keys(CLOUD_USAGE_SOURCES).some(id=>cloudUsageRow(id,snapshot.records[id]))?'fleet-usage-aggregates':'app-health-aggregate-api',provenance:'provider',observedAt:batch.snapshot.observedAt,payload:snapshot});
   return {family:job.family,reference,snapshot,previousDigest:previousReference?.digest??null,
-    failures:Object.values(batch.snapshot.records).filter(row=>row.status==='failed').length,
+    failures:Object.values(attempted).filter(row=>row.status==='failed').length,
     count:Object.keys(batch.snapshot.records).length};
 }
 export function commitBatchPublication({store,database,job,publication,now}) {

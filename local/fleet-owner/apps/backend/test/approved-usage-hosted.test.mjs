@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { collectApprovedUsage } from '../cloudflare/approved-usage.mjs';
-import { collectHttpBatch, validateHttpSnapshot } from '../cloudflare/http-collectors.mjs';
+import { collectHttpBatch, cloudUsageEligible, validateHttpSnapshot } from '../cloudflare/http-collectors.mjs';
 import { mergeUsageSnapshots, usageObservations } from '../lib/dashboard-backend/usage-evidence-core.mjs';
 const day=86_400_000;
 const end='2026-12-20T08:00:00.000Z', now=()=>end;
@@ -47,4 +47,26 @@ test('new production source supersedes browser or local evidence and a later fai
   const retained=mergeUsageSnapshots({schemaVersion:1,observedAt:end,records:{'domain-inbox':failed}},measured);
   assert.equal(retained.records['domain-inbox'].status,'retained');
   assert.equal(usageObservations(projects,retained).find(row=>row.projectId==='domain-inbox'&&row.id==='monthly-local-proxy').value,null);
+});
+
+test('removed authoritative bindings fail their own source rather than falling back to tokenless browser data',async()=>{
+  const env={OWNER_STORE_ID:'production-app-health',SITE_HEALTH_WRITER_ROLE:'active'};
+  for(const id of ['daddyrad','domain-inbox']){
+    const project=projects.find(row=>row.id===id);
+    assert.equal(cloudUsageEligible(env,'usage',[project],[id]),true);
+    const batch=await collectHttpBatch({family:'usage',projects:[project],env,now,usageAuthority:[id],fetcher:async()=>assert.fail('No browser fallback')});
+    assert.equal(batch.snapshot.records[id].status,'failed');
+    assert.equal(batch.snapshot.records[id].source,id==='daddyrad'?native.source:mail.source);
+  }
+  const ordinary=[{id:'other',name:'Other',lifecycle:{status:'active'},status:'active'}];
+  for(const bindingName of ['APP_HEALTH_NATIVE_USAGE','FLEET_MAIL_USAGE']){
+    const id=bindingName==='APP_HEALTH_NATIVE_USAGE'?'daddyrad':'domain-inbox';
+    const enabled={...env,[bindingName]:binding(id==='daddyrad'?native:mail)};
+    const pinned=[...ordinary,projects.find(row=>row.id===id)];
+    assert.equal(cloudUsageEligible(enabled,'usage',pinned),true);
+    const first=await collectHttpBatch({family:'usage',projects:ordinary,env:enabled,now,tokenlessUsagePortfolio:true});
+    assert.equal(first.snapshot.records.other.status,'failed');
+    const second=await collectHttpBatch({family:'usage',projects:pinned.slice(1),env:enabled,now,tokenlessUsagePortfolio:true});
+    assert.equal(second.snapshot.records[id].status,'available');
+  }
 });

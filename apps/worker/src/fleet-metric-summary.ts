@@ -180,10 +180,14 @@ export async function assertFleetMembershipUnchanged(
   owner: OwnerIdentity,
   before: FleetCatalogMember[],
 ) {
+  const current = await readFleetWorkspaceMembership(db, owner);
   if (
-    fleetMembershipKey(await readFleetWorkspaceMembership(db, owner)) !== fleetMembershipKey(before)
+    fleetMembershipKey(current) !== fleetMembershipKey(before) ||
+    current.some(
+      (row, index) => (row.browser_visitors ?? null) !== (before[index]?.browser_visitors ?? null),
+    )
   )
-    throw new FleetWorkspaceOwnerChanged('Fleet workspace membership changed');
+    throw new FleetWorkspaceOwnerChanged('Fleet workspace membership or applicability changed');
 }
 
 async function readCloudFleetMetrics(

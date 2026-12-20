@@ -451,11 +451,17 @@ export async function handleFleetOperations(
       );
       appendLocalRuntime(snapshot, deviceReport, now);
     }
-    if (!supportsAging) {
-      snapshot.feeds = snapshot.feeds.map((feed) =>
-        feed.qualifiedEmptyUsage ? expireQualifiedEmptyUsage(feed, snapshot.observations) : feed,
-      );
-    }
+    const supportsUsagePolicy =
+      request.headers.get('x-app-health-operations-usage-policy') === 'v1';
+    snapshot.feeds = snapshot.feeds.map((feed) => {
+      if (
+        feed.qualifiedEmptyUsage &&
+        (!supportsAging || (!supportsUsagePolicy && feed.id !== 'usage:fleet-social'))
+      )
+        return expireQualifiedEmptyUsage(feed, snapshot.observations);
+      if (!supportsUsagePolicy) delete feed.usageNotApplicable;
+      return feed;
+    });
     await assertFleetMembershipUnchanged(db, owner, members);
     return withFleetMembership(
       json(200, appendOperationsSources(snapshot, members, runtime, monitoring, now)),

@@ -58,7 +58,7 @@ function retainedObservationText(
   entry: OperationsObservation,
   feed: OperationsFeed,
 ): string | null {
-  if (feed.usageNotApplicable) return null;
+  if (feed.usageNotApplicable || feed.qualifiedEmptyUsage) return null;
   if (entry.scope === 'device-mcp')
     return feed.localRuntime?.status === 'stale'
       ? 'Owner device check expired. Current runtime needs rechecking.'
@@ -491,7 +491,11 @@ function useOperationsSnapshot(ownerToken: string) {
     );
     void ownerFetch('/v1/workspace/operations', ownerToken, {
       signal: controller.signal,
-      headers: { 'x-app-health-operations-aging': 'v1', 'x-app-health-device-mcp-health': 'v1' },
+      headers: {
+        'x-app-health-operations-aging': 'v1',
+        'x-app-health-device-mcp-health': 'v1',
+        'x-app-health-operations-usage-policy': 'v1',
+      },
     })
       .then(async (response) => {
         if ([401, 403].includes(response.status)) {

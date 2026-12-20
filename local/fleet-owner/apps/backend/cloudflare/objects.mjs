@@ -27,7 +27,7 @@ import { readRefreshReceipt, recordRefreshReceipt, buildEvidenceEnvelope } from 
 import { exportStoreSnapshot, importStoreSnapshot,snapshotDigest,STORE_TABLES } from '../lib/store-snapshot.mjs';
 import { durableSqlDatabase, durableTransaction } from './sql-adapter.mjs';
 import { DurableJobs } from './jobs.mjs';
-import { HTTP_FAMILIES,clarityRegistry,collectHttpBatch,currentCollectorProjects,cloudUsageEligible,prepareBatchPublication,commitBatchPublication,httpReadinessObservations,liveClarityProjection,httpClarityProjections } from './http-collectors.mjs';
+import { HTTP_FAMILIES,clarityRegistry,collectHttpBatch,currentCollectorProjects,cloudUsageEligible,readCloudUsageAuthority,prepareBatchPublication,commitBatchPublication,httpReadinessObservations,liveClarityProjection,httpClarityProjections } from './http-collectors.mjs';
 import { CLOUD_USAGE_SOURCES } from '../lib/dashboard-backend/measurement-contract.mjs';
 import { readEvidence } from './evidence.mjs';
 import { jsonResponse, readJson, routeResponse } from './http.mjs';
@@ -706,7 +706,7 @@ export class DashboardState extends StoreState {
       const registry=await clarityRegistry(this.env.EVIDENCE,runtime);
       targets=targets.filter(project=>registry.get(project.id)?.wired);
       if(!targets.some(project=>this.env[`CLARITY_API_TOKEN_${project.id.toUpperCase().replace(/[^A-Z0-9]/g,'_')}`]))unavailable('Clarity token bindings unavailable');
-    }else if(!this.env.APP_HEALTH_READ_TOKEN&&!cloudUsageEligible(this.env,input.family,targets))unavailable('App Health read token binding unavailable');
+    }else if(!this.env.APP_HEALTH_READ_TOKEN&&!cloudUsageEligible(this.env,input.family,targets,readCloudUsageAuthority(this.dashboardStore())))unavailable('App Health read token binding unavailable');
     if(!targets.length)fail('No eligible current collector targets',404);
     if(targets.length>256)fail('Collector target bound exceeded');
     return this.dashboardJobs().start({family:input.family,scope,projectId:scope==='project'?input.projectId:'',targets:targets.map(project=>project.id),catalog:runtime.catalog,clarityPolicy:runtime.clarityPolicy??null,generation:runtime.revision},requestKey,run=>{recordRefreshReceipt(this.dashboardStore(),run);if(input.family==='clarity')for(const project of targets)recordRefreshReceipt(this.dashboardStore(),{...run,scope:'project',projectId:project.id});});
@@ -768,16 +768,17 @@ export class DashboardState extends StoreState {
       const projects=ids.map(id=>catalog.projects.find(project=>project.id===id));
       if(projects.some(project=>!project))throw new Error('Pinned collector catalog target missing');
       const registry=job.family==='clarity'?await clarityRegistry(this.env.EVIDENCE,job):null;
-      const tokenlessUsagePortfolio=job.scope==='portfolio'&&job.targets.includes('fleet-social')
-        &&cloudUsageEligible(this.env,job.family,catalog.projects);
-      const batch=await collectHttpBatch({family:job.family,projects,env:this.env,registry,now:()=>this.now(),tokenlessUsagePortfolio});
-      const failures=job.family==='clarity'?batch.rows.filter(row=>row.error).length:Object.values(batch.snapshot.records).filter(row=>row.status==='failed').length;
-      const progress={completed:completed+ids.length,failed:(job.progress?.failed??0)+failures,total:job.targets.length};
-      const terminal=progress.completed>=progress.total,state=terminal?(progress.failed?'failed':'succeeded'):'queued';
-      const summary=`${job.family}: ${progress.completed}/${progress.total} targets checked; ${progress.failed} failed. Previous valid observations retained on failure.`;
+      const usageAuthority=job.family==='usage'?readCloudUsageAuthority(this.dashboardStore()):[];
+      const tokenlessUsagePortfolio=job.scope==='portfolio'
+        &&cloudUsageEligible(this.env,job.family,catalog.projects.filter(project=>job.targets.includes(project.id)),usageAuthority);
+      const batch=await collectHttpBatch({family:job.family,projects,env:this.env,registry,now:()=>this.now(),tokenlessUsagePortfolio,usageAuthority});
       let finished;
       for(let attempt=0;attempt<3;attempt++){
         const publication=await prepareBatchPublication({store:this.dashboardStore(),bucket:this.env.EVIDENCE,job,batch,now:this.now()});
+        const failures=job.family==='clarity'?publication.rows.filter(row=>row.error).length:publication.failures;
+        const progress={completed:completed+ids.length,failed:(job.progress?.failed??0)+failures,total:job.targets.length};
+        const terminal=progress.completed>=progress.total,state=terminal?(progress.failed?'failed':'succeeded'):'queued';
+        const summary=`${job.family}: ${progress.completed}/${progress.total} targets checked; ${progress.failed} failed. Previous valid observations retained on failure.`;
         try{
           finished=this.dashboardJobs().publish(job.runId,token,progress,{state,summary},current=>{
             commitBatchPublication({store:this.dashboardStore(),database:this.database,job:current,publication,now:this.now()});

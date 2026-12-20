@@ -456,7 +456,11 @@ export function expireQualifiedEmptyUsage(
       title: `${feed.name.replace(/ · automatic usage$/, '')}: missing usage evidence`,
       detail: summary,
     };
-  return { ...expired, summary };
+  return {
+    ...expired,
+    summary,
+    limitations: `Last qualified check at ${feed.observedAt} has expired; a fresh production observation is required.`,
+  };
 }
 
 function qualifiedEmptyUsageExpired(feed: OperationsFeed, now: number): boolean {
