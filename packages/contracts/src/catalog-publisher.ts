@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DeviceMcpHealthConsentV1 } from './device-mcp-health.js';
 
 export const CatalogPublisherError = z.enum([
   'invalid_catalog',
@@ -18,6 +19,7 @@ export const CatalogPublisherV1 = z.object({
   last_error: CatalogPublisherError.nullable(),
   fleet_metrics_enabled: z.boolean().optional(),
   fleet_metrics_source: z.literal('fleet-cloud').optional(),
+  device_mcp_health_enabled: z.boolean().optional(),
 });
 export type CatalogPublisher = z.infer<typeof CatalogPublisherV1>;
 export const CatalogPublishersV1 = z.object({ publishers: z.array(CatalogPublisherV1).max(10) });
@@ -58,6 +60,7 @@ export const CatalogPublisherStatusV1 = z
       .regex(/^[a-f0-9]{64}$/)
       .nullable(),
     project_count: z.number().int().nonnegative().nullable(),
+    device_mcp_health: DeviceMcpHealthConsentV1.optional(),
   })
   .strict();
 

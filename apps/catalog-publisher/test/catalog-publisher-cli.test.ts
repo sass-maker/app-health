@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { chmod, mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -61,6 +61,8 @@ async function fixture(metricsEnabled = false, matchRegistry = true, matchRevisi
   const directory = join(home, 'Library/Application Support/App Health/Catalog Publisher');
   const agent = join(home, 'Library/LaunchAgents/com.sassmaker.app-health.catalog-publisher.plist');
   let hash: string | null = null;
+  let deviceGrant: { consent_epoch: string; last_received_at: number | null } | null = null;
+  const deviceReports: unknown[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -71,6 +73,12 @@ async function fixture(metricsEnabled = false, matchRegistry = true, matchRevisi
           code,
           expires_at: Date.now() + 60000,
         });
+      if (url.endsWith('/device-mcp-health')) {
+        const report = JSON.parse(String(init?.body));
+        deviceReports.push(report);
+        if (deviceGrant) deviceGrant.last_received_at = report.checked_at;
+        return Response.json({ checked_at: report.checked_at });
+      }
       if (url.endsWith('/error')) return Response.json({ ok: true });
       if (url.endsWith('/fleet-metrics')) {
         if (init?.method === 'POST') {
@@ -131,10 +139,23 @@ async function fixture(metricsEnabled = false, matchRegistry = true, matchRevisi
         expires_at: 1,
         projection_hash: hash,
         project_count: hash ? 1 : null,
+        ...(deviceGrant ? { device_mcp_health: deviceGrant } : {}),
       });
     }),
   );
-  return { home, catalog, host, output, operations, directory, agent };
+  return {
+    home,
+    catalog,
+    host,
+    output,
+    operations,
+    directory,
+    agent,
+    deviceReports,
+    setDeviceGrant: (grant: { consent_epoch: string; last_received_at: number | null } | null) => {
+      deviceGrant = grant;
+    },
+  };
 }
 
 it('checks local changes each poll, limits idle remote requests, and always verifies a manual run', async () => {
@@ -430,3 +451,76 @@ it.each([
     });
   },
 );
+
+it('uses explicit local approval and remotely granted daily scope through the existing paired loop', async () => {
+  const f = await fixture(),
+    home = await realpath(f.home);
+  const host = { ...f.host, home };
+  await runCatalogPublisher(['install'], host);
+  await writeFile(
+    f.catalog,
+    JSON.stringify({ ...source, projects: [{ ...source.projects[0], id: 'daddyrad' }] }),
+  );
+  await runCatalogPublisher(['pair', '--catalog', f.catalog], host);
+  const executable = join(home, 'daddyrad-mcp');
+  await writeFile(
+    executable,
+    `#!${process.execPath}
+const rl=require('node:readline').createInterface({input:process.stdin});rl.on('line',l=>{const r=JSON.parse(l);if(!r.id)return;const result=r.id===1?{protocolVersion:'2025-11-25',serverInfo:{name:'fixture',version:'1'}}:r.id===2?{tools:[{name:'daddy_capabilities'}]}:{content:[{type:'text',text:'PRIVATE_CANARY'}]};console.log(JSON.stringify({jsonrpc:'2.0',id:r.id,result}));});`,
+  );
+  await chmod(executable, 0o700);
+  const manifest = join(home, 'approved.json');
+  await writeFile(
+    manifest,
+    JSON.stringify({
+      version: 2,
+      entries: [{ adapter: 'daddyrad', executable, executableTarget: executable }],
+    }),
+  );
+  await expect(
+    runCatalogPublisher(['approve-device-health', '--manifest', 'relative.json'], host),
+  ).rejects.toThrow('reviewed local adapter manifest');
+  await runCatalogPublisher(['approve-device-health', '--manifest', manifest], host);
+  expect(f.output.at(-1)).toEqual({ state: 'approved', adapters: ['daddyrad'] });
+  await runCatalogPublisher(['run'], host);
+  expect(f.deviceReports).toEqual([]);
+  f.setDeviceGrant({ consent_epoch: id, last_received_at: null });
+  await runCatalogPublisher(['run'], host);
+  expect(f.deviceReports).toEqual([
+    {
+      consent_epoch: id,
+      checked_at: expect.any(Number),
+      rows: [{ project_id: 'daddyrad', status: 'passed' }],
+    },
+  ]);
+  await runCatalogPublisher(['run'], host);
+  expect(f.deviceReports).toHaveLength(1);
+  expect(JSON.stringify(f.deviceReports)).not.toMatch(/PRIVATE_CANARY|ahcp_/);
+});
+
+it('reports explicit local reapproval for a legacy mixed manifest and does not probe it', async () => {
+  const f = await fixture();
+  await runCatalogPublisher(['pair', '--catalog', f.catalog], f.host);
+  await runCatalogPublisher(['run'], f.host);
+  const scope = createHash('sha256')
+    .update(JSON.stringify(['https://health.sassmaker.com', id, f.catalog]))
+    .digest('hex');
+  await writeFile(
+    join(f.directory, 'device-mcp-approval.json'),
+    JSON.stringify({
+      scope,
+      approval: {
+        version: 1,
+        entries: [
+          { adapter: 'daddyrad', executable: join(f.home, 'daddyrad-mcp') },
+          { adapter: 'posttrainllm', executable: join(f.home, 'python3') },
+        ],
+      },
+    }),
+  );
+  await runCatalogPublisher(['status'], f.host);
+  expect(f.output.at(-1)).toMatchObject({ device_mcp_health: { state: 'reapproval_required' } });
+  f.setDeviceGrant({ consent_epoch: id, last_received_at: null });
+  await runCatalogPublisher(['run'], f.host);
+  expect(f.deviceReports).toEqual([]);
+});

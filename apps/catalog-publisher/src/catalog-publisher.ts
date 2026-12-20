@@ -8,6 +8,7 @@ import {
 import {
   CatalogPublisherEnrollmentResponseV1,
   CatalogPublisherStatusV1,
+  type DeviceMcpHealthConsent,
   projectCanonicalCatalogWithRevisions,
 } from '@app-health/contracts';
 
@@ -48,7 +49,7 @@ function validateTarget(origin: string, path: string) {
     endpoint.origin !== origin ||
     endpoint.username ||
     endpoint.password ||
-    !/^\/v1\/catalog\/publisher(?:\/(?:enroll|error|fleet-metrics))?$/.test(path)
+    !/^\/v1\/catalog\/publisher(?:\/(?:enroll|error|fleet-metrics|device-mcp-health))?$/.test(path)
   )
     throw new PublisherFailure('service_unavailable');
 }
@@ -99,6 +100,9 @@ export async function publisherRequest(
     response = await fetch(`${origin}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
+        ...(path === '/v1/catalog/publisher' && body === undefined
+          ? { 'x-app-health-device-mcp-health': 'v1' }
+          : {}),
         ...(projectionHash ? { 'if-match': `"${projectionHash}"` } : {}),
         ...(secret ? { authorization: `Bearer ${secret}` } : {}),
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
@@ -164,6 +168,7 @@ async function sourceProjection(path: string, stableDelay: number) {
     return {
       projection: await projectCanonicalCatalogWithRevisions(catalog, null),
       identity: source.identity,
+      sourcePath: source.path,
       revision: fleetCatalogRevision(catalog),
     };
   } catch {
@@ -179,6 +184,7 @@ export async function checkCatalogSource(path: string) {
 export type CatalogProjection = {
   hash: string;
   identity: string;
+  sourcePath: string;
   revision: string;
   ids: string[];
 };
@@ -191,6 +197,7 @@ export async function publishOnce(
     recent?: string;
     verified: (key: string) => void;
     projected?: (catalog: CatalogProjection) => void;
+    deviceConsent?: (consent: DeviceMcpHealthConsent | null) => void;
   },
 ) {
   let source: Awaited<ReturnType<typeof sourceProjection>>;
@@ -205,13 +212,14 @@ export async function publishOnce(
     throw failure;
   }
   for (let retry = 0; retry < 2; retry += 1) {
-    const { projection, identity, revision } = source;
+    const { projection, identity, sourcePath, revision } = source;
     const projectedHash = createHash('sha256')
       .update(JSON.stringify({ projects: projection.projects, monitoring: projection.monitoring }))
       .digest('hex');
     confirmation?.projected?.({
       hash: projectedHash,
       identity,
+      sourcePath,
       revision,
       ids: projection.projects.map((project) => project.catalog_id),
     });
@@ -225,6 +233,7 @@ export async function publishOnce(
     );
     if (status.publisher_id !== config.publisherId)
       throw new PublisherFailure('service_unavailable');
+    confirmation?.deviceConsent?.(status.device_mcp_health ?? null);
     if (status.state === 'pending') return { state: 'pending' as const, count: null };
     if (
       status.projection_hash === projectedHash &&
@@ -235,7 +244,14 @@ export async function publishOnce(
       return { state: 'current' as const, count: projection.projects.length };
     }
     try {
-      await commitProjection(config, secret, projection, status.projection_hash, projectedHash);
+      const readback = await commitProjection(
+        config,
+        secret,
+        projection,
+        status.projection_hash,
+        projectedHash,
+      );
+      confirmation?.deviceConsent?.(readback.device_mcp_health ?? null);
       confirmation?.verified(scopeHash);
       return { state: 'synchronized' as const, count: projection.projects.length };
     } catch (error) {
@@ -272,4 +288,5 @@ async function commitProjection(
     readback.project_count !== projection.projects.length
   )
     throw new PublisherFailure('conflict');
+  return readback;
 }

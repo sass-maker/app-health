@@ -2,6 +2,8 @@ import { expect, it } from 'vitest';
 import {
   currentOperationsSnapshot,
   localMcpSummary,
+  localMcpLimitations,
+  runtimeObservationCurrent,
   readOperationsSnapshot,
   type OperationsSnapshot,
 } from '../src/operations.js';
@@ -309,4 +311,182 @@ it('reports fixture qualification separately from device-local runtime and expir
       readOperationsSnapshot({ ...value, feeds: [...value.feeds.slice(0, -1), invalid] }),
     ).toThrow();
   }
+});
+
+it('re-ages the separately qualified owner runtime without rewriting CI or hosted health', () => {
+  const value = fixture(),
+    checkedAt = new Date(observed).toISOString(),
+    now = Date.parse(checkedAt),
+    maximumAgeMs = 36 * 3_600_000;
+  value.families.push({
+    id: 'mcp-health',
+    name: 'MCP',
+    producer: 'Fleet',
+    collector: 'Monitor',
+    connected: true,
+    limitations: 'CI and runtime scope',
+  });
+  const local = {
+    ...value.feeds[0],
+    familyId: 'mcp-health',
+    id: 'mcp:local:one',
+    collectedAt: null,
+    observedAt: null,
+    freshness: 'missing' as const,
+    health: 'unavailable' as const,
+    maximumAgeMs,
+    localQualification: { checkedAt, status: 'passed' as const },
+    localRuntime: { checkedAt, status: 'failed' as const },
+  };
+  value.feeds.push(local);
+  value.observations.push({
+    ...value.observations[0],
+    id: 'runtime-failure',
+    feedId: local.id,
+    scope: 'device-mcp',
+    observedAt: checkedAt,
+  });
+  const parsed = readOperationsSnapshot(value);
+  expect(parsed.feeds.at(-1)?.localRuntime).toEqual(local.localRuntime);
+  const current = currentOperationsSnapshot(parsed, now + maximumAgeMs);
+  expect(current.feeds.at(-1)).toMatchObject({
+    localRuntime: { status: 'failed' },
+    localQualification: local.localQualification,
+    health: 'unavailable',
+    freshness: 'missing',
+    observedAt: null,
+    summary: expect.stringContaining('owner device check failed'),
+    limitations: expect.stringContaining('owner device MCP check failed'),
+  });
+  expect(current.observations.find((row) => row.id === 'runtime-failure')?.severity).toBe(
+    'warning',
+  );
+  const aged = currentOperationsSnapshot(parsed, now + maximumAgeMs + 1);
+  expect(aged.feeds.at(-1)).toMatchObject({
+    localRuntime: { status: 'stale' },
+    limitations: expect.stringContaining('Current runtime is unmeasured'),
+    localQualification: local.localQualification,
+    health: 'unavailable',
+    freshness: 'missing',
+    observedAt: null,
+  });
+  expect(aged.observations.find((row) => row.id === 'runtime-failure')).toMatchObject({
+    severity: 'info',
+    status: 'unknown',
+  });
+  expect(runtimeObservationCurrent(local.localRuntime, now - 60_001, maximumAgeMs).status).toBe(
+    'stale',
+  );
+  expect(localMcpSummary(undefined, now, maximumAgeMs, { checkedAt, status: 'passed' })).toContain(
+    'owner device check passed',
+  );
+  for (const bad of [
+    { ...local, localRuntime: null },
+    { ...local, localRuntime: { ...local.localRuntime, extra: true } },
+    { ...local, id: 'mcp:hosted:one' },
+    { ...local, familyId: 'github-ci' },
+    { ...local, observedAt: checkedAt },
+    { ...local, health: 'healthy' },
+    { ...local, freshness: 'current' },
+  ]) {
+    expect(() =>
+      readOperationsSnapshot({ ...value, feeds: [...value.feeds.slice(0, -1), bad] }),
+    ).toThrow();
+  }
+});
+
+it('describes bounded device check outcomes without claiming wider runtime coverage', () => {
+  const checkedAt = new Date(observed).toISOString();
+  expect(localMcpLimitations('mcp:local:one')).toContain(
+    'Actual device-local runtime is unmeasured.',
+  );
+  expect(localMcpLimitations('mcp:local:codevetter', { checkedAt, status: 'passed' })).toContain(
+    'check passed. The check exercises the installed CodeVetter protocol with an empty test ledger.',
+  );
+  expect(localMcpLimitations('mcp:local:fleet-social', { checkedAt, status: 'failed' })).toContain(
+    'check failed. The check exercises the installed Mashup protocol with empty test state.',
+  );
+  expect(localMcpLimitations('mcp:local:daddyrad', { checkedAt, status: 'unverified' })).toContain(
+    'could not verify runtime. The check exercises the read-only DaddyRad adapter.',
+  );
+});
+
+it('expires explicitly qualified empty usage in an already loaded snapshot without counting use', () => {
+  const value = fixture();
+  const checkedAt = new Date(observed).toISOString();
+  const now = Date.parse(checkedAt);
+  const day = 86_400_000;
+  value.projects.push({
+    id: 'fleet-social',
+    name: 'Fleet Social',
+    audience: 'internal',
+    kind: 'product',
+  });
+  const feed = {
+    ...value.feeds[1],
+    id: 'usage:fleet-social',
+    familyId: 'usage',
+    projectIds: ['fleet-social'],
+    name: 'Fleet Social · automatic usage',
+    producer: 'fleet-social.aggregate-ledger',
+    observedAt: checkedAt,
+    health: 'unknown' as const,
+    freshness: 'missing' as const,
+    qualifiedEmptyUsage: true as const,
+    summary: 'Current workflow ledger contains no retained evidence; usage remains unknown.',
+  };
+  value.feeds.push(feed);
+  const finding = {
+    ...value.observations[0],
+    id: 'usage:fleet-social:finding',
+    feedId: feed.id,
+    projectId: 'fleet-social',
+    scope: 'collector',
+    severity: 'info' as const,
+    status: 'unknown' as const,
+    title: 'Fleet Social: no retained usage evidence in the current ledger window',
+    detail: feed.summary,
+    observedAt: checkedAt,
+  };
+  value.observations.push(finding);
+  const parsed = readOperationsSnapshot(value);
+  const current = currentOperationsSnapshot(parsed, now + day);
+  expect(current.feeds.at(-1)).toEqual(feed);
+  expect(current.observations.at(-1)).toEqual(finding);
+  const expired = currentOperationsSnapshot(parsed, now + day + 1);
+  expect(expired.feeds.at(-1)).toMatchObject({
+    health: 'unknown',
+    freshness: 'missing',
+    summary: 'Usage reading unavailable; this is not zero use.',
+  });
+  expect(expired.feeds.at(-1)).not.toHaveProperty('qualifiedEmptyUsage');
+  expect(expired.observations.at(-1)).toMatchObject({
+    severity: 'warning',
+    status: 'open',
+    title: 'Fleet Social: missing usage evidence',
+    detail: 'Usage reading unavailable; this is not zero use.',
+  });
+  expect(currentOperationsSnapshot(parsed, now - 300_001).observations.at(-1)?.severity).toBe(
+    'warning',
+  );
+  expect(currentOperationsSnapshot(expired, now + 2 * day)).toEqual(expired);
+  for (const invalid of [
+    { ...feed, qualifiedEmptyUsage: false },
+    { ...feed, familyId: 'github-ci' },
+    { ...feed, id: 'usage:one' },
+    { ...feed, producer: 'other' },
+    { ...feed, projectIds: ['one'] },
+    { ...feed, projectIds: ['fleet-social', 'one'] },
+    { ...feed, observedAt: null },
+    { ...feed, observedAt: 'invalid' },
+    { ...feed, freshness: 'current' },
+    { ...feed, health: 'healthy' },
+  ])
+    expect(() =>
+      readOperationsSnapshot({ ...value, feeds: [...value.feeds.slice(0, -1), invalid] }),
+    ).toThrow();
+  const noFinding = { ...parsed, observations: parsed.observations.slice(0, -1) };
+  expect(currentOperationsSnapshot(noFinding, now + day + 1).feeds.at(-1)).not.toHaveProperty(
+    'qualifiedEmptyUsage',
+  );
 });

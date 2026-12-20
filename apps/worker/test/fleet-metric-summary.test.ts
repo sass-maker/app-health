@@ -32,11 +32,12 @@ beforeAll(async () => {
     'CREATE TABLE apps (id TEXT PRIMARY KEY, archived_at INTEGER)',
     'CREATE TABLE workspace_apps (workspace_id TEXT, app_id TEXT)',
     'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT,kind TEXT)',
-    'CREATE TABLE catalog_publishers (id TEXT, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER,label TEXT,last_attempt_at INTEGER,last_success_at INTEGER,last_error TEXT)',
+    'CREATE TABLE catalog_publishers (id TEXT PRIMARY KEY, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER,label TEXT,last_attempt_at INTEGER,last_success_at INTEGER,last_error TEXT)',
     await readFile(
       new URL('../migrations/0050_catalog_publisher_fleet_metrics.sql', import.meta.url),
       'utf8',
     ),
+    await readFile(new URL('../migrations/0051_device_mcp_health.sql', import.meta.url), 'utf8'),
     'CREATE TABLE workspace_portfolio_snapshots (workspace_id TEXT, projection_hash TEXT)',
     `INSERT INTO workspace_portfolio_snapshots VALUES ('fleet', '${projectionHash}')`,
     "INSERT INTO workspaces VALUES ('fleet','account'), ('other','other-account')",

@@ -32,6 +32,19 @@ const errorText = {
   conflict: 'The catalog changed during synchronization. The publisher will retry.',
 };
 
+function updatedPublisherSetting(
+  row: CatalogPublisher,
+  id: string,
+  enabled: boolean,
+  kind: 'fleet-metrics' | 'device-mcp-health',
+) {
+  if (kind === 'fleet-metrics')
+    return row.id === id ? { ...row, fleet_metrics_enabled: enabled } : row;
+  if (row.device_mcp_health_enabled === undefined) return row;
+  if (row.id === id) return { ...row, device_mcp_health_enabled: enabled };
+  return enabled ? { ...row, device_mcp_health_enabled: false } : row;
+}
+
 function usePublisherState() {
   const scope = useWorkspaceScope();
   const [open, setOpen] = useState(false);
@@ -49,11 +62,13 @@ function usePublisherState() {
   const [message, setMessage] = useState('');
   const current = () => workspaceScope().epoch === scope.epoch;
   const listRevision = useRef(0);
-  const confirmFleetMetrics = (id: string, enabled: boolean) => {
+  const confirmSetting = (
+    id: string,
+    enabled: boolean,
+    kind: 'fleet-metrics' | 'device-mcp-health',
+  ) => {
     listRevision.current += 1;
-    setPublishers((rows) =>
-      rows.map((row) => (row.id === id ? { ...row, fleet_metrics_enabled: enabled } : row)),
-    );
+    setPublishers((rows) => rows.map((row) => updatedPublisherSetting(row, id, enabled, kind)));
   };
   const load = async () => {
     const revision = ++listRevision.current;
@@ -110,7 +125,7 @@ function usePublisherState() {
     setMessage,
     current,
     load,
-    confirmFleetMetrics,
+    confirmSetting,
   };
 }
 type PublisherState = ReturnType<typeof usePublisherState>;
@@ -126,6 +141,43 @@ async function publisherAction(state: PublisherState, action: () => Promise<void
   } finally {
     if (state.current()) state.setBusy(false);
   }
+}
+function togglePublisherSetting(
+  state: PublisherState,
+  publisher: CatalogPublisher,
+  kind: 'fleet-metrics' | 'device-mcp-health',
+) {
+  return publisherAction(state, async () => {
+    const enabled = !(kind === 'fleet-metrics'
+      ? publisher.fleet_metrics_enabled
+      : publisher.device_mcp_health_enabled);
+    await responseValue(
+      await ownerFetch(`/v1/catalog/publishers/${kind}`, '', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ publisher_id: publisher.id, enabled }),
+      }),
+    );
+    if (!state.current()) return;
+    state.confirmSetting(publisher.id, enabled, kind);
+    state.setMessage(
+      kind === 'fleet-metrics'
+        ? 'Fleet metrics setting saved.'
+        : 'Device MCP health setting saved.',
+    );
+  });
+}
+function revokePublisher(state: PublisherState, id: string) {
+  return publisherAction(state, async () => {
+    await responseValue(
+      await ownerFetch('/v1/catalog/publishers/revoke', '', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ publisher_id: id }),
+      }),
+    );
+    await state.load();
+  });
 }
 function publisherActions(state: PublisherState) {
   const { reviewed, consent, outside, current, code } = state;
@@ -187,32 +239,15 @@ function publisherActions(state: PublisherState) {
       await state.load();
     });
   };
-  const revoke = (id: string) =>
-    publisherAction(state, async () => {
-      await responseValue(
-        await ownerFetch('/v1/catalog/publishers/revoke', '', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ publisher_id: id }),
-        }),
-      );
-      await state.load();
-    });
-  const setFleetMetrics = (publisher: CatalogPublisher) =>
-    publisherAction(state, async () => {
-      const enabled = !publisher.fleet_metrics_enabled;
-      await responseValue(
-        await ownerFetch('/v1/catalog/publishers/fleet-metrics', '', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ publisher_id: publisher.id, enabled }),
-        }),
-      );
-      if (!current()) return;
-      state.confirmFleetMetrics(publisher.id, enabled);
-      state.setMessage('Fleet metrics setting saved.');
-    });
-  return { review, approve, revoke, setFleetMetrics };
+  return {
+    review,
+    approve,
+    revoke: (id: string) => revokePublisher(state, id),
+    setFleetMetrics: (publisher: CatalogPublisher) =>
+      togglePublisherSetting(state, publisher, 'fleet-metrics'),
+    setDeviceHealth: (publisher: CatalogPublisher) =>
+      togglePublisherSetting(state, publisher, 'device-mcp-health'),
+  };
 }
 
 function PublisherConnections({
@@ -220,10 +255,12 @@ function PublisherConnections({
   revoke,
   review,
   setFleetMetrics,
+  setDeviceHealth,
 }: {
   state: PublisherState;
   revoke: (id: string) => Promise<void>;
   setFleetMetrics: (publisher: CatalogPublisher) => Promise<void>;
+  setDeviceHealth: (publisher: CatalogPublisher) => Promise<void>;
   review: (publisher?: CatalogPublisher) => Promise<void>;
 }) {
   const { publishers, busy } = state;
@@ -269,6 +306,25 @@ function PublisherConnections({
           ) : null}
           {!publisher.revoked_at ? (
             <div className="flex flex-wrap gap-2">
+              {publisher.device_mcp_health_enabled !== undefined && (
+                <>
+                  <p className="basis-full text-muted-foreground">
+                    Device MCP health sends only the project, check outcome and time for locally
+                    approved read-only adapters, once daily while this Mac is awake. Cloud CI
+                    remains separate.
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void setDeviceHealth(publisher)}
+                  >
+                    {publisher.device_mcp_health_enabled
+                      ? 'Disable device MCP health'
+                      : 'Enable device MCP health'}
+                  </Button>
+                </>
+              )}
               {publisher.fleet_metrics_source !== 'fleet-cloud' && (
                 <Button
                   size="sm"
@@ -413,6 +469,7 @@ export function CatalogPublishers() {
           revoke={actions.revoke}
           review={actions.review}
           setFleetMetrics={actions.setFleetMetrics}
+          setDeviceHealth={actions.setDeviceHealth}
         />
         <PublisherCodeForm state={state} review={actions.review} />
         <PublisherGrant state={state} approve={actions.approve} />

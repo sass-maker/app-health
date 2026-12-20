@@ -23,6 +23,14 @@ import {
   type CatalogProjection,
 } from './catalog-publisher.js';
 import { publishFleetMetrics } from './fleet-metrics-publisher.js';
+import {
+  parseDeviceProbeApproval,
+  collectDeviceMcpHealth,
+  deviceProbeApprovalFingerprint,
+  verifyDeviceProbeApproval,
+} from './device-mcp-probe.js';
+import { publishDeviceHealth, parseDeviceHealthAttempt } from './device-mcp-health-publisher.js';
+import type { DeviceMcpHealthConsent } from '@app-health/contracts';
 
 const label = 'com.sassmaker.app-health.catalog-publisher';
 type PublisherHost = {
@@ -155,7 +163,7 @@ class LocalPublisher {
     const [action, ...args] = argv;
     if (this.host.platform !== 'darwin')
       throw new Error('The background publisher currently supports macOS');
-    if ((action === 'pair' || action === 'run') && !this.host.locked) {
+    if (['pair', 'run', 'approve-device-health'].includes(action) && !this.host.locked) {
       await this.requireInstalled();
       this.host.output(
         JSON.parse(
@@ -172,6 +180,7 @@ class LocalPublisher {
       return;
     }
     if (action === 'pair') return this.pair(args);
+    if (action === 'approve-device-health') return this.approveDeviceHealth(args);
     if (action === 'check-source') {
       const source = options(args).get('--catalog') ?? '';
       if (!isAbsolute(source)) throw new Error('Provide an absolute canonical catalog path');
@@ -194,7 +203,27 @@ class LocalPublisher {
       return;
     }
     if (action === 'status') return this.status();
-    throw new Error('Use install, pair --catalog /absolute/projects.json, run, status, or stop');
+    throw new Error(
+      'Use install, pair --catalog /absolute/projects.json, approve-device-health --manifest /absolute/approved-adapters.json, run, status, or stop',
+    );
+  }
+  private async approveDeviceHealth(args: string[]) {
+    if (args.length !== 2 || args[0] !== '--manifest' || !args[1] || !isAbsolute(args[1]))
+      throw new Error('Provide the reviewed local adapter manifest');
+    const connection = await this.config();
+    const approval = parseDeviceProbeApproval(
+      JSON.parse(await readFile(args[1], 'utf8')),
+      this.host.home,
+    );
+    await verifyDeviceProbeApproval(approval, this.host.home);
+    await atomicJson(join(this.directory, 'device-mcp-approval.json'), {
+      scope: metricsScope(connection),
+      approval,
+    });
+    this.host.output({
+      state: 'approved',
+      adapters: approval.entries.map((entry) => entry.adapter),
+    });
   }
   private async metricsStatus(connection: PublisherConfig): Promise<MetricsStatus | null> {
     const path = join(this.directory, 'fleet-metrics-status.json');
@@ -206,16 +235,39 @@ class LocalPublisher {
       .catch(() => null);
   }
 
+  private async readDeviceApproval(connection: PublisherConfig) {
+    const raw = await readFile(join(this.directory, 'device-mcp-approval.json'), 'utf8').catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      },
+    );
+    if (raw === null) return null;
+    const stored = JSON.parse(raw) as { scope?: unknown; approval?: unknown };
+    if (stored.scope !== metricsScope(connection)) return null;
+    return parseDeviceProbeApproval(stored.approval, this.host.home);
+  }
+  private async deviceApprovalStatus(connection: PublisherConfig) {
+    try {
+      const approval = await this.readDeviceApproval(connection);
+      if (!approval) return null;
+      await verifyDeviceProbeApproval(approval, this.host.home);
+      return { state: 'approved' };
+    } catch {
+      return { state: 'reapproval_required' };
+    }
+  }
   private async status() {
     const status = JSON.parse(await readFile(join(this.directory, 'status.json'), 'utf8'));
     const connection = await this.config().catch(() => null);
     const metrics = connection && (await this.metricsStatus(connection));
-    if (metrics) {
-      const { scope: _scope, ...publicStatus } = metrics;
-      this.host.output({ ...status, fleet_metrics: publicStatus });
-    } else {
-      this.host.output(status);
-    }
+    const device = connection && (await this.deviceApprovalStatus(connection));
+    const { scope: _scope, ...publicMetrics } = metrics ?? {};
+    this.host.output({
+      ...status,
+      ...(metrics ? { fleet_metrics: publicMetrics } : {}),
+      ...(device ? { device_mcp_health: device } : {}),
+    });
   }
 
   private async requireInstalled() {
@@ -328,11 +380,15 @@ class LocalPublisher {
       // a remote heartbeat roughly every two minutes, inside the three-minute UI window.
       let remote = age >= 0 && age < 90_000 ? previous : undefined;
       let projectedCatalog: CatalogProjection | undefined;
+      let deviceConsent: DeviceMcpHealthConsent | null = null;
       const result = await publishOnce(connection, secret, 500, {
         projected: (catalog) => {
           projectedCatalog = catalog;
         },
         recent: scheduled ? remote?.key : undefined,
+        deviceConsent: (consent) => {
+          deviceConsent = consent;
+        },
         verified: (key) => {
           remote = { key, at: Date.now() };
         },
@@ -343,6 +399,9 @@ class LocalPublisher {
         remote_confirmation: result.state === 'pending' ? undefined : remote,
       });
       if (result.state !== 'pending' && projectedCatalog) {
+        await this.syncDeviceHealth(connection, secret, projectedCatalog, deviceConsent).catch(
+          () => undefined,
+        );
         try {
           await this.syncFleetMetrics(connection, secret, scheduled, projectedCatalog);
         } catch {
@@ -362,6 +421,38 @@ class LocalPublisher {
       });
       throw error;
     }
+  }
+  private async syncDeviceHealth(
+    connection: PublisherConfig,
+    secret: string,
+    catalog: CatalogProjection,
+    consent: DeviceMcpHealthConsent | null,
+  ) {
+    if (!consent) return;
+    const scope = metricsScope(connection);
+    const approval = await this.readDeviceApproval(connection);
+    if (!approval) return;
+    const statusPath = join(this.directory, 'device-mcp-health-status.json');
+    const previous = await readFile(statusPath, 'utf8')
+      .then((raw) => parseDeviceHealthAttempt(JSON.parse(raw)))
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+    // Canonical owner source is fleet/app-health/local/fleet-owner/catalog/projects.json.
+    const fleetRoot = resolve(dirname(catalog.sourcePath), '../../../..');
+    await publishDeviceHealth({
+      connection,
+      secret,
+      consent,
+      catalog,
+      scope,
+      approvalFingerprint: deviceProbeApprovalFingerprint(approval),
+      previous,
+      collect: () =>
+        collectDeviceMcpHealth(approval, this.host.home, fleetRoot, new Set(catalog.ids)),
+      persist: (attempt) => atomicJson(statusPath, attempt),
+    });
   }
   private async syncFleetMetrics(
     connection: PublisherConfig,

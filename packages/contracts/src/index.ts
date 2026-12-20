@@ -38,6 +38,7 @@ export * from './monitoring.js';
 
 export * from './catalog-sync.js';
 export * from './catalog-publisher.js';
+export * from './device-mcp-health.js';
 export * from './fleet-metric-summary.js';
 
 export { probeDefinitionRevision } from './probe-revision.js';

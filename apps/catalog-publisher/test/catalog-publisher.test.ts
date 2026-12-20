@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, symlink, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -41,10 +41,13 @@ async function fixture() {
   let hash: string | null = null;
   let count: number | null = null;
   let fail = 0;
+  let deviceConsent: unknown;
   const writes: unknown[] = [];
   const calls: { path: string; body: unknown }[] = [];
   const fetcher = vi.fn(async (url: string | URL | Request, options?: RequestInit) => {
     expect(options?.redirect).toBe('error');
+    if (options?.method === 'GET')
+      expect(new Headers(options.headers).get('x-app-health-device-mcp-health')).toBe('v1');
     const path = new URL(String(url)).pathname;
     const body = options?.body ? JSON.parse(String(options.body)) : null;
     calls.push({ path, body });
@@ -75,6 +78,7 @@ async function fixture() {
       expires_at: 1,
       projection_hash: hash,
       project_count: count,
+      ...(deviceConsent ? { device_mcp_health: deviceConsent } : {}),
     });
   });
   vi.stubGlobal('fetch', fetcher);
@@ -85,6 +89,9 @@ async function fixture() {
     calls,
     writes,
     fetcher,
+    setDeviceConsent: (consent: unknown) => {
+      deviceConsent = consent;
+    },
     failNext: (status: number) => {
       fail = status;
     },
@@ -281,6 +288,7 @@ it('keeps the confirmed source if the catalog alias changes before a metrics upl
     },
   });
   expect(confirmed.identity).toBe(fleetRegistryIdentity(f.catalog));
+  expect(confirmed.sourcePath).toBe(await realpath(f.catalog));
   expect(confirmed.identity).not.toBe(fleetRegistryIdentity(alias));
   await expect(publishFleetMetrics(config, secret, confirmed)).rejects.toThrow('different catalog');
   expect(
@@ -289,3 +297,62 @@ it('keeps the confirmed source if the catalog alias changes before a metrics upl
     ),
   ).toHaveLength(0);
 });
+
+it('piggybacks device consent on the established status GET without another request', async () => {
+  const f = await fixture();
+  await publishOnce(f.config, secret, 0);
+  f.calls.length = 0;
+  const grant = { consent_epoch: id, last_received_at: null };
+  f.setDeviceConsent(grant);
+  const deviceConsent = vi.fn();
+  let key = '';
+  await publishOnce(f.config, secret, 0, {
+    deviceConsent,
+    verified: (value) => {
+      key = value;
+    },
+  });
+  expect(deviceConsent).toHaveBeenCalledExactlyOnceWith(grant);
+  expect(f.calls.map((call) => call.path)).toEqual([
+    '/v1/catalog/publisher',
+    '/v1/catalog/publisher/error',
+  ]);
+  f.calls.length = 0;
+  await publishOnce(f.config, secret, 0, { deviceConsent, verified: vi.fn(), recent: key });
+  expect(f.calls).toEqual([]);
+  expect(deviceConsent).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [{ consent_epoch: id, last_received_at: null }, null],
+  [
+    { consent_epoch: id, last_received_at: null },
+    { consent_epoch: '22222222-2222-4222-8222-222222222222', last_received_at: null },
+  ],
+  [null, { consent_epoch: id, last_received_at: null }],
+])(
+  'uses the newest validated device consent after catalog synchronization',
+  async (initial, replacement) => {
+    const f = await fixture();
+    f.setDeviceConsent(initial);
+    let gets = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL | Request, options?: RequestInit) => {
+        if (
+          String(url).endsWith('/v1/catalog/publisher') &&
+          options?.method === 'GET' &&
+          ++gets === 2
+        )
+          f.setDeviceConsent(replacement);
+        return f.fetcher(url, options);
+      }),
+    );
+    const deviceConsent = vi.fn();
+    expect(
+      (await publishOnce(f.config, secret, 0, { deviceConsent, verified: vi.fn() })).state,
+    ).toBe('synchronized');
+    expect(gets).toBe(2);
+    expect(deviceConsent).toHaveBeenLastCalledWith(replacement);
+  },
+);

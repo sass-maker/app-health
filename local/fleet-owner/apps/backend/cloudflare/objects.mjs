@@ -558,7 +558,11 @@ export class DashboardState extends StoreState {
     const readiness=await this.readOnlyReadiness(store,runtime,payload,projections,selected,at);
     const productionCoverage=store.getMetadata('cloud:production-performance-coverage');
     const coverageObservedAt=productionCoverage?(productionCoverage.value?.oldestObservedAt??null):store.getMetadata('cloud:staging-attempt:performance')?null:undefined;
-    const sources=Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source])=>{const receipt=readRefreshReceipt(store,source==='geo'?geoProviderReceiptFamily(payload.hostedGeo?.source):source);return [source,{...outcomeProjection(payload,family,{receipt,now:at,latestPeriod:family==='search',coverageObservedAt:family==='performance'?coverageObservedAt:undefined}).source,refreshState:['failed','unavailable'].includes(receipt?.state)?receipt.state:'idle'}];}));
+    const sources=Object.fromEntries(Object.entries(OUTCOME_SOURCES).map(([family,source])=>{
+      const receipt=readRefreshReceipt(store,source==='geo'?geoProviderReceiptFamily(payload.hostedGeo?.source):source);
+      const outcome=outcomeProjection(payload,family,{receipt,now:at,latestPeriod:family==='search',coverageObservedAt:family==='performance'?coverageObservedAt:undefined}).source;
+      return [source,{...outcome,refreshState:outcome.refreshState??(['failed','unavailable'].includes(receipt?.state)?receipt.state:'idle')}];
+    }));
     const inventoryReceipt=readRefreshReceipt(store,'sitemap-inventory');sources['sitemap-inventory']={...buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:at}),refreshState:['failed','unavailable'].includes(inventoryReceipt?.state)?inventoryReceipt.state:'idle'};
     for(const family of HTTP_FAMILIES){
       const receipt=readRefreshReceipt(store,family),source=family==='clarity'?'clarity':family==='usage'?'app-health.browser-report':'app-health.provider-revenue';

@@ -18,6 +18,11 @@ import {
   type FleetProductionMetricBindings,
 } from './fleet-metric-summary.js';
 import {
+  currentDeviceMcpPublisher,
+  handleDeviceMcpHealthPublisher,
+  setDeviceMcpHealthGrant,
+} from './device-mcp-health.js';
+import {
   CatalogSyncConflict,
   catalogSnapshotStatus,
   syncCatalog,
@@ -39,6 +44,8 @@ type Publisher = {
   revoked_at: number | null;
   outside_app_ids_json: string;
   fleet_metrics_enabled: number;
+  device_consent_epoch?: string | null;
+  device_received_at?: number | null;
 };
 async function hash(value: string) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
@@ -59,6 +66,7 @@ export async function handleCatalogPublisher(
       `${publisherPath}/enroll`,
       `${publisherPath}/error`,
       `${publisherPath}/fleet-metrics`,
+      `${publisherPath}/device-mcp-health`,
     ].includes(url.pathname)
   )
     return null;
@@ -74,10 +82,33 @@ export async function handleCatalogPublisher(
         code: 'connection_inactive',
         error: 'Catalog publisher connection required',
       });
-    const publisher = await db
-      .prepare('SELECT * FROM catalog_publishers WHERE verifier_hash = ?')
-      .bind(await hash(token))
-      .first<Publisher>();
+    const verifier = await hash(token);
+    const fleetDeviceHealth =
+      url.pathname === publisherPath &&
+      request.method === 'GET' &&
+      request.headers.get('x-app-health-device-mcp-health') === 'v1' &&
+      env.FLEET_PRODUCTION_ACCOUNT_USER_ID &&
+      env.FLEET_PRODUCTION_WORKSPACE_ID;
+    const publisher = await (
+      fleetDeviceHealth
+        ? db
+            .prepare(
+              `SELECT p.*,
+          CASE WHEN p.workspace_id=? AND w.owner_id=? THEN g.consent_epoch END AS device_consent_epoch,
+          CASE WHEN p.workspace_id=? AND w.owner_id=? THEN g.received_at END AS device_received_at
+        FROM catalog_publishers p LEFT JOIN workspaces w ON w.id=p.workspace_id
+        LEFT JOIN workspace_device_mcp_health g ON g.workspace_id=p.workspace_id AND g.publisher_id=p.id
+        WHERE p.verifier_hash=?`,
+            )
+            .bind(
+              env.FLEET_PRODUCTION_WORKSPACE_ID,
+              env.FLEET_PRODUCTION_ACCOUNT_USER_ID,
+              env.FLEET_PRODUCTION_WORKSPACE_ID,
+              env.FLEET_PRODUCTION_ACCOUNT_USER_ID,
+              verifier,
+            )
+        : db.prepare('SELECT * FROM catalog_publishers WHERE verifier_hash = ?').bind(verifier)
+    ).first<Publisher>();
     if (
       !publisher ||
       publisher.revoked_at !== null ||
@@ -98,10 +129,30 @@ export async function handleCatalogPublisher(
         expires_at: publisher.expires_at,
         projection_hash: snapshot?.projection_hash ?? null,
         project_count: snapshot?.project_count ?? null,
+        ...(publisher.approved_at !== null && publisher.device_consent_epoch
+          ? {
+              device_mcp_health: {
+                consent_epoch: publisher.device_consent_epoch,
+                last_received_at: publisher.device_received_at ?? null,
+              },
+            }
+          : {}),
       });
     }
     if (!publisher.workspace_id || publisher.approved_at === null)
       return json(403, { error: 'Approve this connection in the owner dashboard first' });
+    if (url.pathname === `${publisherPath}/device-mcp-health`) {
+      if (!(await isConfiguredFleetWorkspace(env, db, publisher.workspace_id)))
+        return json(403, { error: 'Fleet owner workspace required' });
+      return await handleDeviceMcpHealthPublisher(
+        request,
+        db,
+        publisher.workspace_id,
+        publisher,
+        env.FLEET_PRODUCTION_ACCOUNT_USER_ID!,
+        now,
+      );
+    }
     const cloudMetrics =
       url.pathname === `${publisherPath}/fleet-metrics` &&
       (await isConfiguredFleetWorkspace(env, db, publisher.workspace_id));
@@ -311,6 +362,7 @@ export async function handleCatalogPublisherOwner(
       `${ownerPath}/revoke`,
       `${ownerPath}/review`,
       `${ownerPath}/fleet-metrics`,
+      `${ownerPath}/device-mcp-health`,
     ].includes(url.pathname)
   )
     return null;
@@ -327,18 +379,26 @@ export async function handleCatalogPublisherOwner(
   try {
     const cloudMetrics = isConfiguredFleetOwner(env, owner);
     if (url.pathname === ownerPath && request.method === 'GET') {
+      const devicePublisher = cloudMetrics
+        ? await currentDeviceMcpPublisher(db, owner.workspaceId)
+        : null;
       const publishers = await db
         .prepare(
           `SELECT id, label, approved_at, revoked_at, last_attempt_at, last_success_at, last_error, fleet_metrics_enabled
         FROM catalog_publishers WHERE workspace_id = ? ORDER BY revoked_at IS NULL DESC, approved_at DESC LIMIT 10`,
         )
         .bind(owner.workspaceId)
-        .all<{ fleet_metrics_enabled: number }>();
+        .all<{ id: string; fleet_metrics_enabled: number }>();
       return json(200, {
         publishers: publishers.results.map((row) => ({
           ...row,
           fleet_metrics_enabled: !cloudMetrics && row.fleet_metrics_enabled === 1,
-          ...(cloudMetrics ? { fleet_metrics_source: 'fleet-cloud' } : {}),
+          ...(cloudMetrics
+            ? {
+                fleet_metrics_source: 'fleet-cloud',
+                device_mcp_health_enabled: row.id === devicePublisher,
+              }
+            : {}),
         })),
       });
     }
@@ -358,6 +418,10 @@ export async function handleCatalogPublisherOwner(
         : json(404, { error: 'Connection code expired or unavailable. Start pairing again.' });
     }
     if (request.method !== 'POST') return json(405, { error: 'method not allowed' });
+    if (url.pathname === `${ownerPath}/device-mcp-health`) {
+      if (!cloudMetrics) return json(403, { error: 'Fleet owner workspace required' });
+      return await setDeviceMcpHealthGrant(request, db, owner.workspaceId, owner.id, now);
+    }
     if (url.pathname === `${ownerPath}/fleet-metrics`) {
       if (cloudMetrics)
         return json(409, {

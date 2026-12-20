@@ -4,7 +4,7 @@ import {
   workspaceScope,
   selectWorkspace,
 } from '../src/lib/workspace-scope.js';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { OperationsView } from '../src/OperationsView.js';
 import { operationsFixture } from './operations-fixture.js';
@@ -89,7 +89,7 @@ it('separates device-local MCP measurement gaps from passing hosted authenticati
   render(<OperationsView ownerToken="owner" />);
   await screen.findByText('Current build failed');
   expect(screen.getByText('5 feeds tracked · 3 with readable data')).toBeTruthy();
-  expect(screen.getByText('1 device-local · 2 other gaps')).toBeTruthy();
+  expect(screen.getByText('1 device runtime unmeasured · 2 other gaps')).toBeTruthy();
   fireEvent.mouseDown(screen.getByRole('tab', { name: 'sources 3' }), {
     button: 0,
     ctrlKey: false,
@@ -512,3 +512,123 @@ it.each([false, true])(
     expect(workspaceScope().fleetMembershipRevision).toBe('');
   },
 );
+
+it('counts only current owner-device readings and renders their separate status and expiration', async () => {
+  const fixture = operationsFixture();
+  fixture.families.push({
+    id: 'mcp-health',
+    name: 'MCP connections',
+    producer: 'Fleet MCP',
+    collector: 'Daily monitor',
+    connected: true,
+    limitations: 'Separate checks',
+  });
+  const base = {
+    ...fixture.feeds[0],
+    familyId: 'mcp-health',
+    collectedAt: null,
+    observedAt: null,
+    health: 'unavailable' as const,
+    freshness: 'missing' as const,
+    maximumAgeMs: 36 * 3_600_000,
+  };
+  fixture.feeds.push(
+    {
+      ...base,
+      name: 'Current local MCP',
+      id: 'mcp:local:internal',
+      projectIds: ['internal'],
+      localRuntime: { status: 'passed', checkedAt: new Date().toISOString() },
+    },
+    {
+      ...base,
+      name: 'Old local MCP',
+      id: 'mcp:local:public',
+      projectIds: ['public'],
+      localRuntime: {
+        status: 'failed',
+        checkedAt: new Date(Date.now() - 37 * 3_600_000).toISOString(),
+      },
+    },
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => previewResponse(fixture)),
+  );
+  render(<OperationsView ownerToken="owner" />);
+  await screen.findByText('Current build failed');
+  expect(
+    screen.getByText('1 device runtime unmeasured · 2 other gaps · 1 device runtime measured'),
+  ).toBeTruthy();
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'sources 3' }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(screen.getByText('runtime passed')).toBeTruthy();
+  expect(screen.getByText('runtime stale')).toBeTruthy();
+  expect(screen.getAllByText('Owner device check')).toHaveLength(2);
+});
+
+it('negotiates device runtime and describes current versus expired device observations independently of cloud freshness', async () => {
+  const snapshot = operationsFixture();
+  snapshot.families.push({
+    id: 'mcp-health',
+    name: 'MCP connections',
+    producer: 'Fleet MCP',
+    collector: 'Daily monitor',
+    connected: true,
+    limitations: 'Separate checks',
+  });
+  for (const [projectId, checkedAt] of [
+    ['internal', new Date().toISOString()],
+    ['public', new Date(Date.now() - 37 * 3_600_000).toISOString()],
+  ]) {
+    const id = `mcp:local:${projectId}`;
+    snapshot.feeds.push({
+      ...snapshot.feeds[0],
+      familyId: 'mcp-health',
+      id,
+      name: `${projectId} local adapter`,
+      projectIds: [projectId],
+      collectedAt: null,
+      observedAt: null,
+      health: 'unavailable',
+      freshness: 'missing',
+      maximumAgeMs: 36 * 3_600_000,
+      localRuntime: { status: 'failed', checkedAt },
+    });
+    snapshot.observations.push({
+      ...snapshot.observations[0],
+      id: `${id}:device-runtime`,
+      feedId: id,
+      projectId,
+      scope: 'device-mcp',
+      title: `${projectId} owner device check failed`,
+      severity: 'warning',
+      status: 'open',
+      observedAt: checkedAt,
+    });
+  }
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => previewResponse(snapshot));
+  vi.stubGlobal('fetch', fetch);
+  render(<OperationsView ownerToken="owner" />);
+  const failed = await screen.findByText('internal owner device check failed');
+  expect(within(failed.closest('li')!).queryByText(/Retained finding|check expired/)).toBeNull();
+  expect(new Headers(fetch.mock.calls[0][1]?.headers).get('x-app-health-operations-aging')).toBe(
+    'v1',
+  );
+  expect(new Headers(fetch.mock.calls[0][1]?.headers).get('x-app-health-device-mcp-health')).toBe(
+    'v1',
+  );
+  expect(screen.queryByText('public owner device check failed')).toBeNull();
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Observation status' }), {
+    key: 'ArrowDown',
+  });
+  fireEvent.click(await screen.findByRole('option', { name: 'all observations' }));
+  const expired = await screen.findByText('public owner device check failed');
+  expect(
+    within(expired.closest('li')!).getByText(
+      'Owner device check expired. Current runtime needs rechecking.',
+    ),
+  ).toBeTruthy();
+});

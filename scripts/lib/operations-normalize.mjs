@@ -422,6 +422,7 @@ function normalizeSiteHealth(builder, siteHealth) {
       [source.failure?.code, source.failure?.message].includes('AI_PROVIDER_CONNECTION_REQUIRED');
     const informationalUnavailable = noQualifiedRevenue || consumerAiUnavailable;
     const campaignCounts = id === 'campaigns' ? source.campaignCounts : undefined;
+    const geoCoverage = id === 'geo' ? source.geoCoverage : undefined;
     const feed = builder.add('collectors', {
       id: `collector:${id}`,
       name: `Site Health · ${id}`,
@@ -474,7 +475,9 @@ function normalizeSiteHealth(builder, siteHealth) {
           ? 'Legacy consumer AI assistant collector unavailable. Retained evidence is separate from current API awareness. AI_PROVIDER_CONNECTION_REQUIRED.'
           : campaignCounts
             ? `${clean(state)} · latest verification ${clean(refreshState === 'idle' ? 'completed' : refreshState)} · ${campaignCounts.verified} verified · ${campaignCounts.unavailable} unavailable · ${campaignCounts.notVerified} not verified · ${clean(source.cadence)} cadence.`
-            : `${clean(state)}${refreshState && refreshState !== 'idle' ? ` · latest refresh ${clean(refreshState)}` : ''} · ${source.resultCount ?? 'unknown'} readings · ${clean(source.cadence)} cadence. ${clean(source.failure?.message ?? '')}`,
+            : geoCoverage
+              ? `${clean(state)}${refreshState !== 'idle' ? ` · latest refresh ${clean(refreshState)}` : ''} · ${geoCoverage.observed}/${geoCoverage.expected} qualified queries · ${clean(source.cadence)} cadence. ${clean(source.failure?.message ?? '')}`
+              : `${clean(state)}${refreshState && refreshState !== 'idle' ? ` · latest refresh ${clean(refreshState)}` : ''} · ${source.resultCount ?? 'unknown'} readings · ${clean(source.cadence)} cadence. ${clean(source.failure?.message ?? '')}`,
       limitations: `${definitions.find(([key]) => key === 'collectors')[4]} ${source.period ? `Source window: ${clean(JSON.stringify(source.period), 200)}` : ''}`,
     });
     if (feed.health !== 'healthy')
@@ -496,7 +499,9 @@ function normalizeSiteHealth(builder, siteHealth) {
             ? 'Consumer AI awareness: provider connection required'
             : id === 'campaigns' && refreshState === 'partial'
               ? 'Campaign evidence: partial verification'
-              : `${id}: ${state} collector evidence`,
+              : id === 'geo' && refreshState === 'partial'
+                ? 'GEO evidence: partial query coverage'
+                : `${id}: ${state} collector evidence`,
       });
   }
   for (const project of siteHealth.readiness?.projects ?? []) {
@@ -506,6 +511,7 @@ function normalizeSiteHealth(builder, siteHealth) {
     );
     if (!row) continue;
     const state = row.measurement?.state;
+    const qualifiedEmpty = qualifiedEmptyLedger(project.id, row, builder.now);
     const feed = builder.add('usage', {
       id: `usage:${project.id}`,
       name: `${project.name} · automatic usage`,
@@ -515,8 +521,10 @@ function normalizeSiteHealth(builder, siteHealth) {
       observedAt: iso(row.observedAt),
       freshness: state === 'current' ? 'current' : state === 'stale' ? 'stale' : 'missing',
       health: state === 'current' ? 'healthy' : 'unknown',
-      summary:
-        row.value === null
+      ...(qualifiedEmpty ? { qualifiedEmptyUsage: true } : {}),
+      summary: qualifiedEmpty
+        ? 'Current workflow ledger contains no retained evidence; usage remains unknown.'
+        : row.value === null
           ? 'Usage reading unavailable; this is not zero use.'
           : `${row.value} ${clean(row.unit)} in the retained source window.`,
       limitations: clean(`${row.gap ?? ''} Window: ${row.window ?? 'unknown'}`),
@@ -524,9 +532,48 @@ function normalizeSiteHealth(builder, siteHealth) {
     if (feed.freshness !== 'current')
       builder.observe(feed, {
         scope: 'collector',
-        title: `${project.name}: ${feed.freshness} usage evidence`,
+        ...(qualifiedEmpty ? { severity: 'info', status: 'unknown' } : {}),
+        title: qualifiedEmpty
+          ? `${project.name}: no retained usage evidence in the current ledger window`
+          : `${project.name}: ${feed.freshness} usage evidence`,
       });
   }
+}
+// The usage producer qualifies the empty Fleet Social ledger separately from
+// adoption. Null values intentionally have missing measurement state, so the
+// original validated collection timestamp and window qualify coverage instead.
+function qualifiedEmptyLedger(projectId, row, now) {
+  if (
+    projectId !== 'fleet-social' ||
+    row.id !== 'monthly-local-proxy' ||
+    row.source !== 'fleet-social.aggregate-ledger' ||
+    row.status !== 'empty' ||
+    row.value !== null ||
+    row.qualification !== 'unknown' ||
+    row.unit !== 'users' ||
+    row.measurement?.state !== 'missing' ||
+    row.measurement?.cadence !== 'daily' ||
+    row.context?.scope !== 'Fleet Social production ledger' ||
+    row.context?.detail !== 'Provider source: Fleet Social production aggregate ledger'
+  )
+    return false;
+  const checked = Date.parse(row.observedAt ?? ''),
+    current = Date.parse(now);
+  const day = 24 * HOUR,
+    tolerance = 5 * 60_000;
+  const bounds = String(row.window ?? '')
+    .split(' to ')
+    .map((value) => Date.parse(value));
+  return (
+    Number.isFinite(checked) &&
+    checked <= current + tolerance &&
+    current - checked <= day &&
+    bounds.length === 2 &&
+    bounds.every(Number.isFinite) &&
+    Math.abs(bounds[1] - bounds[0] - 30 * day) <= 60_000 &&
+    bounds[1] <= checked + tolerance &&
+    checked - bounds[1] <= day
+  );
 }
 function normalizeRunners(builder, workspace) {
   for (const writer of workspace?.workspaces ?? []) {

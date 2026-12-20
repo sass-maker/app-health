@@ -15,7 +15,13 @@ import { ErrorState } from '@saas-maker/ui/components/error-state';
 import { EmptyState } from '@saas-maker/ui/components/empty-state';
 import { LabeledSelect } from './LabeledSelect.js';
 import { hasFleetReadRevision, ownerFetch } from './lib/owner-fetch.js';
-import { dateLabel, EvidenceLink, isDeviceLocalMcp, SourceInventory } from './OperationsSources.js';
+import {
+  currentDeviceRuntime,
+  dateLabel,
+  EvidenceLink,
+  isDeviceLocalMcp,
+  SourceInventory,
+} from './OperationsSources.js';
 import {
   currentOperationsSnapshot,
   readOperationsSnapshot,
@@ -48,6 +54,19 @@ function securityAccessGap(entry: OperationsObservation, feed?: OperationsFeed):
   );
 }
 
+function retainedObservationText(
+  entry: OperationsObservation,
+  feed: OperationsFeed,
+): string | null {
+  if (entry.scope === 'device-mcp')
+    return feed.localRuntime?.status === 'stale'
+      ? 'Owner device check expired. Current runtime needs rechecking.'
+      : null;
+  return feed.freshness !== 'current'
+    ? `Retained finding. ${feed.freshness} source evidence; current condition needs rechecking.`
+    : null;
+}
+
 function ObservationRow({
   entry,
   feed,
@@ -60,6 +79,7 @@ function ObservationRow({
   const names = feed.projectIds.map(
     (id) => projects.find((project) => project.id === id)?.name ?? id,
   );
+  const retained = retainedObservationText(entry, feed);
   return (
     <li className="grid gap-3 border-b py-5 first:pt-0 sm:grid-cols-[28px_1fr_auto]">
       <span className={entry.severity === 'error' ? 'text-destructive' : 'text-muted-foreground'}>
@@ -85,11 +105,7 @@ function ObservationRow({
         <p className="text-xs text-muted-foreground">
           {names.length ? names.join(', ') : 'Workspace-wide collector'} · {feed.producer}
         </p>
-        {feed.freshness !== 'current' ? (
-          <p className="text-xs text-amber-600 dark:text-amber-400">
-            Retained finding. {feed.freshness} source evidence; current condition needs rechecking.
-          </p>
-        ) : null}
+        {retained ? <p className="text-xs text-amber-600 dark:text-amber-400">{retained}</p> : null}
         <EvidenceLink url={entry.evidenceUrl} />
       </div>
       <time
@@ -139,10 +155,14 @@ function selectOperations(
         .includes(query.trim().toLowerCase()),
   );
   const sourceCount = new Set(
-    feeds.filter((feed) => feed.health !== 'unavailable').map((feed) => feed.familyId),
+    feeds
+      .filter((feed) => feed.health !== 'unavailable' || currentDeviceRuntime(feed))
+      .map((feed) => feed.familyId),
   ).size;
   const coverageGaps = feeds.filter(
-    (feed) => feed.freshness !== 'current' || feed.health === 'unavailable',
+    (feed) =>
+      !currentDeviceRuntime(feed) &&
+      (feed.freshness !== 'current' || feed.health === 'unavailable'),
   ).length;
   return {
     projects,
@@ -197,9 +217,9 @@ function OperationsTotals({
   selection: OperationsSelection;
 }): ReactElement {
   const { feeds, sourceCount, actionable, all, coverageGaps } = selection;
+  const measuredLocal = feeds.filter(currentDeviceRuntime).length;
   const localCount = feeds.filter(
-    (feed) =>
-      isDeviceLocalMcp(feed) && (feed.freshness !== 'current' || feed.health === 'unavailable'),
+    (feed) => isDeviceLocalMcp(feed) && !currentDeviceRuntime(feed),
   ).length;
   return (
     <div
@@ -209,7 +229,7 @@ function OperationsTotals({
       <Metric
         title="Source families observed"
         value={`${sourceCount} / ${snapshot.families.length}`}
-        detail={`${feeds.length} feeds ${localCount ? 'tracked' : 'checked'} · ${feeds.filter((feed) => feed.health !== 'unavailable').length} with readable data`}
+        detail={`${feeds.length} feeds ${localCount ? 'tracked' : 'checked'} · ${feeds.filter((feed) => feed.health !== 'unavailable' || currentDeviceRuntime(feed)).length} with readable data`}
       />
       <Metric
         title="Needs attention"
@@ -220,8 +240,8 @@ function OperationsTotals({
         title="Collection coverage gaps"
         value={String(coverageGaps)}
         detail={
-          localCount
-            ? `${localCount} device-local · ${coverageGaps - localCount} other gaps`
+          localCount || measuredLocal
+            ? `${localCount} device runtime unmeasured · ${coverageGaps - localCount} other gaps${measuredLocal ? ` · ${measuredLocal} device runtime measured` : ''}`
             : 'Includes stale, missing and inaccessible feeds'
         }
       />
@@ -464,7 +484,10 @@ function useOperationsSnapshot(ownerToken: string) {
       () => controller.abort(new DOMException('Operations read timed out', 'TimeoutError')),
       10_000,
     );
-    void ownerFetch('/v1/workspace/operations', ownerToken, { signal: controller.signal })
+    void ownerFetch('/v1/workspace/operations', ownerToken, {
+      signal: controller.signal,
+      headers: { 'x-app-health-operations-aging': 'v1', 'x-app-health-device-mcp-health': 'v1' },
+    })
       .then(async (response) => {
         if ([401, 403].includes(response.status)) {
           if (!disposed)
