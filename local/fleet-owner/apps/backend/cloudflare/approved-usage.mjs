@@ -20,7 +20,7 @@ function checkResult(id,row,now) {
   const config=configurations[id],mail=id==='domain-inbox';
   const fields=[...baseFields,...(mail?['gap','webActionEvents','mcpActionEvents']:[])].sort().join(',');
   if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).sort().join(',')!==fields
-    ||row.format!==config.format||row.source!==CLOUD_USAGE_SOURCES[id]||row.unit!==config.unit||row.sampled!==false
+    ||row.format!==config.format||row.source!==CLOUD_USAGE_SOURCES[id]||row.unit!==config.unit||row.sampled!==(id==='daddyrad'&&row.reason==='sampled'&&row.status==='unavailable')
     ||!config.reasons.includes(row.reason)||!['available','unavailable'].includes(row.status)
     ||![row.observedAt,row.windowStart,row.windowEnd].every(canonicalTime)||row.observedAt!==row.windowEnd
     ||row.window!==`${row.windowStart} to ${row.windowEnd}`||

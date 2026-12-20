@@ -58,6 +58,7 @@ export async function readFleetNativeUsage(
     reason: 'source-unavailable' | 'not-enabled' | 'no-retained-evidence' | 'sampled',
   ) => ({
     ...base,
+    sampled: reason === 'sampled',
     status: 'unavailable',
     reason,
     count: null,
