@@ -98,6 +98,7 @@ export function deviceProbeApprovalFingerprint(approval: DeviceProbeApproval) {
 }
 type Command = {
   executable: string;
+  argv0: string;
   args: string[];
   cwd: string;
   env: Record<string, string>;
@@ -183,8 +184,15 @@ async function command(entry: Entry, home: string, fleetRoot: string) {
       PYTHONNOUSERSITE: '1',
       LANG: 'en_US.UTF-8',
     };
-    // Keep the approved path for venv discovery after checking its real target.
-    const config: Command = { executable: entry.executable, args: [], cwd: home, env };
+    // Execute the approved target itself. Preserve the original argv[0] for
+    // Python venv discovery without relying on the alias during spawn.
+    const config: Command = {
+      executable: entry.executableTarget,
+      argv0: entry.executable,
+      args: [],
+      cwd: home,
+      env,
+    };
     if (entry.adapter === 'codevetter') return await configureCodevetter(entry, home, config);
     if (entry.adapter === 'posttrainllm') return await configurePosttrain(entry, fleetRoot, config);
     if (entry.adapter === 'mashup-media') return await configureMashup(entry, home, config);
@@ -266,6 +274,7 @@ function boundedProbe(
   return new Promise((resolve) => {
     const child = spawn(cmd.executable, cmd.args, {
       cwd: cmd.cwd,
+      argv0: cmd.argv0,
       env: cmd.env,
       stdio: ['pipe', 'pipe', 'ignore'],
       shell: false,

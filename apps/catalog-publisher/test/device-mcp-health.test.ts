@@ -439,6 +439,10 @@ it('requires renewed approval when an already approved executable alias is retar
       .status,
   ).toBe('unverified');
   expect(probe).toHaveBeenCalledTimes(1);
+  expect(probe).toHaveBeenCalledWith(
+    expect.objectContaining({ executable: first, argv0: alias }),
+    'daddyrad',
+  );
   const revised = parseDeviceProbeApproval(
     { version: 2, entries: [{ ...entry, executableTarget: second }] },
     home,
