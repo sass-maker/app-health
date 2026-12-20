@@ -649,7 +649,7 @@ test('older aging clients receive compatible warning feeds for newly qualified e
           },
         ],
       };
-      const get = (capable: boolean) =>
+      const get = (capable: boolean, clock: number | (() => number) = now, onRead?: () => void) =>
         handleFleetOperations(
           new Request('https://app.example.com/v1/workspace/operations', {
             headers: {
@@ -664,11 +664,14 @@ test('older aging clients receive compatible warning feeds for newly qualified e
             FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
             FLEET_PRODUCTION_READ: {
               fleetMetricSummary: async () => Response.json({}),
-              fleetOperations: async () => Response.json(base),
+              fleetOperations: async () => {
+                onRead?.();
+                return Response.json(base);
+              },
             },
           },
           { runtime: async () => null, monitoring: async () => null },
-          now,
+          clock,
         );
       const legacy = readOperationsSnapshot(await (await get(false))!.json());
       expect(
@@ -700,6 +703,21 @@ test('older aging clients receive compatible warning feeds for newly qualified e
       expect(
         crossed.feeds.find((feed) => feed.id === `usage:${id}`)?.qualifiedEmptyUsage,
       ).toBeUndefined();
+      base.feeds[0].observedAt = new Date(now - 86_400_000 + 1000).toISOString();
+      base.observations[0].observedAt = base.feeds[0].observedAt;
+      let delivered = now;
+      const delayed = readOperationsSnapshot(
+        await (await get(
+          false,
+          () => delivered,
+          () => {
+            delivered += 2000;
+          },
+        ))!.json(),
+      );
+      expect(delayed.feeds.find((feed) => feed.id === `usage:${id}`)?.limitations).toContain(
+        'has expired',
+      );
     }
   } finally {
     await db

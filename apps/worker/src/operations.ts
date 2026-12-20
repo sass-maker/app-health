@@ -379,8 +379,9 @@ export async function handleFleetOperations(
   owner: OwnerIdentity,
   env: FleetProductionMetricBindings,
   reads: { runtime: () => Promise<unknown>; monitoring: () => Promise<unknown> },
-  now = Date.now(),
+  clock: number | (() => number) = Date.now,
 ): Promise<Response | null> {
+  const now = typeof clock === 'number' ? clock : clock();
   const url = new URL(request.url);
   if (url.pathname !== '/v1/workspace/operations') return null;
   if (
@@ -452,10 +453,12 @@ export async function handleFleetOperations(
       );
       appendLocalRuntime(snapshot, deviceReport, now);
     }
+    await assertFleetMembershipUnchanged(db, owner, members);
+    const deliveryAt = typeof clock === 'number' ? clock : clock();
     const supportsUsagePolicy =
       request.headers.get('x-app-health-operations-usage-policy') === 'v1';
     snapshot.feeds = snapshot.feeds.map((feed) => {
-      if (qualifiedEmptyUsageExpired(feed, now))
+      if (qualifiedEmptyUsageExpired(feed, deliveryAt))
         return expireQualifiedEmptyUsage(feed, snapshot.observations);
       if (
         feed.qualifiedEmptyUsage &&
@@ -465,9 +468,8 @@ export async function handleFleetOperations(
       if (!supportsUsagePolicy) delete feed.usageNotApplicable;
       return feed;
     });
-    await assertFleetMembershipUnchanged(db, owner, members);
     return withFleetMembership(
-      json(200, appendOperationsSources(snapshot, members, runtime, monitoring, now)),
+      json(200, appendOperationsSources(snapshot, members, runtime, monitoring, deliveryAt)),
       revision,
     );
   } catch (error) {
