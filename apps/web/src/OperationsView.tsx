@@ -465,6 +465,11 @@ interface OperationsLoad {
   loading: boolean;
   unavailable: boolean;
 }
+const operationsRequestHeaders = {
+  'x-app-health-operations-aging': 'v1',
+  'x-app-health-device-mcp-health': 'v1',
+  'x-app-health-operations-usage-policy': 'v1',
+};
 function useOperationsSnapshot(ownerToken: string) {
   const [state, setState] = useState<OperationsLoad>({
     token: ownerToken,
@@ -491,11 +496,7 @@ function useOperationsSnapshot(ownerToken: string) {
     );
     void ownerFetch('/v1/workspace/operations', ownerToken, {
       signal: controller.signal,
-      headers: {
-        'x-app-health-operations-aging': 'v1',
-        'x-app-health-device-mcp-health': 'v1',
-        'x-app-health-operations-usage-policy': 'v1',
-      },
+      headers: operationsRequestHeaders,
     })
       .then(async (response) => {
         if ([401, 403].includes(response.status)) {

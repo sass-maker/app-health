@@ -1246,6 +1246,15 @@ async function readDailyEngagementBrowser(
   };
 }
 
+function nativeAggregateInteger(value: unknown, minimum: number): number {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim()))
+    throw new Error('invalid native session aggregate');
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < minimum)
+    throw new Error('invalid native session aggregate');
+  return parsed;
+}
+
 /** Count only observed, unsampled native-session projection rows. */
 export async function readDailyEngagementNativeSessions(
   workspace: string,
@@ -1275,21 +1284,8 @@ export async function readDailyEngagementNativeSessions(
       rows: rows.map((row) => {
         if (typeof row.app_id !== 'string' || !allowedApps.has(row.app_id) || seen.has(row.app_id))
           throw new Error('invalid native session app');
-        const sessions = Number(row.sessions),
-          sample = Number(row.sample_interval);
-        if (
-          row.sessions == null ||
-          row.sample_interval == null ||
-          !['number', 'string'].includes(typeof row.sessions) ||
-          !['number', 'string'].includes(typeof row.sample_interval) ||
-          (typeof row.sessions === 'string' && !row.sessions.trim()) ||
-          (typeof row.sample_interval === 'string' && !row.sample_interval.trim()) ||
-          !Number.isSafeInteger(sessions) ||
-          sessions < 0 ||
-          !Number.isSafeInteger(sample) ||
-          sample < 1
-        )
-          throw new Error('invalid native session aggregate');
+        const sessions = nativeAggregateInteger(row.sessions, 0);
+        const sample = nativeAggregateInteger(row.sample_interval, 1);
         seen.add(row.app_id);
         return { app_id: row.app_id, sessions, sample_interval: sample };
       }),

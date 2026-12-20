@@ -196,22 +196,22 @@ function validLocalRuntimeFeed(value: Record<string, unknown>): boolean {
     validLocalCi(value.localRuntime)
   );
 }
+const qualifiedUsageSources: Readonly<Record<string, string>> = {
+  'fleet-social': 'fleet-social.aggregate-ledger',
+  'domain-inbox': 'domain-inbox.owner-workflows',
+  daddyrad: 'daddyrad.native-sessions',
+};
 function validQualifiedEmptyUsage(value: Record<string, unknown>): boolean {
   if (value.qualifiedEmptyUsage === undefined) return true;
+  if (!Array.isArray(value.projectIds) || value.projectIds.length !== 1) return false;
+  const id = value.projectIds[0];
   return (
     value.qualifiedEmptyUsage === true &&
     value.familyId === 'usage' &&
-    Array.isArray(value.projectIds) &&
-    value.projectIds.length === 1 &&
-    ((value.id === 'usage:fleet-social' &&
-      value.producer === 'fleet-social.aggregate-ledger' &&
-      value.projectIds[0] === 'fleet-social') ||
-      (value.id === 'usage:domain-inbox' &&
-        value.producer === 'domain-inbox.owner-workflows' &&
-        value.projectIds[0] === 'domain-inbox') ||
-      (value.id === 'usage:daddyrad' &&
-        value.producer === 'daddyrad.native-sessions' &&
-        value.projectIds[0] === 'daddyrad')) &&
+    typeof id === 'string' &&
+    Object.hasOwn(qualifiedUsageSources, id) &&
+    value.id === `usage:${id}` &&
+    value.producer === qualifiedUsageSources[id] &&
     typeof value.observedAt === 'string' &&
     date(value.observedAt) &&
     value.freshness === 'missing' &&
