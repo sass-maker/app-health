@@ -467,7 +467,7 @@ export function expireQualifiedEmptyUsage(
   };
 }
 
-function qualifiedEmptyUsageExpired(feed: OperationsFeed, now: number): boolean {
+export function qualifiedEmptyUsageExpired(feed: OperationsFeed, now: number): boolean {
   if (!feed.qualifiedEmptyUsage || !feed.observedAt) return false;
   const checked = Date.parse(feed.observedAt);
   return now - checked > 86_400_000 || checked > now + 300_000;

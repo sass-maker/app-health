@@ -9,6 +9,7 @@ import {
   localMcpSummary,
   localMcpLimitations,
   expireQualifiedEmptyUsage,
+  qualifiedEmptyUsageExpired,
   DEVICE_MCP_HEALTH_MAX_AGE_MS,
   runtimeObservationCurrent,
   type DeviceMcpHealthReport,
@@ -454,6 +455,8 @@ export async function handleFleetOperations(
     const supportsUsagePolicy =
       request.headers.get('x-app-health-operations-usage-policy') === 'v1';
     snapshot.feeds = snapshot.feeds.map((feed) => {
+      if (qualifiedEmptyUsageExpired(feed, now))
+        return expireQualifiedEmptyUsage(feed, snapshot.observations);
       if (
         feed.qualifiedEmptyUsage &&
         (!supportsAging || (!supportsUsagePolicy && feed.id !== 'usage:fleet-social'))

@@ -690,6 +690,16 @@ test('older aging clients receive compatible warning feeds for newly qualified e
       expect(capable.observations.find((row) => row.feedId === `usage:${id}`)?.severity).toBe(
         'info',
       );
+      base.generatedAt = new Date(now - 20_000).toISOString();
+      base.feeds[0].observedAt = new Date(now - 86_400_000 - 10_000).toISOString();
+      base.observations[0].observedAt = base.feeds[0].observedAt;
+      const crossed = readOperationsSnapshot(await (await get(false))!.json());
+      expect(crossed.feeds.find((feed) => feed.id === `usage:${id}`)?.limitations).toContain(
+        'has expired',
+      );
+      expect(
+        crossed.feeds.find((feed) => feed.id === `usage:${id}`)?.qualifiedEmptyUsage,
+      ).toBeUndefined();
     }
   } finally {
     await db
