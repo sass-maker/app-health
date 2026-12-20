@@ -1,3 +1,4 @@
+import { readOperationsSnapshot } from '@app-health/contracts';
 import { handleFleetOperations } from '../src/operations.js';
 import { URL } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -555,7 +556,7 @@ test('explicit catalog browser telemetry exemption is informational and never hi
   try {
     const result = await get();
     expect(result?.status).toBe(200);
-    const first = await result!.json();
+    const first = readOperationsSnapshot(await result!.json());
     expect(first.feeds.find((row: { id: string }) => row.id === 'usage:one')).toMatchObject({
       usageNotApplicable: true,
       health: 'unknown',
@@ -569,7 +570,7 @@ test('explicit catalog browser telemetry exemption is informational and never hi
       title: 'One: browser usage not applicable',
     });
     base.feeds[0].producer = 'owner.workflows';
-    const other = await (await get())!.json();
+    const other = readOperationsSnapshot(await (await get())!.json());
     expect(
       other.observations.find((row: { feedId: string }) => row.feedId === 'usage:one').severity,
     ).toBe('warning');
