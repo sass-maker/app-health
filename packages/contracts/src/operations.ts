@@ -442,6 +442,7 @@ function ageLocalMcp(
 export function expireQualifiedEmptyUsage(
   feed: OperationsFeed,
   observations: OperationsSnapshot['observations'],
+  reason: 'expired' | 'unsupported' = 'expired',
 ): OperationsFeed {
   const { qualifiedEmptyUsage: _qualification, ...expired } = feed;
   const summary = 'Usage reading unavailable; this is not zero use.';
@@ -459,7 +460,10 @@ export function expireQualifiedEmptyUsage(
   return {
     ...expired,
     summary,
-    limitations: `Last qualified check at ${feed.observedAt} has expired; a fresh production observation is required.`,
+    limitations:
+      reason === 'expired'
+        ? `Last qualified check at ${feed.observedAt} has expired; a fresh production observation is required.`
+        : `Production source checked at ${feed.observedAt}; no numeric usage reading was retained.`,
   };
 }
 

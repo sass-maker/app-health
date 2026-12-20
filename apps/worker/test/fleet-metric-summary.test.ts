@@ -674,6 +674,12 @@ test('older aging clients receive compatible warning feeds for newly qualified e
       expect(
         legacy.feeds.find((feed) => feed.id === `usage:${id}`)?.qualifiedEmptyUsage,
       ).toBeUndefined();
+      expect(legacy.feeds.find((feed) => feed.id === `usage:${id}`)?.limitations).toContain(
+        'no numeric usage reading',
+      );
+      expect(legacy.feeds.find((feed) => feed.id === `usage:${id}`)?.limitations).not.toContain(
+        'expired',
+      );
       expect(legacy.observations.find((row) => row.feedId === `usage:${id}`)?.severity).toBe(
         'warning',
       );

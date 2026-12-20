@@ -458,7 +458,7 @@ export async function handleFleetOperations(
         feed.qualifiedEmptyUsage &&
         (!supportsAging || (!supportsUsagePolicy && feed.id !== 'usage:fleet-social'))
       )
-        return expireQualifiedEmptyUsage(feed, snapshot.observations);
+        return expireQualifiedEmptyUsage(feed, snapshot.observations, 'unsupported');
       if (!supportsUsagePolicy) delete feed.usageNotApplicable;
       return feed;
     });
