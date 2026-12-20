@@ -32,8 +32,12 @@ test('only the measurement child labels its Lighthouse requests', t => {
   assert.equal(run().stdout.trim(), 'Mobile Chrome');
 
   // Changed Lighthouse settings must not silently produce unmarked measurements.
-  writeFileSync(constants, 'export const defaultSettings = { emulatedUserAgent: true };');
-  const incompatible = run('--import', preload);
-  assert.notEqual(incompatible.status, 0);
-  assert.equal(incompatible.stdout, '');
+  for (const agent of [true, '  ', undefined]) {
+    const settings = JSON.stringify({ emulatedUserAgent: agent });
+    writeFileSync(constants, `export const defaultSettings = ${settings};`);
+    const incompatible = run('--import', preload);
+    assert.equal(incompatible.status, 1);
+    assert.match(incompatible.stderr, /Expected the pinned Lighthouse emulated browser user agent/);
+    assert.equal(incompatible.stdout, '');
+  }
 });
