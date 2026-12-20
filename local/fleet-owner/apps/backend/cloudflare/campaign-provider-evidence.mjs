@@ -1,5 +1,6 @@
 // Resolve the pinned parser's entry explicitly for the neutral Worker bundle.
 import { SaxesParser } from 'saxes/saxes.js';
+import { parse } from 'parse5';
 import { boundedBrandResponse } from './brand-http.mjs';
 
 const timeoutMs = 6000;
@@ -160,15 +161,63 @@ export async function publicMediumArticle(candidate, now, fetchImpl, htmlHttpSta
   } catch { return null; }
 }
 
-const voidElements = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
-function explicitlyHidden(element) {
-  const tag = element.tagName.toLowerCase();
-  const style = (element.getAttribute('style') ?? '').replace(/\/\*[^]*?\*\//gu, '');
-  const classes = element.getAttribute('class') ?? '';
-  return ['template', 'noscript', 'script', 'style'].includes(tag) || (tag === 'details' && !element.hasAttribute('open')) ||
-    element.hasAttribute('hidden') || element.hasAttribute('inert') || element.getAttribute('aria-hidden')?.toLowerCase() === 'true' ||
-    /(?:^|;)[\s]*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|content-visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/iu.test(style) ||
-    /(?:^|\s)(?:hidden|d-none|sr-only|visually-hidden)(?:\s|$)/u.test(classes);
+const htmlNamespace = 'http://www.w3.org/1999/xhtml';
+const inertElements = new Set(['template', 'noscript', 'script', 'style']);
+const closedElements = new Set(['dialog', 'details']);
+const hiddenClasses = new Set(['hidden', 'd-none', 'sr-only', 'visually-hidden']);
+function attributesOf(node) {
+  return new Map((node.attrs ?? []).filter(attribute => !attribute.namespace).map(({ name, value }) => [name, value]));
+}
+function classesOf(attributes) {
+  return (attributes.get('class') ?? '').split(/[\t\n\f\r ]+/u);
+}
+function excludedIdentityElement(tag, attributes, classes) {
+  // This is a provider identity check, not CSS rendering. Decline any inline
+  // styles along an identity path instead of trying to interpret CSS escapes,
+  // priorities, custom properties or declarations that could hide the links.
+  return inertElements.has(tag) || (closedElements.has(tag) && !attributes.has('open')) ||
+    attributes.has('hidden') || attributes.has('inert') || attributes.get('aria-hidden')?.trim().toLowerCase() === 'true' ||
+    Boolean(attributes.get('style')?.trim()) || classes.some(token => hiddenClasses.has(token));
+}
+function noteIdentity(text, candidate, path, metadataUrl, { signal, deadline }) {
+  const tree = parse(text);
+  const html = tree.childNodes.find(node => node.tagName === 'html');
+  if (!html) return false;
+  const rootAttributes = attributesOf(html);
+  if (excludedIdentityElement('html', rootAttributes, classesOf(rootAttributes))) return false;
+  const stack = html.childNodes.filter(node => node.tagName === 'head' || node.tagName === 'body')
+    .map(node => ({ node, region: node.tagName, note: null }));
+  const notes = [], metadata = { url: [], author: [] };
+  let visited = 0;
+  while (stack.length) {
+    if (++visited > 50_000 || signal.aborted || Date.now() > deadline) return false;
+    const { node, region, note: parentNote } = stack.pop();
+    if (node.namespaceURI !== htmlNamespace) continue;
+    const tag = node.tagName;
+    const attributes = attributesOf(node);
+    const classes = classesOf(attributes);
+    if (excludedIdentityElement(tag, attributes, classes)) continue;
+    if (region === 'head' && tag === 'base' && attributes.has('href')) return false;
+    if (region === 'head' && tag === 'meta') {
+      if (attributes.get('property') === 'og:url') metadata.url.push(attributes.get('content'));
+      if (attributes.get('name') === 'author') metadata.author.push(attributes.get('content'));
+    }
+    let note = parentNote;
+    // The official embed uses a nested feedItem wrapper for its Note
+    // header. Both anchors must belong to the same outer Note container.
+    if (!note && region === 'body' && tag === 'div' && classes.some(token => /^feedItem-[A-Za-z0-9_-]{1,100}$/u.test(token))) {
+      note = { titledRelative: false, exactAbsolute: false };
+      notes.push(note);
+    }
+    if (note && tag === 'a') {
+      const href = attributes.get('href');
+      if (href === path && attributes.get('title')?.trim()) note.titledRelative = true;
+      if (href === candidate.resultUrl) note.exactAbsolute = true;
+    }
+    for (const child of node.childNodes ?? []) stack.push({ node: child, region, note });
+  }
+  return metadata.url.length === 1 && metadata.url[0] === metadataUrl && metadata.author.length === 1 &&
+    Boolean(metadata.author[0]?.trim()) && notes.filter(note => note.titledRelative && note.exactAbsolute).length === 1;
 }
 
 export async function publicSubstackNote(candidate, now, fetchImpl, htmlHttpStatus) {
@@ -180,27 +229,10 @@ export async function publicSubstackNote(candidate, now, fetchImpl, htmlHttpStat
     const noteId = match[1], metadataUrl = `https://substack.com/embed/c/${noteId}`;
     const document = await publicDocument(metadataUrl, fetchImpl, 'text/html', ['text/html']);
     if (!document) return null;
-    let metaCount = 0, authorMetaCount = 0, exactMeta = false, author = false, titledRelative = false, exactAbsolute = false, hiddenDepth = 0;
-    const parser = new HTMLRewriter()
-      .on('*', { element(element) {
-        if (!explicitlyHidden(element) || voidElements.has(element.tagName.toLowerCase())) return;
-        hiddenDepth++;
-        element.onEndTag(() => { hiddenDepth--; });
-      } })
-      .on('head meta[property="og:url"]', { element(element) { metaCount++; exactMeta = element.getAttribute('content') === metadataUrl; } })
-      .on('head meta[name="author"]', { element(element) { authorMetaCount++; author = Boolean(element.getAttribute('content')?.trim()); } })
-      .on('body div[class*="feedItem-"] a[href]', { element(element) {
-        if (hiddenDepth || explicitlyHidden(element)) return;
-        const href = element.getAttribute('href');
-        if (href === path && element.getAttribute('title')?.trim()) titledRelative = true;
-        if (href === candidate.resultUrl) exactAbsolute = true;
-      } });
-    // The official external embed renders the note with its identity metadata
-    // and both primary and absolute permalink anchors inside its Note container.
-    // Explicitly hidden/inert DOM is not qualifying evidence. Merely echoing the
-    // requested numeric ID or returning generic HTML is insufficient.
-    await parser.transform(new Response(document.body, { headers: { 'content-type': 'text/html; charset=utf-8' } })).arrayBuffer();
-    if (document.signal.aborted || Date.now() > document.deadline || metaCount !== 1 || authorMetaCount !== 1 || !exactMeta || !author || !titledRelative || !exactAbsolute) return null;
+    // HTML5 tree construction handles optional closing tags, decoded attribute
+    // entities and inert template content before exact Note identity matching.
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(document.body);
+    if (!noteIdentity(text, candidate, path, metadataUrl, document)) return null;
     return providerProof(candidate, now, htmlHttpStatus, metadataUrl, 'provider-embed', 'substack-note-embed', noteId);
   } catch { return null; }
 }
