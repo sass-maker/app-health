@@ -39,6 +39,8 @@ test('manual HTML redirect statuses qualify only the original exact public Huggi
     assert.equal(row.firstVerifiedAt,'2026-12-18T00:00:00.000Z');
     for(const key of ['finalUrl','canonical','indexable','followState'])assert.equal(Object.hasOwn(row,key),false);
   }
+  const boundary=await refresh(302,()=>new Response(JSON.stringify(metadata).padEnd(256000),{headers:{'content-type':'application/json'}}));
+  assert.deepEqual(boundary.requests,[collectionUrl,metadataUrl]);assert.equal(boundary.row.state,'externally-verified');
 });
 test('redirected metadata, private/mismatched/malformed metadata and unapproved original paths never qualify',async()=>{
   for(const response of [
@@ -49,7 +51,7 @@ test('redirected metadata, private/mismatched/malformed metadata and unapproved 
     ()=>Response.json({...metadata,items:null}),
     ()=>new Response('not JSON',{headers:{'content-type':'application/json'}}),
     ()=>new Response(JSON.stringify(metadata),{headers:{'content-type':'text/html'}}),
-    ()=>new Response('x'.repeat(256001),{headers:{'content-type':'application/json'}}),
+    ()=>new Response(JSON.stringify(metadata).padEnd(256001),{headers:{'content-type':'application/json'}}),
   ]){
     const {requests,row}=await refresh(302,response);
     assert.deepEqual(requests,[collectionUrl,metadataUrl]);
