@@ -58,6 +58,7 @@ function retainedObservationText(
   entry: OperationsObservation,
   feed: OperationsFeed,
 ): string | null {
+  if (feed.usageNotApplicable) return null;
   if (entry.scope === 'device-mcp')
     return feed.localRuntime?.status === 'stale'
       ? 'Owner device check expired. Current runtime needs rechecking.'
@@ -156,11 +157,15 @@ function selectOperations(
   );
   const sourceCount = new Set(
     feeds
-      .filter((feed) => feed.health !== 'unavailable' || currentDeviceRuntime(feed))
+      .filter(
+        (feed) =>
+          !feed.usageNotApplicable && (feed.health !== 'unavailable' || currentDeviceRuntime(feed)),
+      )
       .map((feed) => feed.familyId),
   ).size;
   const coverageGaps = feeds.filter(
     (feed) =>
+      !feed.usageNotApplicable &&
       !currentDeviceRuntime(feed) &&
       (feed.freshness !== 'current' || feed.health === 'unavailable'),
   ).length;
@@ -229,7 +234,7 @@ function OperationsTotals({
       <Metric
         title="Source families observed"
         value={`${sourceCount} / ${snapshot.families.length}`}
-        detail={`${feeds.length} feeds ${localCount ? 'tracked' : 'checked'} · ${feeds.filter((feed) => feed.health !== 'unavailable' || currentDeviceRuntime(feed)).length} with readable data`}
+        detail={`${feeds.length} feeds ${localCount ? 'tracked' : 'checked'} · ${feeds.filter((feed) => !feed.usageNotApplicable && (feed.health !== 'unavailable' || currentDeviceRuntime(feed))).length} with readable data`}
       />
       <Metric
         title="Needs attention"

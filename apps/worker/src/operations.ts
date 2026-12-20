@@ -88,6 +88,41 @@ function unavailableFeed(
     'collector',
   );
 }
+function qualifyBrowserUsageApplicability(snapshot: OperationsSnapshot, members: CatalogMember[]) {
+  const exempt = new Set(
+    members.filter((row) => row.browser_visitors === 'not_applicable').map((row) => row.catalog_id),
+  );
+  const summary =
+    'Browser usage telemetry is explicitly out of scope for this project. Usage remains unknown.';
+  const excluded = new Set<string>();
+  snapshot.feeds = snapshot.feeds.map((feed) => {
+    delete feed.usageNotApplicable;
+    if (
+      feed.familyId !== 'usage' ||
+      feed.producer !== 'app-health.browser-report' ||
+      feed.projectIds.length !== 1 ||
+      !exempt.has(feed.projectIds[0]) ||
+      feed.id !== `usage:${feed.projectIds[0]}` ||
+      feed.observedAt !== null ||
+      feed.freshness !== 'missing' ||
+      feed.health !== 'unknown'
+    )
+      return feed;
+    excluded.add(feed.id);
+    return { ...feed, summary, usageNotApplicable: true };
+  });
+  snapshot.observations = snapshot.observations.map((row) =>
+    excluded.has(row.feedId) && row.id === `${row.feedId}:finding` && row.scope === 'collector'
+      ? {
+          ...row,
+          severity: 'info',
+          status: 'unknown',
+          title: `${snapshot.projects.find((project) => project.id === row.projectId)?.name ?? 'Project'}: browser usage not applicable`,
+          detail: summary,
+        }
+      : row,
+  );
+}
 function appendOperationsSources(
   snapshot: OperationsSnapshot,
   members: CatalogMember[],
@@ -408,6 +443,7 @@ export async function handleFleetOperations(
     )
       throw Error('Operations catalog mismatch');
     stripUpstreamDeviceRuntime(snapshot, now);
+    qualifyBrowserUsageApplicability(snapshot, members);
     const supportsAging = request.headers.get('x-app-health-operations-aging') === 'v1';
     if (supportsAging || request.headers.get('x-app-health-device-mcp-health') === 'v1') {
       const deviceReport = await readDeviceMcpHealth(db, owner.workspaceId, owner.id).catch(

@@ -31,7 +31,7 @@ beforeAll(async () => {
     'CREATE TABLE workspaces (id TEXT PRIMARY KEY, owner_id TEXT)',
     'CREATE TABLE apps (id TEXT PRIMARY KEY, archived_at INTEGER)',
     'CREATE TABLE workspace_apps (workspace_id TEXT, app_id TEXT)',
-    'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT,kind TEXT)',
+    'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT,kind TEXT,browser_visitors TEXT)',
     'CREATE TABLE catalog_publishers (id TEXT PRIMARY KEY, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER,label TEXT,last_attempt_at INTEGER,last_success_at INTEGER,last_error TEXT)',
     await readFile(
       new URL('../migrations/0050_catalog_publisher_fleet_metrics.sql', import.meta.url),
@@ -43,7 +43,7 @@ beforeAll(async () => {
     "INSERT INTO workspaces VALUES ('fleet','account'), ('other','other-account')",
     "INSERT INTO apps VALUES ('a', NULL), ('b', NULL)",
     "INSERT INTO workspace_apps VALUES ('fleet', 'a'), ('other', 'b')",
-    "INSERT INTO current_workspace_catalog VALUES ('fleet', 'one', 'a','product'), ('other', 'two', 'b','product')",
+    "INSERT INTO current_workspace_catalog (workspace_id,catalog_id,app_id,kind) VALUES ('fleet', 'one', 'a','product'), ('other', 'two', 'b','product')",
     await readFile(
       new URL('../migrations/0049_fleet_metric_summaries.sql', import.meta.url),
       'utf8',
@@ -484,4 +484,98 @@ test('production Operations includes scoped runtime and latest actual journey re
   await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
   failedRead = false;
   expect((await get())?.status).toBe(403);
+});
+
+test('explicit catalog browser telemetry exemption is informational and never hides a different producer', async () => {
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  await db
+    .prepare(
+      "UPDATE current_workspace_catalog SET browser_visitors='not_applicable' WHERE catalog_id='one'",
+    )
+    .run();
+  const generatedAt = new Date(now).toISOString();
+  const base = {
+    schemaVersion: 'operations.v1',
+    generatedAt,
+    projects: [{ id: 'one', name: 'One', audience: 'public', kind: 'product' }],
+    families: ['probes', 'runtime-telemetry', 'collectors', 'usage'].map((id) => ({
+      id,
+      name: id,
+      producer: 'fixture',
+      collector: 'fixture',
+      connected: false,
+      limitations: 'Fixture',
+    })),
+    feeds: [
+      {
+        id: 'usage:one',
+        familyId: 'usage',
+        name: 'One · automatic usage',
+        projectIds: ['one'],
+        producer: 'app-health.browser-report',
+        collector: 'fixture',
+        collectedAt: generatedAt,
+        observedAt: null,
+        freshness: 'missing',
+        health: 'unknown',
+        summary: 'Missing usage',
+        limitations: 'Fixture',
+      },
+    ],
+    observations: [
+      {
+        id: 'usage:one:finding',
+        feedId: 'usage:one',
+        projectId: 'one',
+        scope: 'collector',
+        severity: 'warning',
+        status: 'open',
+        title: 'One: missing usage evidence',
+        detail: 'Missing usage',
+        observedAt: null,
+      },
+    ],
+  };
+  const get = async () =>
+    handleFleetOperations(
+      new Request('https://app.example.com/v1/workspace/operations'),
+      db,
+      owner,
+      {
+        FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
+        FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
+        FLEET_PRODUCTION_READ: {
+          fleetMetricSummary: async () => Response.json({}),
+          fleetOperations: async () => Response.json(base),
+        },
+      },
+      { runtime: async () => null, monitoring: async () => null },
+      now,
+    );
+  try {
+    const result = await get();
+    expect(result?.status).toBe(200);
+    const first = await result!.json();
+    expect(first.feeds.find((row: { id: string }) => row.id === 'usage:one')).toMatchObject({
+      usageNotApplicable: true,
+      health: 'unknown',
+      observedAt: null,
+    });
+    expect(
+      first.observations.find((row: { feedId: string }) => row.feedId === 'usage:one'),
+    ).toMatchObject({
+      severity: 'info',
+      status: 'unknown',
+      title: 'One: browser usage not applicable',
+    });
+    base.feeds[0].producer = 'owner.workflows';
+    const other = await (await get())!.json();
+    expect(
+      other.observations.find((row: { feedId: string }) => row.feedId === 'usage:one').severity,
+    ).toBe('warning');
+  } finally {
+    await db
+      .prepare("UPDATE current_workspace_catalog SET browser_visitors=NULL WHERE catalog_id='one'")
+      .run();
+  }
 });

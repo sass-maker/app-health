@@ -7,15 +7,26 @@ import { readEvidence,writeEvidence } from './evidence.mjs';
 import { recordRefreshReceipt,readRefreshReceipt } from '../lib/dashboard-backend/evidence-freshness.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { readJson } from './http.mjs';
-import { collectFleetSocialUsage,failedFleetSocialUsage,fleetSocialUsageSource } from './fleet-social-usage.mjs';
+import { collectFleetSocialUsage,failedFleetSocialUsage } from './fleet-social-usage.mjs';
 import { ownerEnvironment } from '../lib/hosted-owner-identity.mjs';
+import { CLOUD_USAGE_SOURCES, INTERNAL_USAGE_SOURCES } from '../lib/dashboard-backend/measurement-contract.mjs';
+import { collectApprovedUsage,failedApprovedUsage } from './approved-usage.mjs';
 export const HTTP_FAMILIES=Object.freeze(['clarity','usage','provider-revenue']);
 const unavailable=message=>Object.assign(new Error(message),{statusCode:503});
-const fleetSocialAuthorityKey='cloud:usage-authority:fleet-social';
-const fleetSocialLedger=row=>row?.source===fleetSocialUsageSource;
+const usageAuthorityKey=id=>`cloud:usage-authority:${id}`;
+const cloudUsageRow=(id,row)=>Boolean(CLOUD_USAGE_SOURCES[id])&&row?.source===CLOUD_USAGE_SOURCES[id];
+const approvedBindings=env=>({'domain-inbox':env.FLEET_MAIL_USAGE,daddyrad:env.APP_HEALTH_NATIVE_USAGE});
 export function fleetSocialUsageEligible(env,family,projects){
   return family==='usage'&&ownerEnvironment(env.OWNER_STORE_ID)==='production'&&env.SITE_HEALTH_WRITER_ROLE==='active'
     &&projects.some(project=>project.id==='fleet-social'&&isCurrentPortfolioProject(project));
+}
+function approvedCloudUsageIds(env,family,projects){
+  if(family!=='usage'||ownerEnvironment(env.OWNER_STORE_ID)!=='production'||env.SITE_HEALTH_WRITER_ROLE!=='active')return [];
+  const bindings=approvedBindings(env);
+  return projects.filter(isCurrentPortfolioProject).map(project=>project.id).filter(id=>Object.hasOwn(bindings,id)&&bindings[id]);
+}
+export function cloudUsageEligible(env,family,projects){
+  return fleetSocialUsageEligible(env,family,projects)||approvedCloudUsageIds(env,family,projects).length>0;
 }
 export async function cloudProviderFetch(input,init={}) {
   const url=new URL(input);
@@ -65,20 +76,27 @@ export async function collectHttpBatch({family,projects,env,registry,now,fetcher
     return {family,rows};
   }
   const collectSocial=fleetSocialUsageEligible(env,family,projects);
+  const approved=approvedCloudUsageIds(env,family,projects);
+  const cloudIds=new Set([...approved,...(collectSocial?['fleet-social']:[])]);
   const missingBrowserAllowed=tokenlessUsagePortfolio&&family==='usage'&&ownerEnvironment(env.OWNER_STORE_ID)==='production'&&env.SITE_HEALTH_WRITER_ROLE==='active';
-  if(!env.APP_HEALTH_READ_TOKEN&&!collectSocial&&!missingBrowserAllowed)throw unavailable('App Health read token binding unavailable');
-  const providerProjects=collectSocial?projects.filter(project=>project.id!=='fleet-social'):projects;
+  if(!env.APP_HEALTH_READ_TOKEN&&!cloudIds.size&&!missingBrowserAllowed)throw unavailable('App Health read token binding unavailable');
+  const providerProjects=cloudIds.size?projects.filter(project=>!cloudIds.has(project.id)):projects;
   const collect=family==='usage'?collectUsageEvidence:collectProviderRevenueEvidence;
   const failureSnapshot=family==='usage'?usageFailureSnapshot:providerRevenueFailureSnapshot;
   let snapshot;
   try{
-    if(collectSocial&&!providerProjects.some(isCurrentPortfolioProject))snapshot={schemaVersion:1,observedAt:now(),records:{}};
+    if(cloudIds.size&&!providerProjects.some(isCurrentPortfolioProject))snapshot={schemaVersion:1,observedAt:now(),records:{}};
     else if(!env.APP_HEALTH_READ_TOKEN)snapshot=failureSnapshot(providerProjects,now);
     else snapshot=await collect({projects:providerProjects,credential:env.APP_HEALTH_READ_TOKEN,fetcher,now:family==='usage'?now:()=>Date.parse(now())});
   }catch{snapshot=failureSnapshot(providerProjects,now);}
   if(collectSocial){
     const record=await collectFleetSocialUsage(env.FLEET_SOCIAL_USAGE,now);
     snapshot={...snapshot,observedAt:now(),records:{...snapshot.records,'fleet-social':record}};
+  }
+  if(approved.length){
+    const bindings=approvedBindings(env);
+    const results=await Promise.all(approved.map(async id=>[id,await collectApprovedUsage(id,bindings[id],now)]));
+    snapshot={...snapshot,observedAt:now(),records:{...snapshot.records,...Object.fromEntries(results)}};
   }
   return {family,snapshot};
 }
@@ -103,7 +121,7 @@ export async function prepareBatchPublication({store,bucket,job,batch,now}) {
   const incoming={...batch.snapshot,records:{...(previous?.records??{}),...batch.snapshot.records}};
   const snapshot=(job.family==='usage'?mergeUsageSnapshots:mergeProviderRevenueSnapshots)(incoming,previous);
   validateHttpSnapshot(job.family,snapshot);
-  const reference=await writeEvidence(bucket,{schema:'site-health.cloud-evidence.v1',family:job.family,source:job.family==='usage'&&fleetSocialLedger(snapshot.records['fleet-social'])?'fleet-usage-aggregates':'app-health-aggregate-api',provenance:'provider',observedAt:batch.snapshot.observedAt,payload:snapshot});
+  const reference=await writeEvidence(bucket,{schema:'site-health.cloud-evidence.v1',family:job.family,source:job.family==='usage'&&Object.keys(CLOUD_USAGE_SOURCES).some(id=>cloudUsageRow(id,snapshot.records[id]))?'fleet-usage-aggregates':'app-health-aggregate-api',provenance:'provider',observedAt:batch.snapshot.observedAt,payload:snapshot});
   return {family:job.family,reference,snapshot,previousDigest:previousReference?.digest??null,
     failures:Object.values(batch.snapshot.records).filter(row=>row.status==='failed').length,
     count:Object.keys(batch.snapshot.records).length};
@@ -123,8 +141,8 @@ export function commitBatchPublication({store,database,job,publication,now}) {
     if(current!==publication.previousDigest)throw Object.assign(new Error('Collector evidence changed during publication'),{code:'PUBLICATION_REVISION_CONFLICT'});
     store.setMetadata(`cloud:source:${job.family}`,publication.reference,{now});
     store.setMetadata(`cloud:source-projects:${job.family}`,Object.keys(publication.snapshot.records),{now});
-    if(job.family==='usage'&&fleetSocialLedger(publication.snapshot.records['fleet-social'])){
-      store.setMetadata(fleetSocialAuthorityKey,fleetSocialUsageSource,{now});
+    if(job.family==='usage')for(const [id,source] of Object.entries(CLOUD_USAGE_SOURCES)){
+      if(cloudUsageRow(id,publication.snapshot.records[id]))store.setMetadata(usageAuthorityKey(id),source,{now});
     }
   }
   const digest=publication.reference?.digest??snapshotDigest(publication.rows.map(r=>({projectId:r.projectId,digest:r.reference?.digest??null,error:r.error?.code??null})));
@@ -134,7 +152,7 @@ export function commitBatchPublication({store,database,job,publication,now}) {
 export async function httpReadinessObservations(store,bucket,projects,seeded=[],allowBackfill=false){
   seeded=qualifiedSeededReadiness(seeded);
   const observations=[],authoritativeKeys=new Set(),providerGroups=new Set(),failedGroups=new Set();
-  let fleetSocialAuthority=false;
+  const cloudAuthority=new Set();
   const group=row=>`${row.projectId}\0${row.source}`;
   const key=row=>`${group(row)}\0${row.id}`;
   for(const family of ['usage','provider-revenue']){
@@ -146,8 +164,8 @@ export async function httpReadinessObservations(store,bucket,projects,seeded=[],
       snapshot=await sourceSnapshot(store,bucket,family);
       if(allowBackfill&&store.getMetadata(`cloud:source:${family}`)?.value?.digest===reference.digest){
         if(!store.getMetadata(coverageKey))store.setMetadata(coverageKey,Object.keys(snapshot.records));
-        if(family==='usage'&&fleetSocialLedger(snapshot.records['fleet-social'])&&!store.getMetadata(fleetSocialAuthorityKey)){
-          store.setMetadata(fleetSocialAuthorityKey,fleetSocialUsageSource);
+        if(family==='usage')for(const [id,source] of Object.entries(CLOUD_USAGE_SOURCES)){
+          if(cloudUsageRow(id,snapshot.records[id])&&!store.getMetadata(usageAuthorityKey(id)))store.setMetadata(usageAuthorityKey(id),source);
         }
       }
     }catch{
@@ -158,12 +176,14 @@ export async function httpReadinessObservations(store,bucket,projects,seeded=[],
       snapshot=(family==='usage'?usageFailureSnapshot:providerRevenueFailureSnapshot)(possiblyAttempted);
       // Older coverage listed project IDs only. A known seeded ledger also
       // establishes its source when the referenced aggregate is unavailable.
-      if(family==='usage'&&Object.hasOwn(snapshot.records,'fleet-social')&&
-        (store.getMetadata(fleetSocialAuthorityKey)?.value===fleetSocialUsageSource||seeded.some(row=>row.projectId==='fleet-social'&&fleetSocialLedger(row)))){
-        snapshot.records['fleet-social']=failedFleetSocialUsage('source-unavailable',snapshot.observedAt);
+      if(family==='usage')for(const [id,source] of Object.entries(CLOUD_USAGE_SOURCES)){
+        if(Object.hasOwn(snapshot.records,id)&&
+          (store.getMetadata(usageAuthorityKey(id))?.value===source||seeded.some(row=>row.projectId===id&&cloudUsageRow(id,row)))){
+          snapshot.records[id]=id==='fleet-social'?failedFleetSocialUsage('source-unavailable',snapshot.observedAt):failedApprovedUsage(id,snapshot.observedAt);
+        }
       }
     }
-    if(family==='usage')fleetSocialAuthority=fleetSocialLedger(snapshot?.records?.['fleet-social']);
+    if(family==='usage')for(const id of Object.keys(CLOUD_USAGE_SOURCES)){if(cloudUsageRow(id,snapshot?.records?.[id]))cloudAuthority.add(id);}
     const attempted=projects.filter(project=>Object.hasOwn(snapshot?.records??{},project.id));
     const rows=(family==='usage'?usageObservations:providerRevenueObservations)(attempted,snapshot);
     for(const row of rows){
@@ -173,11 +193,12 @@ export async function httpReadinessObservations(store,bucket,projects,seeded=[],
       observations.push(row);
     }
   }
-  const supersededBrowser=row=>fleetSocialAuthority&&row.projectId==='fleet-social'&&row.source==='app-health.browser-report'
-    &&['monthly-browser-proxy','high-intent-events'].includes(row.id);
-  const replaced=row=>authoritativeKeys.has(key(row))||providerGroups.has(group(row))||supersededBrowser(row);
+  const supersededUsage=row=>cloudAuthority.has(row.projectId)&&row.source!==CLOUD_USAGE_SOURCES[row.projectId]
+    &&(row.source==='app-health.browser-report'||row.source===INTERNAL_USAGE_SOURCES[row.projectId])
+    &&['monthly-browser-proxy','monthly-local-proxy','high-intent-events'].includes(row.id);
+  const replaced=row=>authoritativeKeys.has(key(row))||providerGroups.has(group(row))||supersededUsage(row);
   const retained=seeded.filter(row=>replaced(row)&&failedGroups.has(group(row))&&
-    (row.value!=null||(row.value===null&&row.projectId==='fleet-social'&&fleetSocialLedger(row)&&row.status==='retained')));
+    (row.value!=null||(row.value===null&&cloudUsageRow(row.projectId,row)&&row.status==='retained')));
   const retainedKeys=new Set(retained.map(key));
   return [...seeded.filter(row=>!replaced(row)),
     ...retained.map(row=>row.value===null?row:({...row,value:null,qualification:'unknown',status:'retained',

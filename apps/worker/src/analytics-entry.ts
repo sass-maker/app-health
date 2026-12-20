@@ -12,6 +12,7 @@ import type { CollectedBrowserBatch } from './browser-analytics.js';
 import { consumeBrowserBatches } from './browser-queue.js';
 export { WorkspacePresence } from './browser-presence.js';
 export { BrowserArchive } from './browser-archive.js';
+export { FleetNativeUsageAggregate } from './fleet-native-entrypoint.js';
 
 export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {

@@ -366,6 +366,54 @@ test('a fresh qualified empty Fleet Social ledger is informational coverage, whi
   }
 });
 
+test('approved native and mail sources qualify only fresh empty windows as informational coverage', () => {
+  const end = new Date(now).toISOString();
+  const day = 86400000;
+  for (const [id, source, providerSource, unit, start] of [
+    [
+      'daddyrad',
+      'daddyrad.native-sessions',
+      'App Health production native foreground sessions',
+      'sessions',
+      Date.parse(end) - 30 * day,
+    ],
+    [
+      'domain-inbox',
+      'domain-inbox.owner-workflows',
+      'Fleet Mail production owner workflow aggregate',
+      'users',
+      Math.floor(Date.parse(end) / day) * day - 29 * day,
+    ],
+  ]) {
+    const project = { ...catalog.projects[0], id, name: id };
+    const row = {
+      source,
+      providerSource,
+      unit,
+      observedAt: end,
+      window: `${new Date(start).toISOString()} to ${end}`,
+      status: 'empty',
+      count: null,
+      actionEvents: null,
+      sampled: false,
+    };
+    const build = (patch = {}) => {
+      const evidence = usageObservations([project], {
+        records: { [id]: { ...row, ...patch } },
+      }).map((item) => qualifyObservation(item, now));
+      return buildOperationsSnapshot({
+        catalog: { projects: [project] },
+        now,
+        siteHealth: { readiness: { generatedAt: now, projects: [{ ...project, evidence }] } },
+      });
+    };
+    assert.equal(build().feeds[0].qualifiedEmptyUsage, true);
+    assert.equal(build().observations[0].severity, 'info');
+    assert.equal(build({ status: 'failed' }).observations[0].severity, 'warning');
+    assert.equal(build({ window: 'invalid' }).observations[0].severity, 'warning');
+  }
+});
+
 test('successful empty provider revenue remains a coverage gap without an actionable failure', () => {
   const source = {
     state: 'unavailable',

@@ -1247,9 +1247,9 @@ async function readDailyEngagementBrowser(
 }
 
 /** Count only observed, unsampled native-session projection rows. */
-async function readDailyEngagementNativeSessions(
+export async function readDailyEngagementNativeSessions(
   workspace: string,
-  catalog: readonly CatalogProductRow[],
+  catalog: readonly Pick<CatalogProductRow, 'app_id' | 'environment_id'>[],
   from: number,
   to: number,
   query: AnalyticsEngineQuery,
@@ -1275,12 +1275,23 @@ async function readDailyEngagementNativeSessions(
       rows: rows.map((row) => {
         if (typeof row.app_id !== 'string' || !allowedApps.has(row.app_id) || seen.has(row.app_id))
           throw new Error('invalid native session app');
+        const sessions = Number(row.sessions),
+          sample = Number(row.sample_interval);
+        if (
+          row.sessions == null ||
+          row.sample_interval == null ||
+          !['number', 'string'].includes(typeof row.sessions) ||
+          !['number', 'string'].includes(typeof row.sample_interval) ||
+          (typeof row.sessions === 'string' && !row.sessions.trim()) ||
+          (typeof row.sample_interval === 'string' && !row.sample_interval.trim()) ||
+          !Number.isSafeInteger(sessions) ||
+          sessions < 0 ||
+          !Number.isSafeInteger(sample) ||
+          sample < 1
+        )
+          throw new Error('invalid native session aggregate');
         seen.add(row.app_id);
-        return {
-          app_id: row.app_id,
-          sessions: Math.max(0, Math.round(num(row.sessions))),
-          sample_interval: Math.max(1, Math.round(num(row.sample_interval))),
-        };
+        return { app_id: row.app_id, sessions, sample_interval: sample };
       }),
       measured: true,
     };

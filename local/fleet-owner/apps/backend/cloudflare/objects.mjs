@@ -27,8 +27,8 @@ import { readRefreshReceipt, recordRefreshReceipt, buildEvidenceEnvelope } from 
 import { exportStoreSnapshot, importStoreSnapshot,snapshotDigest,STORE_TABLES } from '../lib/store-snapshot.mjs';
 import { durableSqlDatabase, durableTransaction } from './sql-adapter.mjs';
 import { DurableJobs } from './jobs.mjs';
-import { HTTP_FAMILIES,clarityRegistry,collectHttpBatch,currentCollectorProjects,fleetSocialUsageEligible,prepareBatchPublication,commitBatchPublication,httpReadinessObservations,liveClarityProjection,httpClarityProjections } from './http-collectors.mjs';
-import { fleetSocialUsageSource } from './fleet-social-usage.mjs';
+import { HTTP_FAMILIES,clarityRegistry,collectHttpBatch,currentCollectorProjects,cloudUsageEligible,prepareBatchPublication,commitBatchPublication,httpReadinessObservations,liveClarityProjection,httpClarityProjections } from './http-collectors.mjs';
+import { CLOUD_USAGE_SOURCES } from '../lib/dashboard-backend/measurement-contract.mjs';
 import { readEvidence } from './evidence.mjs';
 import { jsonResponse, readJson, routeResponse } from './http.mjs';
 import { hostedCollectorSeed, ownerEnvironment, productionSeedMatches, productionWriterActive, validDigest } from '../lib/hosted-owner-identity.mjs';
@@ -566,7 +566,7 @@ export class DashboardState extends StoreState {
     const inventoryReceipt=readRefreshReceipt(store,'sitemap-inventory');sources['sitemap-inventory']={...buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:at}),refreshState:['failed','unavailable'].includes(inventoryReceipt?.state)?inventoryReceipt.state:'idle'};
     for(const family of HTTP_FAMILIES){
       const receipt=readRefreshReceipt(store,family),source=family==='clarity'?'clarity':family==='usage'?'app-health.browser-report':'app-health.provider-revenue';
-      const candidates=readiness.projects.flatMap(project=>project.evidence).filter(row=>row.source===source||(family==='usage'&&row.projectId==='fleet-social'&&row.source===fleetSocialUsageSource));
+      const candidates=readiness.projects.flatMap(project=>project.evidence).filter(row=>row.source===source||(family==='usage'&&CLOUD_USAGE_SOURCES[row.projectId]===row.source));
       const rows=candidates.filter(row=>row.value!=null&&['current','stale','retained'].includes(row.measurement.state));
       const latestSuccess=Date.parse(receipt?.lastSuccessAt??''),attemptAt=Date.parse(receipt?.lastAttemptAt??''),nowMs=Date.parse(at);
       const successfulEmptyRevenue=family==='provider-revenue'&&rows.length===0&&receipt?.state==='succeeded'
@@ -706,7 +706,7 @@ export class DashboardState extends StoreState {
       const registry=await clarityRegistry(this.env.EVIDENCE,runtime);
       targets=targets.filter(project=>registry.get(project.id)?.wired);
       if(!targets.some(project=>this.env[`CLARITY_API_TOKEN_${project.id.toUpperCase().replace(/[^A-Z0-9]/g,'_')}`]))unavailable('Clarity token bindings unavailable');
-    }else if(!this.env.APP_HEALTH_READ_TOKEN&&!fleetSocialUsageEligible(this.env,input.family,targets))unavailable('App Health read token binding unavailable');
+    }else if(!this.env.APP_HEALTH_READ_TOKEN&&!cloudUsageEligible(this.env,input.family,targets))unavailable('App Health read token binding unavailable');
     if(!targets.length)fail('No eligible current collector targets',404);
     if(targets.length>256)fail('Collector target bound exceeded');
     return this.dashboardJobs().start({family:input.family,scope,projectId:scope==='project'?input.projectId:'',targets:targets.map(project=>project.id),catalog:runtime.catalog,clarityPolicy:runtime.clarityPolicy??null,generation:runtime.revision},requestKey,run=>{recordRefreshReceipt(this.dashboardStore(),run);if(input.family==='clarity')for(const project of targets)recordRefreshReceipt(this.dashboardStore(),{...run,scope:'project',projectId:project.id});});
@@ -769,7 +769,7 @@ export class DashboardState extends StoreState {
       if(projects.some(project=>!project))throw new Error('Pinned collector catalog target missing');
       const registry=job.family==='clarity'?await clarityRegistry(this.env.EVIDENCE,job):null;
       const tokenlessUsagePortfolio=job.scope==='portfolio'&&job.targets.includes('fleet-social')
-        &&fleetSocialUsageEligible(this.env,job.family,catalog.projects);
+        &&cloudUsageEligible(this.env,job.family,catalog.projects);
       const batch=await collectHttpBatch({family:job.family,projects,env:this.env,registry,now:()=>this.now(),tokenlessUsagePortfolio});
       const failures=job.family==='clarity'?batch.rows.filter(row=>row.error).length:Object.values(batch.snapshot.records).filter(row=>row.status==='failed').length;
       const progress={completed:completed+ids.length,failed:(job.progress?.failed??0)+failures,total:job.targets.length};

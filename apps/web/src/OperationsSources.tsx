@@ -23,24 +23,28 @@ function HealthBadge({ feed }: { feed: OperationsFeed }): ReactElement {
   const critical = local
     ? feed.localRuntime?.status === 'failed'
     : feed.health === 'failing' || feed.health === 'unavailable';
-  const label = local
-    ? 'device-local'
-    : boundaryPassed
-      ? 'auth boundary passed'
-      : feed.health === 'healthy'
-        ? 'check passed'
-        : feed.health;
+  const label = feed.usageNotApplicable
+    ? 'not applicable'
+    : local
+      ? 'device-local'
+      : boundaryPassed
+        ? 'auth boundary passed'
+        : feed.health === 'healthy'
+          ? 'check passed'
+          : feed.health;
   return (
     <span className="flex flex-wrap gap-1.5">
       <Badge variant={critical ? 'destructive' : 'secondary'}>{label}</Badge>
       <Badge variant="outline">
-        {local
-          ? feed.localRuntime
-            ? `runtime ${feed.localRuntime.status}`
-            : 'runtime unmeasured'
-          : feed.freshness === 'current'
-            ? 'current collection'
-            : `${feed.freshness} evidence`}
+        {feed.usageNotApplicable
+          ? 'catalog policy'
+          : local
+            ? feed.localRuntime
+              ? `runtime ${feed.localRuntime.status}`
+              : 'runtime unmeasured'
+            : feed.freshness === 'current'
+              ? 'current collection'
+              : `${feed.freshness} evidence`}
       </Badge>
     </span>
   );
@@ -103,8 +107,11 @@ export function SourceInventory({
         .filter((family) => familyId === 'all' || family.id === familyId)
         .map((family) => {
           const matching = feeds.filter((feed) => feed.familyId === family.id);
-          const hosted = matching.filter((feed) => !isDeviceLocalMcp(feed));
-          const localCount = matching.length - hosted.length;
+          const hosted = matching.filter(
+            (feed) => !isDeviceLocalMcp(feed) && !feed.usageNotApplicable,
+          );
+          const localCount = matching.filter(isDeviceLocalMcp).length;
+          const exempt = matching.filter((feed) => feed.usageNotApplicable).length;
           const measuredLocal = matching.filter(currentDeviceRuntime).length;
           const available = hosted.filter((feed) => feed.health !== 'unavailable').length;
           const unavailable = hosted.length - available;
@@ -136,6 +143,7 @@ export function SourceInventory({
                           : 'not connected in scope'}
                   </Badge>
                   {localCount ? <span>{localCount} device-local</span> : null}
+                  {exempt ? <span>{exempt} not applicable</span> : null}
                   {measuredLocal ? <span>{measuredLocal} device runtime measured</span> : null}
                   {unavailable ? <span>{unavailable} unavailable</span> : null}
                   {stale ? <span>{stale} stale or missing</span> : null}
