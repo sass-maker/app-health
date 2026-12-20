@@ -491,11 +491,11 @@ An exact approved Hugging Face public collection blocked by HTML authentication
 or rate limits may receive one additional anonymous request to its official
 collection metadata endpoint. A Medium article blocked with HTTP 403 or 429
 may use its [official author RSS feed](https://help.medium.com/hc/en-us/articles/214874118-Using-RSS-feeds-of-profiles-publications-and-topics),
-shared once per approved author per attempt. The exact published permalink,
-article GUID, title, creator and publication timestamp must qualify. A Substack
+shared once per approved author per attempt. The canonical serialized published permalink,
+article GUID, title, creator and complete timezone-qualified publication timestamp must qualify. A Substack
 Note blocked with HTTP 403 or 429 may use the provider's [official external Note embed](https://support.substack.com/hc/en-us/articles/25665267911572-How-do-I-embed-Substack-posts-or-notes-on-a-website)
 endpoint for its exact numeric note ID, requiring matching embed metadata and
-rendered permalink anchors. Each fallback retains the original blocked HTML
+permalink anchors within the provider Note container, excluding explicitly hidden, inert or template markup. Each fallback retains the original blocked HTML
 status, uses the same six-second and 256 KB bounds, and follows no redirects.
 At most 120 requests per 60-target attempt and 240 across a cycle with its
 single allowed interrupted-attempt retry; at most four concurrent requests.

@@ -95,12 +95,30 @@ export function parseMediumAuthorFeed(text, { signal, deadline = Infinity } = {}
 }
 
 function mediumPathMatches(value, expectedPath) {
-  try {
-    const url = new URL(value), tracking = [...url.searchParams];
-    return url.origin === 'https://medium.com' && !url.username && !url.password && !url.hash &&
-      !/%(?:00|2e|2f|5c|25)/iu.test(url.pathname) && decodeURIComponent(url.pathname) === expectedPath &&
-      (!tracking.length || (tracking.length === 1 && tracking[0][0] === 'source' && /^rss-[A-Za-z0-9_-]{1,200}$/u.test(tracking[0][1])));
-  } catch { return false; }
+  if (typeof value !== 'string') return false;
+  const exact = `https://medium.com${expectedPath}`;
+  if (value === exact) return true;
+  const suffix = value.slice(exact.length);
+  return value.startsWith(exact) && /^\?source=rss-[A-Za-z0-9_-]{1,200}$/u.test(suffix);
+}
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+function rssPublicationTime(value) {
+  // RSS uses RFC 822 dates. Require a complete timezone-qualified publication
+  // stamp and verify calendar fields before converting to UTC.
+  const fields = /^(?:(Sun|Mon|Tue|Wed|Thu|Fri|Sat), )?([0-9]{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) (GMT|UTC|[+-][0-9]{4})$/u.exec(value ?? '');
+  if (!fields) return NaN;
+  const [, weekday, dayText, monthText, yearText, hourText, minuteText, secondText, zone] = fields;
+  const year = Number(yearText), month = months.indexOf(monthText), day = Number(dayText);
+  const hour = Number(hourText), minute = Number(minuteText), second = Number(secondText);
+  if (year < 1970 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return NaN;
+  const wallTime = Date.UTC(year, month, day, hour, minute, second);
+  const calendar = new Date(wallTime);
+  if (calendar.getUTCDate() !== day || calendar.getUTCMonth() !== month || (weekday && weekdays[calendar.getUTCDay()] !== weekday)) return NaN;
+  if (zone === 'GMT' || zone === 'UTC') return wallTime;
+  const zoneHours = Number(zone.slice(1, 3)), zoneMinutes = Number(zone.slice(3));
+  if (zoneHours > 23 || zoneMinutes > 59) return NaN;
+  return wallTime - (zone[0] === '-' ? -1 : 1) * (zoneHours * 60 + zoneMinutes) * 60_000;
 }
 async function loadMediumFeed(author, fetchImpl) {
   try {
@@ -121,10 +139,11 @@ function providerProof(candidate, now, htmlHttpStatus, metadataUrl, provenance, 
 export async function publicMediumArticle(candidate, now, fetchImpl, htmlHttpStatus, cache) {
   if (candidate.provider !== 'medium') return null;
   try {
-    const path = decodeURIComponent(new URL(candidate.resultUrl).pathname);
-    const match = path.match(/^\/@([A-Za-z0-9_.-]{1,96})\/[^/?#]+-([a-f0-9]{12})$/u);
+    // Only the canonical provider spelling is supported by this fallback.
+    // Never normalize alternate URL syntaxes or encoded traversal/aliases.
+    const match = /^https:\/\/medium\.com(\/@([A-Za-z0-9_.-]{1,96})\/[A-Za-z0-9_-]+-([a-f0-9]{12}))$/u.exec(candidate.resultUrl);
     if (!match) return null;
-    const [, author, postId] = match;
+    const [, path, author, postId] = match;
     // Share an in-flight promise (including failure) within this refresh only.
     // Two approved articles by one author consume at most one RSS request.
     if (!cache.has(author)) cache.set(author, loadMediumFeed(author, fetchImpl));
@@ -133,12 +152,23 @@ export async function publicMediumArticle(candidate, now, fetchImpl, htmlHttpSta
     const guid = `https://medium.com/p/${postId}`;
     const matching = feed.items.filter(row => mediumPathMatches(row.link, path) || row.guid === guid);
     if (matching.length !== 1) return null;
-    const item = matching[0], published = Date.parse(item.pubDate ?? '');
+    const item = matching[0], published = rssPublicationTime(item.pubDate);
     if (!mediumPathMatches(item.link, path) || item.guid !== guid || !item.title || !item.creator ||
         !Number.isFinite(published) || published <= 0 || published > Date.parse(now) + 300_000) return null;
     return providerProof(candidate, now, htmlHttpStatus, feed.metadataUrl, 'provider-rss', 'medium-author-rss', postId,
       { publishedAt: new Date(published).toISOString() });
   } catch { return null; }
+}
+
+const voidElements = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+function explicitlyHidden(element) {
+  const tag = element.tagName.toLowerCase();
+  const style = (element.getAttribute('style') ?? '').replace(/\/\*[^]*?\*\//gu, '');
+  const classes = element.getAttribute('class') ?? '';
+  return ['template', 'noscript', 'script', 'style'].includes(tag) || (tag === 'details' && !element.hasAttribute('open')) ||
+    element.hasAttribute('hidden') || element.hasAttribute('inert') || element.getAttribute('aria-hidden')?.toLowerCase() === 'true' ||
+    /(?:^|;)[\s]*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|content-visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/iu.test(style) ||
+    /(?:^|\s)(?:hidden|d-none|sr-only|visually-hidden)(?:\s|$)/u.test(classes);
 }
 
 export async function publicSubstackNote(candidate, now, fetchImpl, htmlHttpStatus) {
@@ -150,17 +180,24 @@ export async function publicSubstackNote(candidate, now, fetchImpl, htmlHttpStat
     const noteId = match[1], metadataUrl = `https://substack.com/embed/c/${noteId}`;
     const document = await publicDocument(metadataUrl, fetchImpl, 'text/html', ['text/html']);
     if (!document) return null;
-    let metaCount = 0, authorMetaCount = 0, exactMeta = false, author = false, titledRelative = false, exactAbsolute = false;
+    let metaCount = 0, authorMetaCount = 0, exactMeta = false, author = false, titledRelative = false, exactAbsolute = false, hiddenDepth = 0;
     const parser = new HTMLRewriter()
-      .on('meta[property="og:url"]', { element(element) { metaCount++; exactMeta = element.getAttribute('content') === metadataUrl; } })
-      .on('meta[name="author"]', { element(element) { authorMetaCount++; author = Boolean(element.getAttribute('content')?.trim()); } })
-      .on('a[href]', { element(element) {
+      .on('*', { element(element) {
+        if (!explicitlyHidden(element) || voidElements.has(element.tagName.toLowerCase())) return;
+        hiddenDepth++;
+        element.onEndTag(() => { hiddenDepth--; });
+      } })
+      .on('head meta[property="og:url"]', { element(element) { metaCount++; exactMeta = element.getAttribute('content') === metadataUrl; } })
+      .on('head meta[name="author"]', { element(element) { authorMetaCount++; author = Boolean(element.getAttribute('content')?.trim()); } })
+      .on('body div[class*="feedItem-"] a[href]', { element(element) {
+        if (hiddenDepth || explicitlyHidden(element)) return;
         const href = element.getAttribute('href');
         if (href === path && element.getAttribute('title')?.trim()) titledRelative = true;
         if (href === candidate.resultUrl) exactAbsolute = true;
       } });
     // The official external embed renders the note with its identity metadata
-    // and both primary and absolute permalink anchors. Merely echoing the
+    // and both primary and absolute permalink anchors inside its Note container.
+    // Explicitly hidden/inert DOM is not qualifying evidence. Merely echoing the
     // requested numeric ID or returning generic HTML is insufficient.
     await parser.transform(new Response(document.body, { headers: { 'content-type': 'text/html; charset=utf-8' } })).arrayBuffer();
     if (document.signal.aborted || Date.now() > document.deadline || metaCount !== 1 || authorMetaCount !== 1 || !exactMeta || !author || !titledRelative || !exactAbsolute) return null;
