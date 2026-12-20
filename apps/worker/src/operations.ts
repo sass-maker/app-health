@@ -198,6 +198,7 @@ function appendRuntimeSources(
       const endpointExempt =
         members.every((row) => row.server_requests === 'not_applicable') &&
         (endpoints.state === 'unconfigured' || endpoints.state === 'waiting') &&
+        endpoints.runtime === null &&
         endpoints.first_received_at === null &&
         observed === null &&
         metrics === null;
@@ -224,11 +225,6 @@ function appendRuntimeSources(
         'production',
       );
       const analytics = environment.analytics;
-      const analyticsExempt =
-        members.every((row) => row.browser_visitors === 'not_applicable') &&
-        !analytics.enabled &&
-        analytics.first_received_at === null &&
-        analytics.last_received_at === null;
       recordFeed(
         snapshot,
         {
@@ -243,12 +239,9 @@ function appendRuntimeSources(
           maximumAgeMs: 24 * 3_600_000,
           freshness: age(analytics.last_received_at, now, 24 * 3_600_000),
           health: 'unknown',
-          ...(analyticsExempt ? { telemetryNotApplicable: true as const } : {}),
-          summary: analyticsExempt
-            ? 'Browser analytics not applicable by catalog policy'
-            : analytics.enabled
-              ? 'Analytics enabled · last accepted receipt shown'
-              : 'Analytics not enabled',
+          summary: analytics.enabled
+            ? 'Analytics enabled · last accepted receipt shown'
+            : 'Analytics not enabled',
           limitations:
             'Receipt freshness does not establish interactive product use or availability.',
         },

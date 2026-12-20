@@ -112,7 +112,15 @@ export interface FleetCatalogMember {
 }
 
 function fleetMembershipKey(rows: FleetCatalogMember[]) {
-  return JSON.stringify(rows.map((row) => [row.catalog_id, row.app_id, row.kind]));
+  return JSON.stringify(
+    rows.map((row) => [
+      row.catalog_id,
+      row.app_id,
+      row.kind,
+      row.browser_visitors ?? null,
+      row.server_requests ?? null,
+    ]),
+  );
 }
 
 // Ownership and membership are observed by the same SQL statement, including an empty catalog.
@@ -183,14 +191,7 @@ export async function assertFleetMembershipUnchanged(
   before: FleetCatalogMember[],
 ) {
   const current = await readFleetWorkspaceMembership(db, owner);
-  if (
-    fleetMembershipKey(current) !== fleetMembershipKey(before) ||
-    current.some(
-      (row, index) =>
-        (row.browser_visitors ?? null) !== (before[index]?.browser_visitors ?? null) ||
-        (row.server_requests ?? null) !== (before[index]?.server_requests ?? null),
-    )
-  )
+  if (fleetMembershipKey(current) !== fleetMembershipKey(before))
     throw new FleetWorkspaceOwnerChanged('Fleet workspace membership or applicability changed');
 }
 

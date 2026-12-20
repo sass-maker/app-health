@@ -539,10 +539,15 @@ test('explicit catalog telemetry exemptions are informational and never hide rec
   };
   let race: 'browser' | 'server' | null = null;
   let hasEvidence = false;
-  const get = async () =>
+  let hasInstallation = false;
+  let unavailable = false;
+  const get = async (revision?: string) =>
     handleFleetOperations(
       new Request('https://app.example.com/v1/workspace/operations', {
-        headers: { 'x-app-health-operations-usage-policy': 'v1' },
+        headers: {
+          'x-app-health-operations-usage-policy': 'v1',
+          ...(revision ? { 'x-app-health-fleet-membership': revision } : {}),
+        },
       }),
       db,
       owner,
@@ -564,7 +569,7 @@ test('explicit catalog telemetry exemptions are informational and never hide rec
                   "UPDATE current_workspace_catalog SET server_requests='applicable' WHERE catalog_id='one'",
                 )
                 .run();
-            return Response.json(base);
+            return unavailable ? new Response(null, { status: 503 }) : Response.json(base);
           },
         },
       },
@@ -586,7 +591,7 @@ test('explicit catalog telemetry exemptions are informational and never hide rec
               },
               endpoints: {
                 state: hasEvidence ? 'connected' : 'waiting',
-                runtime: hasEvidence ? 'node' : null,
+                runtime: hasEvidence || hasInstallation ? 'node' : null,
                 first_received_at: hasEvidence ? now - 100 : null,
                 last_received_at: hasEvidence ? now - 100 : null,
                 metrics: hasEvidence
@@ -610,6 +615,7 @@ test('explicit catalog telemetry exemptions are informational and never hide rec
   try {
     const result = await get();
     expect(result?.status).toBe(200);
+    const originalRevision = result!.headers.get('x-app-health-fleet-membership')!;
     const first = readOperationsSnapshot(await result!.json());
     expect(first.feeds.find((row: { id: string }) => row.id === 'usage:one')).toMatchObject({
       usageNotApplicable: true,
@@ -623,18 +629,25 @@ test('explicit catalog telemetry exemptions are informational and never hide rec
       status: 'unknown',
       title: 'One: browser usage not applicable',
     });
-    for (const id of ['runtime:a:prod', 'analytics:a:prod']) {
-      expect(first.feeds.find((row) => row.id === id)).toMatchObject({
-        telemetryNotApplicable: true,
-        observedAt: null,
-        freshness: 'missing',
-        health: 'unknown',
-      });
-      expect(first.observations.find((row) => row.feedId === id)).toMatchObject({
-        severity: 'info',
-        status: 'unknown',
-      });
-    }
+    expect(first.feeds.find((row) => row.id === 'runtime:a:prod')).toMatchObject({
+      telemetryNotApplicable: true,
+      observedAt: null,
+      freshness: 'missing',
+      health: 'unknown',
+    });
+    expect(first.observations.find((row) => row.feedId === 'runtime:a:prod')).toMatchObject({
+      severity: 'info',
+      status: 'unknown',
+    });
+    expect(
+      first.feeds.find((row) => row.id === 'analytics:a:prod')?.telemetryNotApplicable,
+    ).toBeUndefined();
+    hasInstallation = true;
+    const installed = readOperationsSnapshot(await (await get())!.json());
+    expect(
+      installed.feeds.find((row) => row.id === 'runtime:a:prod')?.telemetryNotApplicable,
+    ).toBeUndefined();
+    hasInstallation = false;
     hasEvidence = true;
     const measured = readOperationsSnapshot(await (await get())!.json());
     expect(measured.feeds.find((row) => row.id === 'runtime:a:prod')).toMatchObject({
@@ -656,6 +669,9 @@ test('explicit catalog telemetry exemptions are informational and never hide rec
     race = 'server';
     expect((await get())?.status).toBe(403);
     race = null;
+    unavailable = true;
+    expect((await get(originalRevision))?.status).toBe(403);
+    unavailable = false;
     const applicable = readOperationsSnapshot(await (await get())!.json());
     expect(
       applicable.feeds.find((row) => row.id === 'runtime:a:prod')?.telemetryNotApplicable,

@@ -219,33 +219,43 @@ function validQualifiedEmptyUsage(value: Record<string, unknown>): boolean {
     value.health === 'unknown'
   );
 }
+function validTelemetryNotApplicable(value: Record<string, unknown>): boolean {
+  if (value.telemetryNotApplicable === undefined) return true;
+  return (
+    value.telemetryNotApplicable === true &&
+    value.familyId === 'runtime-telemetry' &&
+    typeof value.id === 'string' &&
+    value.id.startsWith('runtime:') &&
+    value.producer === 'App Health SDKs' &&
+    Array.isArray(value.projectIds) &&
+    value.projectIds.length > 0 &&
+    value.observedAt === null &&
+    value.freshness === 'missing' &&
+    value.health === 'unknown'
+  );
+}
+function validUsageNotApplicable(value: Record<string, unknown>): boolean {
+  if (value.usageNotApplicable === undefined) return true;
+  return (
+    value.usageNotApplicable === true &&
+    value.familyId === 'usage' &&
+    value.producer === 'app-health.browser-report' &&
+    Array.isArray(value.projectIds) &&
+    value.projectIds.length === 1 &&
+    value.id === `usage:${value.projectIds[0]}` &&
+    value.observedAt === null &&
+    value.freshness === 'missing' &&
+    value.health === 'unknown' &&
+    value.qualifiedEmptyUsage === undefined
+  );
+}
 function validFeedQualifications(value: Record<string, unknown>): boolean {
   return (
     validLocalCiFeed(value) &&
     validLocalRuntimeFeed(value) &&
     validQualifiedEmptyUsage(value) &&
-    (value.telemetryNotApplicable === undefined ||
-      (value.telemetryNotApplicable === true &&
-        value.familyId === 'runtime-telemetry' &&
-        typeof value.id === 'string' &&
-        ((value.id.startsWith('runtime:') && value.producer === 'App Health SDKs') ||
-          (value.id.startsWith('analytics:') && value.producer === 'App Health analytics')) &&
-        Array.isArray(value.projectIds) &&
-        value.projectIds.length > 0 &&
-        value.observedAt === null &&
-        value.freshness === 'missing' &&
-        value.health === 'unknown')) &&
-    (value.usageNotApplicable === undefined ||
-      (value.usageNotApplicable === true &&
-        value.familyId === 'usage' &&
-        value.producer === 'app-health.browser-report' &&
-        Array.isArray(value.projectIds) &&
-        value.projectIds.length === 1 &&
-        value.id === `usage:${value.projectIds[0]}` &&
-        value.observedAt === null &&
-        value.freshness === 'missing' &&
-        value.health === 'unknown' &&
-        value.qualifiedEmptyUsage === undefined))
+    validTelemetryNotApplicable(value) &&
+    validUsageNotApplicable(value)
   );
 }
 function validFeed(value: unknown): value is OperationsFeed {
