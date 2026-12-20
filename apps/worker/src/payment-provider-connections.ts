@@ -42,6 +42,7 @@ export async function createProviderConnection(
     environment_id: input.environment_id,
     provider: input.provider,
     account_id: owner ? 'dodo.' + id : account,
+    dodo_business_id: owner ? account : null,
     mode: input.mode,
     selector: input.selector ?? null,
     generation: 1,

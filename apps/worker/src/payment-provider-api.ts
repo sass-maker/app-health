@@ -78,6 +78,7 @@ export async function verifyProviderAccount(
     ...input,
     id: '',
     account_id: '',
+    dodo_business_id: null,
     selector: input.selector ?? null,
     generation: 1,
     workspace_id: '',

@@ -7,7 +7,14 @@ import {
   type JobRow,
 } from './payment-provider-model.js';
 
-export function publicConnection(row: ConnectionRow, rules: PaymentConnection['rules'] = []) {
+// The public list does not join the business reservation. Never use a list row
+// for provider verification, credential changes or transaction processing.
+type ListedConnection = Omit<ConnectionRow, 'dodo_business_id'>;
+
+export function publicConnection(
+  row: ListedConnection & Partial<Pick<ConnectionRow, 'dodo_business_id'>>,
+  rules: PaymentConnection['rules'] = [],
+) {
   const { cipher: _cipher, dodo_business_id: _business, workspace_id: _workspace, ...safe } = row;
   return PaymentConnection.parse({
     ...safe,
@@ -68,7 +75,7 @@ export async function listConnections(
         `SELECT * FROM payment_connections WHERE app_id=? AND environment_id=? ORDER BY created_at LIMIT 51`,
       )
       .bind(scope.app_id, scope.environment_id)
-      .all<ConnectionRow>()
+      .all<ListedConnection>()
   ).results;
   if (rows.length > 50) throw new ProviderError('payment_connection_capacity', 413);
   return Promise.all(

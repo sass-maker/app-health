@@ -115,3 +115,38 @@ it('reserves each brand once in its business workspace and mode, including after
     b.sqlite.close();
   }
 });
+
+it('keeps one business owner when two initial brands connect concurrently', async () => {
+  const a = providerFixture('dodo');
+  const b = providerFixture('dodo', 'brand_second');
+  try {
+    const connect = (brand: typeof a) =>
+      createProviderConnection({ ...brand.runtime, db: a.db }, 'ws', brand.input);
+    const brands = [a, b];
+    const results = await Promise.allSettled(brands.map(connect));
+    expect(results.some((result) => result.status === 'fulfilled')).toBe(true);
+    // One client may have raced the initial reservation. An explicit retry
+    // must use the new owner without replacing either brand's credentials.
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'rejected') {
+        expect(result.reason).toMatchObject({
+          status: 409,
+          code: 'provider_account_reserved_or_connection_unavailable',
+        });
+        await connect(brands[index]!);
+      }
+    }
+    const rows = await listConnections(a.db, a.input);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((c) => c.selector).sort()).toEqual(['brand_second', 'brand_test']);
+    expect(rows.filter((c) => c.account_id === a.account)).toHaveLength(1);
+    for (const row of rows) {
+      expect(row).not.toHaveProperty('dodo_business_id');
+      const internal = await connectionRow(a.db, row.id);
+      expect(internal.dodo_business_id ?? internal.account_id).toBe(a.account);
+    }
+  } finally {
+    a.sqlite.close();
+    b.sqlite.close();
+  }
+});
