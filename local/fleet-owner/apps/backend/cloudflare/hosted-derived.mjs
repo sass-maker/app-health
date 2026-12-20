@@ -71,7 +71,8 @@ async function probe(candidate,now,fetchImpl){
     const signal=AbortSignal.timeout(6000),response=await fetchImpl(candidate.resultUrl,{redirect:'manual',signal,headers:{accept:'text/html','user-agent':'AppHealth/1.0 public campaign evidence'}});
     if(response.status!==200||response.redirected||response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='text/html'){
       void response.body?.cancel().catch(()=>{});
-      if([401,403,429].includes(response.status)&&!response.redirected){
+      // The exact collection API can qualify the original public collection without following HTML redirects.
+      if([301,302,303,307,308,401,403,429].includes(response.status)&&!response.redirected){
         const metadata=await publicHuggingFaceCollection(candidate,now,fetchImpl,response.status);
         if(metadata)return metadata;
       }
