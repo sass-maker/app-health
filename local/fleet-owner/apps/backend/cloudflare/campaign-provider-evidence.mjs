@@ -16,17 +16,30 @@ const unavailable = () => new Error('Unqualified public provider evidence');
 async function publicDocument(url, fetchImpl, accept, acceptedTypes) {
   const deadline = Date.now() + timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
-  const response = await fetchImpl(url, { redirect: 'manual', signal, headers: {
-    accept, 'user-agent': 'AppHealth/1.0 public campaign evidence',
-  } });
-  const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-  if (response.status !== 200 || response.redirected || (response.url && response.url !== url) || !acceptedTypes.includes(mime)) {
-    void response.body?.cancel().catch(() => {});
-    return null;
+  const timedOut = () => signal.aborted || Date.now() > deadline;
+  let status = null;
+  try {
+    const response = await fetchImpl(url, { redirect: 'manual', signal, headers: {
+      accept, 'user-agent': 'AppHealth/1.0 public campaign evidence',
+    } });
+    status = response.status;
+    const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+    let failure = null;
+    if (response.redirected || (response.url && response.url !== url) || (status >= 300 && status < 400)) failure = 'PROVIDER_REDIRECTED';
+    else if (status === 429) failure = 'PROVIDER_RATE_LIMITED';
+    else if (status !== 200) failure = 'PROVIDER_HTTP_UNAVAILABLE';
+    else if (!acceptedTypes.includes(mime)) failure = 'PROVIDER_CONTENT_TYPE';
+    if (failure) {
+      void response.body?.cancel().catch(() => {});
+      return { status, failure };
+    }
+    const body = await boundedBrandResponse(response, byteLimit, signal);
+    if (timedOut()) return { status, failure: 'PROVIDER_TIMEOUT' };
+    if (!body.byteLength) return { status, failure: 'PROVIDER_BODY_UNAVAILABLE' };
+    return { status, body, signal, deadline };
+  } catch {
+    return { status, failure: timedOut() ? 'PROVIDER_TIMEOUT' : status === null ? 'PROVIDER_FETCH_FAILED' : 'PROVIDER_BODY_UNAVAILABLE' };
   }
-  const body = await boundedBrandResponse(response, byteLimit, signal);
-  if (!body.byteLength || signal.aborted || Date.now() > deadline) return null;
-  return { body, signal, deadline };
 }
 
 function directField(tag, parent) {
@@ -128,7 +141,7 @@ async function loadMediumFeed(author, fetchImpl) {
     const metadataUrl = `https://medium.com/feed/@${author}`;
     const document = await publicDocument(metadataUrl, fetchImpl, 'application/rss+xml, application/xml;q=0.9, text/xml;q=0.8',
       ['application/rss+xml', 'application/xml', 'text/xml']);
-    if (!document) return null;
+    if (!document.body) return null;
     const feed = parseMediumAuthorFeed(new TextDecoder('utf-8', { fatal: true }).decode(document.body), document);
     if (!mediumPathMatches(feed.channel.link, `/@${author}`)) return null;
     return { metadataUrl, items: feed.items };
@@ -193,19 +206,19 @@ function hasDocumentBase(html, withinBudget) {
   }
   return false;
 }
-function noteIdentity(text, candidate, path, metadataUrl, { signal, deadline }) {
+function noteIdentity(text, metadataUrl, { signal, deadline }) {
   const tree = parse(text);
   const html = tree.childNodes.find(node => node.tagName === 'html');
   let visited = 0;
   const withinBudget = () => ++visited <= 50_000 && !signal.aborted && Date.now() <= deadline;
-  if (!html || hasDocumentBase(html, withinBudget)) return false;
+  if (!html || hasDocumentBase(html, withinBudget)) return null;
   const rootAttributes = attributesOf(html);
-  if (excludedIdentityElement('html', rootAttributes, classesOf(rootAttributes))) return false;
+  if (excludedIdentityElement('html', rootAttributes, classesOf(rootAttributes))) return null;
   const stack = html.childNodes.filter(node => node.tagName === 'head' || node.tagName === 'body')
     .map(node => ({ node, region: node.tagName, note: null }));
   const notes = [], metadata = { url: [], author: [] };
   while (stack.length) {
-    if (!withinBudget()) return false;
+    if (!withinBudget()) return null;
     const { node, region, note: parentNote } = stack.pop();
     if (node.namespaceURI !== htmlNamespace) continue;
     const tag = node.tagName;
@@ -220,33 +233,55 @@ function noteIdentity(text, candidate, path, metadataUrl, { signal, deadline }) 
     // The official embed uses a nested feedItem wrapper for its Note
     // header. Both anchors must belong to the same outer Note container.
     if (!note && region === 'body' && tag === 'div' && classes.some(token => /^feedItem-[A-Za-z0-9_-]{1,100}$/u.test(token))) {
-      note = { titledRelative: false, exactAbsolute: false };
+      note = { titledLinks: new Set(), links: new Set() };
       notes.push(note);
     }
     if (note && tag === 'a') {
       const href = attributes.get('href');
-      if (href === path && attributes.get('title')?.trim()) note.titledRelative = true;
-      if (href === candidate.resultUrl) note.exactAbsolute = true;
+      if (href && href.length <= 2000) {
+        note.links.add(href);
+        if (attributes.get('title')?.trim()) note.titledLinks.add(href);
+      }
     }
     for (const child of node.childNodes ?? []) stack.push({ node: child, region, note });
   }
-  return metadata.url.length === 1 && metadata.url[0] === metadataUrl && metadata.author.length === 1 &&
-    Boolean(metadata.author[0]?.trim()) && notes.length === 1 && notes[0].titledRelative && notes[0].exactAbsolute;
+  if (metadata.url.length !== 1 || metadata.url[0] !== metadataUrl || metadata.author.length !== 1 ||
+      !metadata.author[0]?.trim() || notes.length !== 1) return null;
+  return notes[0];
 }
 
-export async function publicSubstackNote(candidate, now, fetchImpl, htmlHttpStatus) {
+export function substackNoteTarget(candidate) {
   if (candidate.provider !== 'substack') return null;
+  const match = /^https:\/\/substack\.com(\/@[A-Za-z0-9_.-]{1,96}\/note\/c-([1-9][0-9]{0,19}))$/u.exec(candidate.resultUrl);
+  if (!match) return null;
+  const [, path, noteId] = match;
+  return { path, noteId, metadataUrl: `https://substack.com/embed/c/${noteId}` };
+}
+
+async function loadSubstackIdentity(metadataUrl, fetchImpl) {
+  const document = await publicDocument(metadataUrl, fetchImpl, 'text/html', ['text/html']);
+  const { status } = document;
+  if (document.failure) return { status, failure: document.failure };
   try {
-    const path = new URL(candidate.resultUrl).pathname;
-    const match = path.match(/^\/@[A-Za-z0-9_.-]{1,96}\/note\/c-([1-9][0-9]{0,19})$/u);
-    if (!match) return null;
-    const noteId = match[1], metadataUrl = `https://substack.com/embed/c/${noteId}`;
-    const document = await publicDocument(metadataUrl, fetchImpl, 'text/html', ['text/html']);
-    if (!document) return null;
-    // HTML5 tree construction handles optional closing tags, decoded attribute
-    // entities and inert template content before exact Note identity matching.
     const text = new TextDecoder('utf-8', { fatal: true }).decode(document.body);
-    if (!noteIdentity(text, candidate, path, metadataUrl, document)) return null;
-    return providerProof(candidate, now, htmlHttpStatus, metadataUrl, 'provider-embed', 'substack-note-embed', noteId);
-  } catch { return null; }
+    const identity = noteIdentity(text, metadataUrl, document);
+    if (document.signal.aborted || Date.now() > document.deadline) return { status, failure: 'PROVIDER_TIMEOUT' };
+    if (identity) return { status, identity };
+    return { status, failure: 'PROVIDER_IDENTITY_UNQUALIFIED' };
+  } catch {
+    return { status, failure: 'PROVIDER_BODY_UNAVAILABLE' };
+  }
+}
+
+export async function publicSubstackNote(candidate, target, now, fetchImpl, cache) {
+  const { path, noteId, metadataUrl } = target;
+  // Cache the completed bounded identity, not the body and its expired network
+  // deadline. Later aliases share the GET while qualifying their own links.
+  if (!cache.has(metadataUrl)) cache.set(metadataUrl, loadSubstackIdentity(metadataUrl, fetchImpl));
+  const result = await cache.get(metadataUrl);
+  const observation = { checkedAt: now, metadataSource: 'substack-note-embed', metadataUrl, metadataHttpStatus: result.status };
+  if (result.failure) return { ...observation, state: 'unavailable', failure: result.failure };
+  if (!result.identity.titledLinks.has(path) || !result.identity.links.has(candidate.resultUrl))
+    return { ...observation, state: 'unavailable', failure: 'PROVIDER_IDENTITY_UNQUALIFIED' };
+  return { ...observation, state: 'externally-verified', firstVerifiedAt: now, provenance: 'provider-embed', metadataId: noteId };
 }
