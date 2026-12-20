@@ -125,6 +125,7 @@ export function measurePerformance(targets, env, { stdio = 'ignore' } = {}) {
   return retryPerformanceTargets(targets,(target,remaining)=>{
     const tag = `fleet-staging-${randomUUID()}`;
     const command = spawnSync(process.execPath, [
+      '--import', new URL('./mark-lighthouse-traffic.mjs', import.meta.url).href,
       join(root, 'cli/dist/cli.js'), 'run', target.url, '--runs', String(PERFORMANCE_TARGET.samplesPerPreset),
       '--parallel', '1', '--presets', PERFORMANCE_TARGET.presets.join(','), '--tag', tag,
       '--no-suggest', '--no-crux', '--no-ahrefs', '--no-insight', '--no-diagnose',
