@@ -122,7 +122,9 @@ export async function refreshCampaigns({env,runtime,catalog,store,now,fetchImpl=
 }
 export function campaignOperationsEvidence(campaign,attempt,now){
   if(!campaign)return null;
-  const counts=campaign.counts,observedAt=date(campaign.lastAttemptAt)?campaign.lastAttemptAt:null;
+  const counts=campaign.counts;
+  const legacySuccess=campaign.state==='succeeded'&&!date(campaign.lastAttemptAt)&&date(campaign.lastSuccessAt);
+  const observedAt=date(campaign.lastAttemptAt)?campaign.lastAttemptAt:legacySuccess?campaign.lastSuccessAt:null;
   const observed=Date.parse(observedAt??''),at=Date.parse(now);
   const fresh=Number.isFinite(observed)&&observed<=at+300000&&at-observed<=day;
   const base={cadence:'daily',observedAt,resultCount:Number.isSafeInteger(counts?.verified)&&counts.verified>=0?counts.verified:null};
@@ -134,6 +136,7 @@ export function campaignOperationsEvidence(campaign,attempt,now){
     return {...base,state:fresh?'fresh':'stale',refreshState:running?'running':'failed',
       ...(running?{}:{failure:{code:'CAMPAIGN_REFRESH_ABANDONED'}})};
   }
+  if(legacySuccess&&!valid&&!fresh&&observed<=at)return {...base,state:'stale',refreshState:'idle'};
   if(!valid||!['partial','succeeded'].includes(campaign.state)||counts.verified+counts.notVerified===0)
     return {...base,state:'unavailable',refreshState:'unavailable',...(valid?{campaignCounts:counts}:{})};
   const partial=counts.unavailable>0||counts.notVerified>0;

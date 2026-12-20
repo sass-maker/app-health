@@ -30,6 +30,11 @@ test('campaign source exposes recent completed partial readings, unavailable cov
  const unavailable=campaignOperationsEvidence({...campaign,counts:{candidates:1,verified:0,unavailable:1,notVerified:0}},completed,now);
  assert.deepEqual([unavailable.state,unavailable.refreshState],['unavailable','unavailable']);
  assert.equal(campaignOperationsEvidence(campaign,completed,'2026-12-21T10:00:00Z').state,'stale');
+ const legacy={state:'succeeded',lastSuccessAt:'2026-10-01T00:00:00.000Z',counts:{verified:1},items:[]};
+ const retained=campaignOperationsEvidence(legacy,null,now);
+ assert.equal(retained.state,'stale');assert.equal(retained.refreshState,'idle');assert.equal(retained.observedAt,legacy.lastSuccessAt);
+ const incompleteCurrent=campaignOperationsEvidence({...legacy,lastSuccessAt:now},null,now);
+ assert.equal(incompleteCurrent.state,'unavailable');assert.equal(incompleteCurrent.refreshState,'unavailable');
  const running={state:'running',lastAttemptAt:'2026-12-20T09:55:00.000Z'};
  assert.equal(campaignOperationsEvidence(campaign,running,now).refreshState,'running');
  assert.equal(campaignOperationsEvidence(campaign,running,'2026-12-20T10:15:00Z').refreshState,'failed');
