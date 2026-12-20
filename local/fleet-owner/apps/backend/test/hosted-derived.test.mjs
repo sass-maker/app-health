@@ -11,6 +11,7 @@ import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { buildReadinessProjection } from '../lib/dashboard-backend/readiness.mjs';
 import { campaignTargets,refreshCampaigns,campaignOperationsEvidence } from '../cloudflare/hosted-derived.mjs';
 import { buildWeeklyReview } from '../lib/dashboard-backend/weekly-review-core.mjs';
+import { parseMediumAuthorFeed,publicMediumArticle } from '../cloudflare/campaign-provider-evidence.mjs';
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 const project={id:'one',name:'One',lifecycle:{status:'active'},domains:['brand.example.com']},catalog={projects:[project],collections:[],catalogRevision:'c'.repeat(64)},stageId='production-derived-fixture',seedDigest='a'.repeat(64);
 const candidate={campaignId:'campaign-one',itemKey:'item-one',projectId:'one',targetRoot:'brand.example.com',provider:'medium',originalOutcome:'published',resultUrl:'https://medium.com/p/fixture',recordedAt:'2026-12-10T00:00:00.000Z',dueAt:null,manifestHash:'d'.repeat(64),itemIdentity:'item-one',approvalDecidedAt:'2026-12-09T00:00:00.000Z',receiptDigest:'e'.repeat(64)};
@@ -130,6 +131,115 @@ test('blocked public Hugging Face collection can be verified by exact public API
    assert.equal(failed.lastVerified.metadataSource,'huggingface-collection-api');assert.equal(failed.lastVerified.httpStatus,429);assert.equal(failed.lastVerified.metadataHttpStatus,200);assert.equal(failed.lastVerified.metadataUrl,proof.metadataUrl);
  }
 });
+function mediumItem(permalink,postId,{link=permalink+'?source=rss-fixture',guid='https://medium.com/p/'+postId,published='Thu, 10 Dec 2026 00:00:00 GMT',description='Example'}={}){
+ return `<item><title><![CDATA[Published article]]></title><link>${link}</link><guid isPermaLink="false">${guid}</guid><dc:creator><![CDATA[Fixture Author]]></dc:creator><pubDate>${published}</pubDate><description><![CDATA[${description}]]></description></item>`;
+}
+const mediumFeed=(items,author='fixture')=>`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>Fixture author feed</title><link>https://medium.com/@${author}?source=rss-fixture</link>${items}</channel></rss>`;
+test('strict RSS parser denies DTD, unknown entities, duplicate or nested metadata and ignores fake items in CDATA',()=>{
+ const link='https://medium.com/@fixture/article-aaaaaaaaaaaa',item=mediumItem(link,'aaaaaaaaaaaa',{description:'<item><link>https://evil.example</link></item>'});
+ const doc=mediumFeed(item),parsed=parseMediumAuthorFeed(doc);
+ assert.equal(parsed.items.length,1);assert.equal(parsed.items[0].link,link+'?source=rss-fixture');
+ assert.equal(parsed.items[0].creator,'Fixture Author');
+ for(const invalid of [doc.replace('<rss','<!DOCTYPE rss [<!ENTITY external SYSTEM "https://evil.example/secret">]><rss'),doc.replace('Fixture author feed','&undefined;'),doc.replace('<guid','<link>https://evil.example</link><guid'),doc.replace('<link>'+link+'?source=rss-fixture</link>','<link><b>'+link+'?source=rss-fixture</b></link>'),doc.replace('</channel>','</channel><channel></channel>')]) assert.throws(()=>parseMediumAuthorFeed(invalid));
+ assert.throws(()=>parseMediumAuthorFeed(doc,{deadline:Date.now()-1}));
+});
+test('blocked Medium articles share one official RSS request per author and qualify only exact published links and GUIDs',async()=>{
+ const first={...candidate,itemKey:'media-one',itemIdentity:'media-one',resultUrl:'https://medium.com/@fixture/article-aaaaaaaaaaaa'},second={...candidate,itemKey:'media-two',itemIdentity:'media-two',resultUrl:'https://medium.com/@fixture/second-bbbbbbbbbbbb'};
+ const doc={...campaign,targets:[first,second]},encoded=new TextEncoder().encode(JSON.stringify(doc));
+ const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
+ const map=new Map(),store={getMetadata:key=>map.has(key)?{value:map.get(key)}:null,setMetadata:(key,value)=>map.set(key,value)};
+ const requests=[],feedUrl='https://medium.com/feed/@fixture';
+ const firstItem=mediumItem(first.resultUrl,'aaaaaaaaaaaa'),secondItem=mediumItem(second.resultUrl,'bbbbbbbbbbbb',{published:'Thu, 10 Dec 2026 05:30:00 +0530'});
+ let body=mediumFeed(firstItem+secondItem),mime='application/rss+xml; charset=utf-8',feedStatus=200;
+ const fetchImpl=async(url,init)=>{
+   requests.push(url);assert.equal(init.redirect,'manual');assert.equal(init.headers.authorization,undefined);assert.ok(init.signal);
+   if(url!==feedUrl){assert.ok([first.resultUrl,second.resultUrl].includes(url));return new Response('',{status:403});}
+   return new Response(body,{status:feedStatus,headers:{'content-type':mime}});
+ };
+ const refresh=clock=>refreshCampaigns({env,runtime:{productionSeedDigest:seedDigest},catalog,store,now:clock,fetchImpl});
+ await refresh('2026-12-18T00:00:00Z');
+ assert.equal(requests.length,3);assert.equal(requests.filter(url=>url===feedUrl).length,1);
+ const result=map.get('campaign-reconciliation:portfolio');assert.equal(result.counts.verified,2);
+ for(const row of result.items){assert.equal(row.provenance,'provider-rss');assert.equal(row.metadataSource,'medium-author-rss');assert.equal(row.metadataUrl,feedUrl);assert.equal(row.metadataHttpStatus,200);assert.equal(row.httpStatus,403);assert.ok(row.metadataId);assert.equal(row.publishedAt,'2026-12-10T00:00:00.000Z');for(const key of ['finalUrl','canonical','indexable','followState'])assert.equal(Object.hasOwn(row,key),false);}
+ const variants=[
+   {body:mediumFeed(firstItem+secondItem,'other')},
+   {body:mediumFeed(mediumItem(first.resultUrl,'aaaaaaaaaaaa',{guid:'https://medium.com/p/cccccccccccc'})+mediumItem(second.resultUrl,'bbbbbbbbbbbb',{link:second.resultUrl+'?other=bad'}))},
+   {body:mediumFeed(mediumItem(first.resultUrl,'aaaaaaaaaaaa',{published:'Wed, 30 Dec 2026 00:00:00 GMT'})+mediumItem(second.resultUrl,'bbbbbbbbbbbb',{published:'Wed, 30 Dec 2026 00:00:00 GMT'}))},
+   {body:mediumFeed(firstItem+secondItem),mime:'text/html'},
+   {body:mediumFeed(firstItem+secondItem),feedStatus:429},
+   {body:mediumFeed(firstItem+firstItem+secondItem+secondItem)},
+   {body:mediumFeed(firstItem+secondItem),feedStatus:302},
+   {body:'x'.repeat(256001)},
+   {body:mediumFeed(firstItem+secondItem+mediumItem(first.resultUrl,'cccccccccccc')+mediumItem(second.resultUrl,'dddddddddddd'))},
+   {body:mediumFeed(firstItem+secondItem).replace('https://medium.com/@fixture?source=', 'https:medium.com/@fixture?source=')},
+   {body:mediumFeed(firstItem+secondItem).replaceAll('https://medium.com/@fixture/article-', 'https://medium.com/@other/%2e%2e/@fixture/article-').replaceAll('https://medium.com/@fixture/second-', 'https:medium.com/@fixture/second-')},
+   {body:mediumFeed(firstItem+secondItem).replaceAll('https://medium.com/@fixture/article-', 'https://medium.com/%40fixture/article-').replaceAll('https://medium.com/@fixture/second-', 'https://medium.com/@fixture/%73econd-')},
+   {body:mediumFeed(mediumItem(first.resultUrl,'aaaaaaaaaaaa',{link:first.resultUrl+'\u00a0'})+mediumItem(second.resultUrl,'bbbbbbbbbbbb',{guid:'https://medium.com/p/bbbbbbbbbbbb\u2003'}))},
+   {body:mediumFeed(firstItem+secondItem).replace('https://medium.com/@fixture?source=rss-fixture', 'https://medium.com/@fixture\u00a0')},
+   ...['2026','Tue, 31 Feb 2026 00:00:00 GMT','10 Dec 2026 00:00:00','Fri, 10 Dec 2026 00:00:00 GMT','Thu, 10 Dec 2026 00:00:00 +2460'].map(published=>({body:mediumFeed(mediumItem(first.resultUrl,'aaaaaaaaaaaa',{published})+mediumItem(second.resultUrl,'bbbbbbbbbbbb',{published}))})),
+ ];
+ for(const [index,variant] of variants.entries()){
+   body=variant.body;mime=variant.mime??'application/rss+xml';feedStatus=variant.feedStatus??200;requests.length=0;
+   await refresh(new Date(Date.UTC(2026,11,19+index)).toISOString());
+   const failed=map.get('campaign-reconciliation:portfolio');assert.equal(requests.length,3);assert.equal(requests.filter(url=>url===feedUrl).length,1);assert.equal(failed.counts.unavailable,2);
+   for(const row of failed.items){assert.equal(row.httpStatus,403);assert.equal(row.lastVerified.provenance,'provider-rss');assert.equal(row.lastVerified.metadataHttpStatus,200);assert.ok(row.lastVerified.metadataId);assert.equal(row.lastVerified.publishedAt,'2026-12-10T00:00:00.000Z');}
+ }
+});
+test('Medium fallback rejects alternate approved URL spellings before querying an author feed',async()=>{
+ const now='2026-12-18T00:00:00Z';let requests=0;
+ for(const resultUrl of ['https://medium.com/%40fixture/article-aaaaaaaaaaaa','https://medium.com/@fixture/%61rticle-aaaaaaaaaaaa','https://medium.com/@other/%2e%2e/@fixture/article-aaaaaaaaaaaa','https:medium.com/@fixture/article-aaaaaaaaaaaa']){
+   const result=await publicMediumArticle({...candidate,resultUrl},now,()=>{requests++;throw Error('unexpected provider request');},403,new Map());assert.equal(result,null);
+ }
+ assert.equal(requests,0);
+});
+test('official Substack embed qualifies exact Note identity in actual Workerd without HTML canonical or backlink claims',async()=>{
+ const note={...candidate,provider:'substack',resultUrl:'https://substack.com/@fixture/note/c-123'},doc={...campaign,targets:[note]},manifestDigest=snapshotDigest(doc),embedUrl='https://substack.com/embed/c/123';
+ const directory=await mkdtemp(join(tmpdir(),'app-health-campaign-embed-')),bundle=join(directory,'worker.mjs');
+ await build({absWorkingDir:root,entryPoints:['apps/backend/test/fixtures/cloudflare/derived-worker.mjs'],bundle:true,format:'esm',platform:'neutral',outfile:bundle,external:['cloudflare:workers','node:*'],conditions:['workerd','worker','browser']});
+ const goodEmbed=`<html><head><meta property="og:url" content="${embedUrl}"><meta name="author" content="Fixture Author"><script>/* ignored */</script><template><base href="https://other.example/"></template></head><body><p hidden>Ignored sibling</p><div class="pencraft feedItem-fixture"><div class="feedItem-header"><a href="/@fixture/note/c-123" title="published">Dec 10</a></div><a href="${note.resultUrl}">Read note</a></div></body></html>`;
+ let body=goodEmbed,mime='text/html; charset=utf-8',embedStatus=200,htmlStatus=429,requests=[];
+ const mf=new Miniflare({modules:true,modulesRoot:directory,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],durableObjects:{DERIVED:{className:'DerivedFixture',useSQLite:true}},r2Buckets:['EVIDENCE','COLLECTOR_TARGETS'],bindings:{OWNER_STORE_ID:stageId,TEST_SEED:seedDigest,TEST_CATALOG:catalog,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:manifestDigest},outboundService:async request=>{
+   requests.push(request.url);assert.equal(request.method,'GET');assert.equal(request.headers.get('authorization'),null);
+   if(request.url===note.resultUrl)return new Response('',{status:htmlStatus});
+   assert.equal(request.url,embedUrl);return new Response(body,{status:embedStatus,headers:{'content-type':mime,...(embedStatus===302?{location:'https://substack.com/embed/c/other'}:{})}});
+ }});
+ try{
+   const targets=await mf.getR2Bucket('COLLECTOR_TARGETS');await targets.put(`collectors/${stageId}/${seedDigest}/campaign-targets-${manifestDigest}.json`,JSON.stringify(doc));
+   const refresh=async clock=>{const response=await mf.dispatchFetch('http://fixture/',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'campaign',now:clock})});assert.equal(response.status,200);return (await response.json()).result.items[0];};
+   let row=await refresh('2026-12-18T00:00:00Z');assert.deepEqual(requests,[note.resultUrl,embedUrl]);assert.equal(row.state,'externally-verified');assert.equal(row.provenance,'provider-embed');assert.equal(row.metadataSource,'substack-note-embed');assert.equal(row.metadataUrl,embedUrl);assert.equal(row.metadataId,'123');assert.equal(row.httpStatus,429);assert.equal(row.metadataHttpStatus,200);
+   for(const key of ['finalUrl','canonical','indexable','followState','publishedAt'])assert.equal(Object.hasOwn(row,key),false);
+   body=goodEmbed.replace('</p>','');requests=[];row=await refresh('2026-12-19T00:00:00Z');assert.equal(row.state,'externally-verified');assert.deepEqual(requests,[note.resultUrl,embedUrl]);
+   const variants=[{body:goodEmbed.replace(embedUrl,embedUrl+'4')},{body:goodEmbed.replace('/@fixture/note/c-123','/@other/note/c-123')},{body:goodEmbed.replace(' title="published"','')},{body:goodEmbed.replace('name="author"','name="other"')},{body:goodEmbed,mime:'application/json'},{body:goodEmbed,status:302},{body:'<html><title>Just a moment</title>123</html>'},{body:goodEmbed.replace('</head>','<meta property="og:url" content="https://substack.com/embed/c/other"></head>')},{body:goodEmbed.replace('</head>','<meta name="author" content="Other"></head>')},{body:'x'.repeat(256001)},
+     {body:goodEmbed.replaceAll('<a href=', '<a hidden href=')},
+     {body:goodEmbed.replace('<div class=', '<div hidden class=')},
+     {body:goodEmbed.replace('<div class=', '<div inert class=')},
+     {body:goodEmbed.replace('<div class=', '<div aria-hidden="true" class=')},
+     {body:goodEmbed.replace('<div class=', '<div style="display: none !important" class=')},
+     {body:goodEmbed.replace('<body>','<body><template>').replace('</body>','</template></body>')},
+     {body:goodEmbed.replace('feedItem-fixture','other-container')},
+     {body:goodEmbed.replace('feedItem-fixture','not-feedItem-fixture')},
+     {body:goodEmbed.replace('<a href="'+note.resultUrl,'</div><div class="feedItem-other"><a href="'+note.resultUrl)},
+     {body:goodEmbed.replace('<div class=', '<div style="display:none ! important" class=')},
+     {body:goodEmbed.replaceAll('<a href=', '<a style="visibility:hidden ! important" href=')},
+     {body:goodEmbed.replace('<div class=', '<div style="display&#58;none" class=')},
+     {body:goodEmbed.replace('<div class=', '<div style="color:red" class=')},
+     {body:goodEmbed.replace('<body>','<body><dialog>').replace('</body>','</dialog></body>')},
+     {body:goodEmbed.replace('<head>','<head><template>').replace('</head>','</template></head>')},
+     {body:goodEmbed.replace('<html>','<html hidden>')},
+     {body:goodEmbed.replace('</head>','<base href="https://other.example/">'+'</head>')},
+     {body:goodEmbed.replace('</head>','<base hidden href="https://other.example/"></head>')},
+     {body:goodEmbed.replace('<body>','<body><base href="https://other.example/">')},
+     {body:goodEmbed.replace('<body>','<body><div hidden><base href="https://other.example/"></div>')},
+     {body:goodEmbed.replace('</body>','<div class="feedItem-other"><a href="/@fixture/note/c-456" title="other">Other</a><a href="https://substack.com/@fixture/note/c-456">Other</a></div></body>')},
+   ];
+   for(const [index,variant] of variants.entries()){
+     body=variant.body;mime=variant.mime??'text/html';embedStatus=variant.status??200;requests=[];
+     row=await refresh(new Date(Date.UTC(2026,11,20+index)).toISOString());assert.deepEqual(requests,[note.resultUrl,embedUrl]);assert.equal(row.state,'unavailable');assert.equal(row.httpStatus,429);assert.equal(row.lastVerified.provenance,'provider-embed');assert.equal(row.lastVerified.metadataId,'123');assert.equal(row.lastVerified.metadataHttpStatus,200);
+   }
+   htmlStatus=404;requests=[];row=await refresh(new Date(Date.UTC(2026,11,20+variants.length)).toISOString());assert.deepEqual(requests,[note.resultUrl]);assert.equal(row.state,'not-verified');
+ }finally{await mf.dispose();}
+});
+
 test('approved Reddit campaign proof stays unavailable without any unauthenticated outbound call',async()=>{
  const reddit={...candidate,provider:'reddit',resultUrl:'https://www.reddit.com/r/SaaS/comments/item/proof'},doc={...campaign,targets:[reddit]},encoded=new TextEncoder().encode(JSON.stringify(doc));
  const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
