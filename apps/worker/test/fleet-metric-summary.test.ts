@@ -572,7 +572,7 @@ test('explicit catalog browser telemetry exemption is informational and never hi
     base.feeds[0].producer = 'owner.workflows';
     const other = readOperationsSnapshot(await (await get())!.json());
     expect(
-      other.observations.find((row: { feedId: string }) => row.feedId === 'usage:one').severity,
+      other.observations.find((row: { feedId: string }) => row.feedId === 'usage:one')?.severity,
     ).toBe('warning');
   } finally {
     await db
