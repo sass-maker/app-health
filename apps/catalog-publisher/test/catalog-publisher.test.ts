@@ -41,10 +41,13 @@ async function fixture() {
   let hash: string | null = null;
   let count: number | null = null;
   let fail = 0;
+  let deviceConsent: unknown;
   const writes: unknown[] = [];
   const calls: { path: string; body: unknown }[] = [];
   const fetcher = vi.fn(async (url: string | URL | Request, options?: RequestInit) => {
     expect(options?.redirect).toBe('error');
+    if (options?.method === 'GET')
+      expect(new Headers(options.headers).get('x-app-health-device-mcp-health')).toBe('v1');
     const path = new URL(String(url)).pathname;
     const body = options?.body ? JSON.parse(String(options.body)) : null;
     calls.push({ path, body });
@@ -75,6 +78,7 @@ async function fixture() {
       expires_at: 1,
       projection_hash: hash,
       project_count: count,
+      ...(deviceConsent ? { device_mcp_health: deviceConsent } : {}),
     });
   });
   vi.stubGlobal('fetch', fetcher);
@@ -85,6 +89,9 @@ async function fixture() {
     calls,
     writes,
     fetcher,
+    setDeviceConsent: (consent: unknown) => {
+      deviceConsent = consent;
+    },
     failNext: (status: number) => {
       fail = status;
     },
@@ -288,4 +295,29 @@ it('keeps the confirmed source if the catalog alias changes before a metrics upl
       ([url, options]) => String(url).endsWith('/fleet-metrics') && options?.method === 'POST',
     ),
   ).toHaveLength(0);
+});
+
+it('piggybacks device consent on the established status GET without another request', async () => {
+  const f = await fixture();
+  await publishOnce(f.config, secret, 0);
+  f.calls.length = 0;
+  const grant = { consent_epoch: id, last_received_at: null };
+  f.setDeviceConsent(grant);
+  const deviceConsent = vi.fn();
+  let key = '';
+  await publishOnce(f.config, secret, 0, {
+    deviceConsent,
+    verified: (value) => {
+      key = value;
+    },
+  });
+  expect(deviceConsent).toHaveBeenCalledExactlyOnceWith(grant);
+  expect(f.calls.map((call) => call.path)).toEqual([
+    '/v1/catalog/publisher',
+    '/v1/catalog/publisher/error',
+  ]);
+  f.calls.length = 0;
+  await publishOnce(f.config, secret, 0, { deviceConsent, verified: vi.fn(), recent: key });
+  expect(f.calls).toEqual([]);
+  expect(deviceConsent).toHaveBeenCalledTimes(1);
 });

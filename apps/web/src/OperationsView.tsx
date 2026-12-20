@@ -15,7 +15,13 @@ import { ErrorState } from '@saas-maker/ui/components/error-state';
 import { EmptyState } from '@saas-maker/ui/components/empty-state';
 import { LabeledSelect } from './LabeledSelect.js';
 import { hasFleetReadRevision, ownerFetch } from './lib/owner-fetch.js';
-import { dateLabel, EvidenceLink, isDeviceLocalMcp, SourceInventory } from './OperationsSources.js';
+import {
+  currentDeviceRuntime,
+  dateLabel,
+  EvidenceLink,
+  isDeviceLocalMcp,
+  SourceInventory,
+} from './OperationsSources.js';
 import {
   currentOperationsSnapshot,
   readOperationsSnapshot,
@@ -139,10 +145,14 @@ function selectOperations(
         .includes(query.trim().toLowerCase()),
   );
   const sourceCount = new Set(
-    feeds.filter((feed) => feed.health !== 'unavailable').map((feed) => feed.familyId),
+    feeds
+      .filter((feed) => feed.health !== 'unavailable' || currentDeviceRuntime(feed))
+      .map((feed) => feed.familyId),
   ).size;
   const coverageGaps = feeds.filter(
-    (feed) => feed.freshness !== 'current' || feed.health === 'unavailable',
+    (feed) =>
+      !currentDeviceRuntime(feed) &&
+      (feed.freshness !== 'current' || feed.health === 'unavailable'),
   ).length;
   return {
     projects,
@@ -197,9 +207,9 @@ function OperationsTotals({
   selection: OperationsSelection;
 }): ReactElement {
   const { feeds, sourceCount, actionable, all, coverageGaps } = selection;
+  const measuredLocal = feeds.filter(currentDeviceRuntime).length;
   const localCount = feeds.filter(
-    (feed) =>
-      isDeviceLocalMcp(feed) && (feed.freshness !== 'current' || feed.health === 'unavailable'),
+    (feed) => isDeviceLocalMcp(feed) && !currentDeviceRuntime(feed),
   ).length;
   return (
     <div
@@ -209,7 +219,7 @@ function OperationsTotals({
       <Metric
         title="Source families observed"
         value={`${sourceCount} / ${snapshot.families.length}`}
-        detail={`${feeds.length} feeds ${localCount ? 'tracked' : 'checked'} · ${feeds.filter((feed) => feed.health !== 'unavailable').length} with readable data`}
+        detail={`${feeds.length} feeds ${localCount ? 'tracked' : 'checked'} · ${feeds.filter((feed) => feed.health !== 'unavailable' || currentDeviceRuntime(feed)).length} with readable data`}
       />
       <Metric
         title="Needs attention"
@@ -220,8 +230,8 @@ function OperationsTotals({
         title="Collection coverage gaps"
         value={String(coverageGaps)}
         detail={
-          localCount
-            ? `${localCount} device-local · ${coverageGaps - localCount} other gaps`
+          localCount || measuredLocal
+            ? `${localCount} device runtime unmeasured · ${coverageGaps - localCount} other gaps${measuredLocal ? ` · ${measuredLocal} device runtime measured` : ''}`
             : 'Includes stale, missing and inaccessible feeds'
         }
       />

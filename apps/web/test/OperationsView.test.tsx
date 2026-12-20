@@ -89,7 +89,7 @@ it('separates device-local MCP measurement gaps from passing hosted authenticati
   render(<OperationsView ownerToken="owner" />);
   await screen.findByText('Current build failed');
   expect(screen.getByText('5 feeds tracked · 3 with readable data')).toBeTruthy();
-  expect(screen.getByText('1 device-local · 2 other gaps')).toBeTruthy();
+  expect(screen.getByText('1 device runtime unmeasured · 2 other gaps')).toBeTruthy();
   fireEvent.mouseDown(screen.getByRole('tab', { name: 'sources 3' }), {
     button: 0,
     ctrlKey: false,
@@ -512,3 +512,59 @@ it.each([false, true])(
     expect(workspaceScope().fleetMembershipRevision).toBe('');
   },
 );
+
+it('counts only current owner-device readings and renders their separate status and expiration', async () => {
+  const fixture = operationsFixture();
+  fixture.families.push({
+    id: 'mcp-health',
+    name: 'MCP connections',
+    producer: 'Fleet MCP',
+    collector: 'Daily monitor',
+    connected: true,
+    limitations: 'Separate checks',
+  });
+  const base = {
+    ...fixture.feeds[0],
+    familyId: 'mcp-health',
+    collectedAt: null,
+    observedAt: null,
+    health: 'unavailable' as const,
+    freshness: 'missing' as const,
+    maximumAgeMs: 36 * 3_600_000,
+  };
+  fixture.feeds.push(
+    {
+      ...base,
+      name: 'Current local MCP',
+      id: 'mcp:local:internal',
+      projectIds: ['internal'],
+      localRuntime: { status: 'passed', checkedAt: new Date().toISOString() },
+    },
+    {
+      ...base,
+      name: 'Old local MCP',
+      id: 'mcp:local:public',
+      projectIds: ['public'],
+      localRuntime: {
+        status: 'failed',
+        checkedAt: new Date(Date.now() - 37 * 3_600_000).toISOString(),
+      },
+    },
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => previewResponse(fixture)),
+  );
+  render(<OperationsView ownerToken="owner" />);
+  await screen.findByText('Current build failed');
+  expect(
+    screen.getByText('1 device runtime unmeasured · 2 other gaps · 1 device runtime measured'),
+  ).toBeTruthy();
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'sources 3' }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(screen.getByText('runtime passed')).toBeTruthy();
+  expect(screen.getByText('runtime stale')).toBeTruthy();
+  expect(screen.getAllByText('Owner device check')).toHaveLength(2);
+});

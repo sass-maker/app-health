@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import {
   currentOperationsSnapshot,
   localMcpSummary,
+  runtimeObservationCurrent,
   readOperationsSnapshot,
   type OperationsSnapshot,
 } from '../src/operations.js';
@@ -307,6 +308,86 @@ it('reports fixture qualification separately from device-local runtime and expir
   ]) {
     expect(() =>
       readOperationsSnapshot({ ...value, feeds: [...value.feeds.slice(0, -1), invalid] }),
+    ).toThrow();
+  }
+});
+
+it('re-ages the separately qualified owner runtime without rewriting CI or hosted health', () => {
+  const value = fixture(),
+    checkedAt = new Date(observed).toISOString(),
+    now = Date.parse(checkedAt),
+    maximumAgeMs = 36 * 3_600_000;
+  value.families.push({
+    id: 'mcp-health',
+    name: 'MCP',
+    producer: 'Fleet',
+    collector: 'Monitor',
+    connected: true,
+    limitations: 'CI and runtime scope',
+  });
+  const local = {
+    ...value.feeds[0],
+    familyId: 'mcp-health',
+    id: 'mcp:local:one',
+    collectedAt: null,
+    observedAt: null,
+    freshness: 'missing' as const,
+    health: 'unavailable' as const,
+    maximumAgeMs,
+    localQualification: { checkedAt, status: 'passed' as const },
+    localRuntime: { checkedAt, status: 'failed' as const },
+  };
+  value.feeds.push(local);
+  value.observations.push({
+    ...value.observations[0],
+    id: 'runtime-failure',
+    feedId: local.id,
+    scope: 'device-mcp',
+    observedAt: checkedAt,
+  });
+  const parsed = readOperationsSnapshot(value);
+  expect(parsed.feeds.at(-1)?.localRuntime).toEqual(local.localRuntime);
+  const current = currentOperationsSnapshot(parsed, now + maximumAgeMs);
+  expect(current.feeds.at(-1)).toMatchObject({
+    localRuntime: { status: 'failed' },
+    localQualification: local.localQualification,
+    health: 'unavailable',
+    freshness: 'missing',
+    observedAt: null,
+    summary: expect.stringContaining('owner device check failed'),
+  });
+  expect(current.observations.find((row) => row.id === 'runtime-failure')?.severity).toBe(
+    'warning',
+  );
+  const aged = currentOperationsSnapshot(parsed, now + maximumAgeMs + 1);
+  expect(aged.feeds.at(-1)).toMatchObject({
+    localRuntime: { status: 'stale' },
+    localQualification: local.localQualification,
+    health: 'unavailable',
+    freshness: 'missing',
+    observedAt: null,
+  });
+  expect(aged.observations.find((row) => row.id === 'runtime-failure')).toMatchObject({
+    severity: 'info',
+    status: 'unknown',
+  });
+  expect(runtimeObservationCurrent(local.localRuntime, now - 60_001, maximumAgeMs).status).toBe(
+    'stale',
+  );
+  expect(localMcpSummary(undefined, now, maximumAgeMs, { checkedAt, status: 'passed' })).toContain(
+    'owner device check passed',
+  );
+  for (const bad of [
+    { ...local, localRuntime: null },
+    { ...local, localRuntime: { ...local.localRuntime, extra: true } },
+    { ...local, id: 'mcp:hosted:one' },
+    { ...local, familyId: 'github-ci' },
+    { ...local, observedAt: checkedAt },
+    { ...local, health: 'healthy' },
+    { ...local, freshness: 'current' },
+  ]) {
+    expect(() =>
+      readOperationsSnapshot({ ...value, feeds: [...value.feeds.slice(0, -1), bad] }),
     ).toThrow();
   }
 });

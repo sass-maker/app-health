@@ -6,12 +6,31 @@ interface LocalCiQualification {
   checkedAt: string;
   status: LocalCiStatus;
 }
+export type LocalRuntimeObservation = {
+  checkedAt: string;
+  status: 'passed' | 'failed' | 'stale' | 'unverified';
+};
+export function runtimeObservationCurrent(
+  observation: LocalRuntimeObservation,
+  now: number,
+  maximumAgeMs: number,
+): LocalRuntimeObservation {
+  const checkedAt = Date.parse(observation.checkedAt);
+  return {
+    ...observation,
+    status:
+      now - checkedAt > maximumAgeMs || checkedAt > now + 60_000 ? 'stale' : observation.status,
+  };
+}
 export function localMcpSummary(
   qualification: LocalCiQualification | undefined,
   now: number,
   maximumAgeMs: number,
+  runtime?: LocalRuntimeObservation,
 ): string {
-  const prefix = 'Device-local adapter · runtime unmeasured.';
+  const prefix = runtime
+    ? `Device-local adapter · owner device check ${runtimeObservationCurrent(runtime, now, maximumAgeMs).status}. Checked ${runtime.checkedAt}.`
+    : 'Device-local adapter · runtime unmeasured.';
   if (!qualification) return `${prefix} CI fixture qualification has not been collected.`;
   const checkedAt = Date.parse(qualification.checkedAt);
   const status =
@@ -54,6 +73,7 @@ export interface OperationsFeed {
   evidenceUrl?: string;
   maximumAgeMs?: number;
   localQualification?: LocalCiQualification;
+  localRuntime?: LocalRuntimeObservation;
 }
 export interface OperationsObservation {
   id: string;
@@ -144,6 +164,18 @@ function validLocalCiFeed(value: Record<string, unknown>): boolean {
     validLocalCi(value.localQualification)
   );
 }
+function validLocalRuntimeFeed(value: Record<string, unknown>): boolean {
+  if (value.localRuntime === undefined) return true;
+  return (
+    value.familyId === 'mcp-health' &&
+    typeof value.id === 'string' &&
+    value.id.startsWith('mcp:local:') &&
+    value.observedAt === null &&
+    value.freshness === 'missing' &&
+    value.health === 'unavailable' &&
+    validLocalCi(value.localRuntime)
+  );
+}
 function validFeed(value: unknown): value is OperationsFeed {
   return (
     record(value) &&
@@ -164,6 +196,7 @@ function validFeed(value: unknown): value is OperationsFeed {
     freshness.includes(String(value.freshness)) &&
     safeUrl(value.evidenceUrl) &&
     validLocalCiFeed(value) &&
+    validLocalRuntimeFeed(value) &&
     (value.maximumAgeMs === undefined ||
       (typeof value.maximumAgeMs === 'number' &&
         value.maximumAgeMs >= 60_000 &&
@@ -236,6 +269,7 @@ function publicFeed(feed: OperationsFeed): OperationsFeed {
     evidenceUrl,
     maximumAgeMs,
     localQualification,
+    localRuntime,
   } = feed;
   return {
     id,
@@ -252,6 +286,9 @@ function publicFeed(feed: OperationsFeed): OperationsFeed {
     limitations,
     ...(evidenceUrl ? { evidenceUrl } : {}),
     ...(maximumAgeMs ? { maximumAgeMs } : {}),
+    ...(localRuntime
+      ? { localRuntime: { checkedAt: localRuntime.checkedAt, status: localRuntime.status } }
+      : {}),
     ...(localQualification
       ? {
           localQualification: {
@@ -298,6 +335,45 @@ export function readOperationsSnapshot(value: unknown): OperationsSnapshot {
   };
 }
 
+function sourceFreshness(
+  feed: OperationsFeed,
+  timestamp: string | null,
+  maximum: number,
+  now: number,
+): OperationsFreshness {
+  if (feed.freshness === 'missing' || !timestamp) return 'missing';
+  return now - Date.parse(timestamp) > maximum || Date.parse(timestamp) > now + 300_000
+    ? 'stale'
+    : feed.freshness;
+}
+function ageLocalMcp(
+  feed: OperationsFeed,
+  now: number,
+  maximum: number,
+  observations: OperationsSnapshot['observations'],
+): OperationsFeed {
+  const localRuntime = feed.localRuntime
+    ? runtimeObservationCurrent(feed.localRuntime, now, maximum)
+    : undefined;
+  if (localRuntime?.status === 'stale') {
+    for (let index = 0; index < observations.length; index++) {
+      const observation = observations[index];
+      if (observation.feedId === feed.id && observation.scope === 'device-mcp')
+        observations[index] = {
+          ...observation,
+          status: 'unknown',
+          severity: 'info',
+          detail: 'Last owner device check failed; its observation is stale.',
+        };
+    }
+  }
+  return {
+    ...feed,
+    ...(localRuntime ? { localRuntime } : {}),
+    summary: localMcpSummary(feed.localQualification, now, maximum, localRuntime),
+  };
+}
+
 export function currentOperationsSnapshot(
   snapshot: OperationsSnapshot,
   now = Date.now(),
@@ -318,19 +394,9 @@ export function currentOperationsSnapshot(
       const maximum =
         feed.maximumAgeMs ??
         (['usage', 'deployments', 'runners'].includes(feed.familyId) ? 86_400_000 : 3_600_000);
-      const freshness =
-        feed.freshness === 'missing' || !timestamp
-          ? 'missing'
-          : now - Date.parse(timestamp) > maximum || Date.parse(timestamp) > now + 300_000
-            ? 'stale'
-            : feed.freshness;
-      if (feed.localQualification) {
-        return {
-          ...feed,
-          freshness,
-          summary: localMcpSummary(feed.localQualification, now, maximum),
-        };
-      }
+      const freshness = sourceFreshness(feed, timestamp, maximum, now);
+      if (feed.localQualification ?? feed.localRuntime)
+        return ageLocalMcp(feed, now, maximum, observations);
       if (feed.familyId === 'mcp-health' && freshness === 'stale') {
         if (!observedFeeds.has(feed.id)) {
           observations.push({

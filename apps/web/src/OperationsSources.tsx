@@ -11,10 +11,18 @@ export function dateLabel(value: string | null): string {
 export function isDeviceLocalMcp(feed: OperationsFeed): boolean {
   return feed.familyId === 'mcp-health' && feed.id.startsWith('mcp:local:');
 }
+export function currentDeviceRuntime(feed: OperationsFeed) {
+  return (
+    isDeviceLocalMcp(feed) &&
+    (feed.localRuntime?.status === 'passed' || feed.localRuntime?.status === 'failed')
+  );
+}
 function HealthBadge({ feed }: { feed: OperationsFeed }): ReactElement {
   const local = isDeviceLocalMcp(feed);
   const boundaryPassed = feed.familyId === 'mcp-health' && feed.health === 'attention';
-  const critical = !local && (feed.health === 'failing' || feed.health === 'unavailable');
+  const critical = local
+    ? feed.localRuntime?.status === 'failed'
+    : feed.health === 'failing' || feed.health === 'unavailable';
   const label = local
     ? 'device-local'
     : boundaryPassed
@@ -27,7 +35,9 @@ function HealthBadge({ feed }: { feed: OperationsFeed }): ReactElement {
       <Badge variant={critical ? 'destructive' : 'secondary'}>{label}</Badge>
       <Badge variant="outline">
         {local
-          ? 'runtime unmeasured'
+          ? feed.localRuntime
+            ? `runtime ${feed.localRuntime.status}`
+            : 'runtime unmeasured'
           : feed.freshness === 'current'
             ? 'current collection'
             : `${feed.freshness} evidence`}
@@ -64,6 +74,12 @@ function FeedRow({ feed }: { feed: OperationsFeed }): ReactElement {
           <dt className="font-medium text-foreground">Source observation</dt>
           <dd>{dateLabel(feed.observedAt)}</dd>
         </div>
+        {feed.localRuntime ? (
+          <div>
+            <dt className="font-medium text-foreground">Owner device check</dt>
+            <dd>{dateLabel(feed.localRuntime.checkedAt)} · expires after 36 hours</dd>
+          </div>
+        ) : null}
       </dl>
       <p className="break-words text-xs leading-relaxed text-muted-foreground">
         {feed.limitations}
@@ -89,6 +105,7 @@ export function SourceInventory({
           const matching = feeds.filter((feed) => feed.familyId === family.id);
           const hosted = matching.filter((feed) => !isDeviceLocalMcp(feed));
           const localCount = matching.length - hosted.length;
+          const measuredLocal = matching.filter(currentDeviceRuntime).length;
           const available = hosted.filter((feed) => feed.health !== 'unavailable').length;
           const unavailable = hosted.length - available;
           const stale = hosted.filter((feed) => feed.freshness !== 'current').length;
@@ -119,6 +136,7 @@ export function SourceInventory({
                           : 'not connected in scope'}
                   </Badge>
                   {localCount ? <span>{localCount} device-local</span> : null}
+                  {measuredLocal ? <span>{measuredLocal} device runtime measured</span> : null}
                   {unavailable ? <span>{unavailable} unavailable</span> : null}
                   {stale ? <span>{stale} stale or missing</span> : null}
                   <ChevronDown

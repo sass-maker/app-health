@@ -175,3 +175,40 @@ it('reviews the live outside list and resumes an approved connection without ter
     }),
   );
 });
+
+it('shows explicit production-only owner device consent and confirms before updating', async () => {
+  owner();
+  let enabled = false;
+  const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/v1/catalog/sync') return Response.json(status);
+    if (path.endsWith('/device-mcp-health')) {
+      enabled = JSON.parse(String(init?.body)).enabled;
+      return Response.json({ ok: true });
+    }
+    return Response.json({
+      publishers: [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          label: 'Fleet Mac',
+          approved_at: 1,
+          revoked_at: null,
+          last_attempt_at: 2,
+          last_success_at: 1,
+          last_error: null,
+          fleet_metrics_source: 'fleet-cloud',
+          fleet_metrics_enabled: false,
+          device_mcp_health_enabled: enabled,
+        },
+      ],
+    });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<CatalogPublishers />);
+  open();
+  fireEvent.click(await screen.findByRole('button', { name: 'Enable device MCP health' }));
+  expect(await screen.findByRole('button', { name: 'Disable device MCP health' })).toBeTruthy();
+  expect(enabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Disable device MCP health' }));
+  expect(await screen.findByRole('button', { name: 'Enable device MCP health' })).toBeTruthy();
+  expect(enabled).toBe(false);
+});

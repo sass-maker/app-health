@@ -8,6 +8,7 @@ import {
 import {
   CatalogPublisherEnrollmentResponseV1,
   CatalogPublisherStatusV1,
+  type DeviceMcpHealthConsent,
   projectCanonicalCatalogWithRevisions,
 } from '@app-health/contracts';
 
@@ -48,7 +49,7 @@ function validateTarget(origin: string, path: string) {
     endpoint.origin !== origin ||
     endpoint.username ||
     endpoint.password ||
-    !/^\/v1\/catalog\/publisher(?:\/(?:enroll|error|fleet-metrics))?$/.test(path)
+    !/^\/v1\/catalog\/publisher(?:\/(?:enroll|error|fleet-metrics|device-mcp-health))?$/.test(path)
   )
     throw new PublisherFailure('service_unavailable');
 }
@@ -99,6 +100,9 @@ export async function publisherRequest(
     response = await fetch(`${origin}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
+        ...(path === '/v1/catalog/publisher' && body === undefined
+          ? { 'x-app-health-device-mcp-health': 'v1' }
+          : {}),
         ...(projectionHash ? { 'if-match': `"${projectionHash}"` } : {}),
         ...(secret ? { authorization: `Bearer ${secret}` } : {}),
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
@@ -191,6 +195,7 @@ export async function publishOnce(
     recent?: string;
     verified: (key: string) => void;
     projected?: (catalog: CatalogProjection) => void;
+    deviceConsent?: (consent: DeviceMcpHealthConsent | null) => void;
   },
 ) {
   let source: Awaited<ReturnType<typeof sourceProjection>>;
@@ -225,6 +230,7 @@ export async function publishOnce(
     );
     if (status.publisher_id !== config.publisherId)
       throw new PublisherFailure('service_unavailable');
+    confirmation?.deviceConsent?.(status.device_mcp_health ?? null);
     if (status.state === 'pending') return { state: 'pending' as const, count: null };
     if (
       status.projection_hash === projectedHash &&
