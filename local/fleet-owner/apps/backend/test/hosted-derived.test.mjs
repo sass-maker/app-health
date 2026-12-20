@@ -174,6 +174,8 @@ test('blocked Medium articles share one official RSS request per author and qual
    {body:mediumFeed(firstItem+secondItem).replace('https://medium.com/@fixture?source=', 'https:medium.com/@fixture?source=')},
    {body:mediumFeed(firstItem+secondItem).replaceAll('https://medium.com/@fixture/article-', 'https://medium.com/@other/%2e%2e/@fixture/article-').replaceAll('https://medium.com/@fixture/second-', 'https:medium.com/@fixture/second-')},
    {body:mediumFeed(firstItem+secondItem).replaceAll('https://medium.com/@fixture/article-', 'https://medium.com/%40fixture/article-').replaceAll('https://medium.com/@fixture/second-', 'https://medium.com/@fixture/%73econd-')},
+   {body:mediumFeed(mediumItem(first.resultUrl,'aaaaaaaaaaaa',{link:first.resultUrl+'\u00a0'})+mediumItem(second.resultUrl,'bbbbbbbbbbbb',{guid:'https://medium.com/p/bbbbbbbbbbbb\u2003'}))},
+   {body:mediumFeed(firstItem+secondItem).replace('https://medium.com/@fixture?source=rss-fixture', 'https://medium.com/@fixture\u00a0')},
    ...['2026','Tue, 31 Feb 2026 00:00:00 GMT','10 Dec 2026 00:00:00','Fri, 10 Dec 2026 00:00:00 GMT','Thu, 10 Dec 2026 00:00:00 +2460'].map(published=>({body:mediumFeed(mediumItem(first.resultUrl,'aaaaaaaaaaaa',{published})+mediumItem(second.resultUrl,'bbbbbbbbbbbb',{published}))})),
  ];
  for(const [index,variant] of variants.entries()){
@@ -194,7 +196,7 @@ test('official Substack embed qualifies exact Note identity in actual Workerd wi
  const note={...candidate,provider:'substack',resultUrl:'https://substack.com/@fixture/note/c-123'},doc={...campaign,targets:[note]},manifestDigest=snapshotDigest(doc),embedUrl='https://substack.com/embed/c/123';
  const directory=await mkdtemp(join(tmpdir(),'app-health-campaign-embed-')),bundle=join(directory,'worker.mjs');
  await build({absWorkingDir:root,entryPoints:['apps/backend/test/fixtures/cloudflare/derived-worker.mjs'],bundle:true,format:'esm',platform:'neutral',outfile:bundle,external:['cloudflare:workers','node:*'],conditions:['workerd','worker','browser']});
- const goodEmbed=`<html><head><meta property="og:url" content="${embedUrl}"><meta name="author" content="Fixture Author"><script>/* ignored */</script></head><body><p hidden>Ignored sibling</p><div class="pencraft feedItem-fixture"><div class="feedItem-header"><a href="/@fixture/note/c-123" title="published">Dec 10</a></div><a href="${note.resultUrl}">Read note</a></div></body></html>`;
+ const goodEmbed=`<html><head><meta property="og:url" content="${embedUrl}"><meta name="author" content="Fixture Author"><script>/* ignored */</script><template><base href="https://other.example/"></template></head><body><p hidden>Ignored sibling</p><div class="pencraft feedItem-fixture"><div class="feedItem-header"><a href="/@fixture/note/c-123" title="published">Dec 10</a></div><a href="${note.resultUrl}">Read note</a></div></body></html>`;
  let body=goodEmbed,mime='text/html; charset=utf-8',embedStatus=200,htmlStatus=429,requests=[];
  const mf=new Miniflare({modules:true,modulesRoot:directory,scriptPath:bundle,compatibilityDate:'2026-07-30',compatibilityFlags:['nodejs_compat'],durableObjects:{DERIVED:{className:'DerivedFixture',useSQLite:true}},r2Buckets:['EVIDENCE','COLLECTOR_TARGETS'],bindings:{OWNER_STORE_ID:stageId,TEST_SEED:seedDigest,TEST_CATALOG:catalog,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:manifestDigest},outboundService:async request=>{
    requests.push(request.url);assert.equal(request.method,'GET');assert.equal(request.headers.get('authorization'),null);
@@ -225,6 +227,10 @@ test('official Substack embed qualifies exact Note identity in actual Workerd wi
      {body:goodEmbed.replace('<head>','<head><template>').replace('</head>','</template></head>')},
      {body:goodEmbed.replace('<html>','<html hidden>')},
      {body:goodEmbed.replace('</head>','<base href="https://other.example/">'+'</head>')},
+     {body:goodEmbed.replace('</head>','<base hidden href="https://other.example/"></head>')},
+     {body:goodEmbed.replace('<body>','<body><base href="https://other.example/">')},
+     {body:goodEmbed.replace('<body>','<body><div hidden><base href="https://other.example/"></div>')},
+     {body:goodEmbed.replace('</body>','<div class="feedItem-other"><a href="/@fixture/note/c-456" title="other">Other</a><a href="https://substack.com/@fixture/note/c-456">Other</a></div></body>')},
    ];
    for(const [index,variant] of variants.entries()){
      body=variant.body;mime=variant.mime??'text/html';embedStatus=variant.status??200;requests=[];

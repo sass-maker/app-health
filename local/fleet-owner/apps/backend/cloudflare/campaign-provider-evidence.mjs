@@ -87,7 +87,9 @@ export function parseMediumAuthorFeed(text, { signal, deadline = Infinity } = {}
     if (frame.kind === 'field') {
       const data = stack.at(-1).data;
       if (Object.hasOwn(data, frame.field)) throw unavailable();
-      data[frame.field] = frame.text.trim();
+      // URL identity uses the exact provider field text, including any
+      // whitespace or non-ASCII characters that would alter a URL.
+      data[frame.field] = frame.field === 'link' || frame.field === 'guid' ? frame.text : frame.text.trim();
     } else if (frame.kind === 'item') items.push(frame.data);
   });
   parser.write(text).close();
@@ -179,25 +181,37 @@ function excludedIdentityElement(tag, attributes, classes) {
     attributes.has('hidden') || attributes.has('inert') || attributes.get('aria-hidden')?.trim().toLowerCase() === 'true' ||
     Boolean(attributes.get('style')?.trim()) || classes.some(token => hiddenClasses.has(token));
 }
+function hasDocumentBase(html, withinBudget) {
+  const stack = [html];
+  while (stack.length) {
+    if (!withinBudget()) return true;
+    const node = stack.pop();
+    if (node.namespaceURI === htmlNamespace && node.tagName === 'base' && attributesOf(node).has('href')) return true;
+    // Active document descendants include hidden elements and foreign-object
+    // subtrees. Detached template contents are separate from childNodes.
+    for (const child of node.childNodes ?? []) stack.push(child);
+  }
+  return false;
+}
 function noteIdentity(text, candidate, path, metadataUrl, { signal, deadline }) {
   const tree = parse(text);
   const html = tree.childNodes.find(node => node.tagName === 'html');
-  if (!html) return false;
+  let visited = 0;
+  const withinBudget = () => ++visited <= 50_000 && !signal.aborted && Date.now() <= deadline;
+  if (!html || hasDocumentBase(html, withinBudget)) return false;
   const rootAttributes = attributesOf(html);
   if (excludedIdentityElement('html', rootAttributes, classesOf(rootAttributes))) return false;
   const stack = html.childNodes.filter(node => node.tagName === 'head' || node.tagName === 'body')
     .map(node => ({ node, region: node.tagName, note: null }));
   const notes = [], metadata = { url: [], author: [] };
-  let visited = 0;
   while (stack.length) {
-    if (++visited > 50_000 || signal.aborted || Date.now() > deadline) return false;
+    if (!withinBudget()) return false;
     const { node, region, note: parentNote } = stack.pop();
     if (node.namespaceURI !== htmlNamespace) continue;
     const tag = node.tagName;
     const attributes = attributesOf(node);
     const classes = classesOf(attributes);
     if (excludedIdentityElement(tag, attributes, classes)) continue;
-    if (region === 'head' && tag === 'base' && attributes.has('href')) return false;
     if (region === 'head' && tag === 'meta') {
       if (attributes.get('property') === 'og:url') metadata.url.push(attributes.get('content'));
       if (attributes.get('name') === 'author') metadata.author.push(attributes.get('content'));
@@ -217,7 +231,7 @@ function noteIdentity(text, candidate, path, metadataUrl, { signal, deadline }) 
     for (const child of node.childNodes ?? []) stack.push({ node: child, region, note });
   }
   return metadata.url.length === 1 && metadata.url[0] === metadataUrl && metadata.author.length === 1 &&
-    Boolean(metadata.author[0]?.trim()) && notes.filter(note => note.titledRelative && note.exactAbsolute).length === 1;
+    Boolean(metadata.author[0]?.trim()) && notes.length === 1 && notes[0].titledRelative && notes[0].exactAbsolute;
 }
 
 export async function publicSubstackNote(candidate, now, fetchImpl, htmlHttpStatus) {
