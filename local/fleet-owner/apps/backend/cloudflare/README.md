@@ -489,12 +489,18 @@ Only exact previously approved public artifact URLs are fetched (60 maximum,
 four concurrent, six seconds and 256 KB each, no redirects or publication).
 An exact approved Hugging Face public collection blocked by HTML authentication
 or rate limits may receive one additional anonymous request to its official
-collection metadata endpoint, with the same six-second and 256 KB bounds and
-no redirects. At most 120 requests per 60-target attempt and 240 across a
-cycle with its single allowed interrupted-attempt retry; at most four
-concurrent requests. Successful metadata must match the public collection
-slug and remains distinct from its original blocked HTML status; it supplies
-no canonical URL, backlink or indexability proof.
+collection metadata endpoint. A Medium article blocked with HTTP 403 or 429
+may use its [official author RSS feed](https://help.medium.com/hc/en-us/articles/214874118-Using-RSS-feeds-of-profiles-publications-and-topics),
+shared once per approved author per attempt. The exact published permalink,
+article GUID, title, creator and publication timestamp must qualify. A Substack
+Note blocked with HTTP 403 or 429 may use the provider's [official external Note embed](https://support.substack.com/hc/en-us/articles/25665267911572-How-do-I-embed-Substack-posts-or-notes-on-a-website)
+endpoint for its exact numeric note ID, requiring matching embed metadata and
+rendered permalink anchors. Each fallback retains the original blocked HTML
+status, uses the same six-second and 256 KB bounds, and follows no redirects.
+At most 120 requests per 60-target attempt and 240 across a cycle with its
+single allowed interrupted-attempt retry; at most four concurrent requests.
+Provider metadata, RSS and embed qualification are distinct publication
+receipts and supply no canonical URL, backlink or indexability proof.
 The private evidence-status route shows the latest receipt outcomes and retains
 last verified evidence on provider failure. Owner prefill queues a refresh,
 with a fifteen-minute minimum interval; interrupted cycles allow one retry.

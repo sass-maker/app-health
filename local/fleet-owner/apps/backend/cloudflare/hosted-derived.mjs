@@ -3,6 +3,7 @@ import { isCurrentPortfolioProject } from '../lib/dashboard-backend/domain-scope
 import { buildWeeklyReview, weeklyReviewWeek } from '../lib/dashboard-backend/weekly-review-core.mjs';
 import { validDigest } from '../lib/hosted-owner-identity.mjs';
 import { boundedBrandResponse } from './brand-http.mjs';
+import { publicMediumArticle, publicSubstackNote } from './campaign-provider-evidence.mjs';
 
 const day=86_400_000, hour=3_600_000, reportLimit=8*1024*1024;
 const utcHour=value=>Math.floor(Date.parse(value)/hour);
@@ -65,7 +66,7 @@ async function publicHuggingFaceCollection(candidate,now,fetchImpl,htmlHttpStatu
       provenance:'provider-metadata',metadataSource:'huggingface-collection-api',metadataUrl,metadataHttpStatus:response.status};
   }catch{return null;}
 }
-async function probe(candidate,now,fetchImpl){
+async function probe(candidate,now,fetchImpl,rssCache){
   if(candidate.provider==='reddit')return {...candidate,state:'unavailable',checkedAt:now,failure:'REDDIT_OAUTH_REQUIRED'};
   try{
     const signal=AbortSignal.timeout(6000),response=await fetchImpl(candidate.resultUrl,{redirect:'manual',signal,headers:{accept:'text/html','user-agent':'AppHealth/1.0 public campaign evidence'}});
@@ -75,6 +76,10 @@ async function probe(candidate,now,fetchImpl){
       if([301,302,303,307,308,401,403,429].includes(response.status)&&!response.redirected){
         const metadata=await publicHuggingFaceCollection(candidate,now,fetchImpl,response.status);
         if(metadata)return metadata;
+        if([403,429].includes(response.status)){
+          const providerEvidence=await publicMediumArticle(candidate,now,fetchImpl,response.status,rssCache)??await publicSubstackNote(candidate,now,fetchImpl,response.status);
+          if(providerEvidence)return providerEvidence;
+        }
       }
       return {...candidate,state:[401,403,429].includes(response.status)||response.status>=500?'unavailable':'not-verified',checkedAt:now,httpStatus:response.status};
     }
@@ -102,16 +107,16 @@ export async function refreshCampaigns({env,runtime,catalog,store,now,fetchImpl=
   if(!authorized())return false;
   const attempt={digest,cycleStartedAt:retry?last.cycleStartedAt:now,lastAttemptAt:now,attempts:retry?last.attempts+1:1,state:'running'};
   store.setMetadata(attemptKey,attempt,{now});
-  const priorByKey=new Map((previous?.items??[]).map(row=>[campaignIdentity(row),row])),items=[];
+  const priorByKey=new Map((previous?.items??[]).map(row=>[campaignIdentity(row),row])),items=[],rssCache=new Map();
   for(let index=0;index<targets.length;index+=4){
     if(!authorized())return false;
-    const batch=await Promise.all(targets.slice(index,index+4).map(row=>probe(row,now,fetchImpl)));
+    const batch=await Promise.all(targets.slice(index,index+4).map(row=>probe(row,now,fetchImpl,rssCache)));
     for(const row of batch){
       const prior=priorByKey.get(campaignIdentity(row));
       const matches=prior?.resultUrl===row.resultUrl&&prior.projectId===row.projectId&&(!prior.receiptDigest||prior.receiptDigest===row.receiptDigest);
       if(matches){
         const verified=prior.state==='externally-verified'?prior:prior.lastVerified;
-        if(verified){if(row.state==='externally-verified')row.firstVerifiedAt=verified.firstVerifiedAt??verified.checkedAt;else row.lastVerified=Object.fromEntries(['checkedAt','firstVerifiedAt','httpStatus','finalUrl','canonical','indexable','followState','provenance','metadataSource','metadataUrl','metadataHttpStatus'].filter(key=>verified[key]!==undefined).map(key=>[key,verified[key]]));}
+        if(verified){if(row.state==='externally-verified')row.firstVerifiedAt=verified.firstVerifiedAt??verified.checkedAt;else row.lastVerified=Object.fromEntries(['checkedAt','firstVerifiedAt','httpStatus','finalUrl','canonical','indexable','followState','provenance','metadataSource','metadataUrl','metadataHttpStatus','metadataId','publishedAt'].filter(key=>verified[key]!==undefined).map(key=>[key,verified[key]]));}
       }
       items.push(row);
     }
