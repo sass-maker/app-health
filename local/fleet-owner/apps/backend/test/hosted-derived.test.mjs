@@ -240,7 +240,7 @@ test('official Substack embed qualifies exact Note identity in actual Workerd wi
 });
 
 test('Substack Note daily budget reuses recent receipts, shares one provider request and preserves historical HTML proof',async()=>{
- const note={...candidate,provider:'substack',resultUrl:'https://substack.com/@fixture/note/c-123'},duplicate={...note,itemKey:'duplicate',itemIdentity:'duplicate'},alias={...note,itemKey:'alias',itemIdentity:'alias',resultUrl:'https://substack.com/@other/note/c-123'},article={...note,itemKey:'article',itemIdentity:'article',resultUrl:'https://substack.com/@fixture/p/published-article'},unsupported={...note,itemKey:'unsupported',itemIdentity:'unsupported',resultUrl:'https://substack.com/@fixture/note/c-0'};
+ const note={...candidate,provider:'substack',resultUrl:'https://substack.com/@fixture/note/c-123'},duplicate={...note,itemKey:'duplicate',itemIdentity:'duplicate'},alias={...note,itemKey:'alias',itemIdentity:'alias',resultUrl:'https://substack.com/@other/note/c-123'},article={...note,itemKey:'article',itemIdentity:'article',resultUrl:'https://substack.com/@fixture/p/note/'},unsupported={...note,itemKey:'unsupported',itemIdentity:'unsupported',resultUrl:'https://substack.com/@fixture/note/c-0'};
  const doc={...campaign,targets:[note,duplicate,article,unsupported,alias]},encoded=new TextEncoder().encode(JSON.stringify(doc)),embedUrl='https://substack.com/embed/c/123';
  const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
  const htmlProof={checkedAt:'2026-12-16T00:00:00Z',firstVerifiedAt:'2026-12-15T00:00:00Z',httpStatus:200,finalUrl:note.resultUrl,canonical:note.resultUrl,indexable:true,followState:'nofollow'};
@@ -259,6 +259,32 @@ test('Substack Note daily budget reuses recent receipts, shares one provider req
  assert.equal(second[4].failure,'PROVIDER_IDENTITY_UNQUALIFIED');assert.equal(second[4].metadataHttpStatus,200);assert.deepEqual(second[0].lastHtmlVerified,htmlProof);assert.equal(second[0].firstVerifiedAt,htmlProof.firstVerifiedAt);
  status=429;requests.length=0;await refresh('2026-12-20T01:00:00Z');assert.deepEqual(requests.sort(),[article.resultUrl,embedUrl].sort());const third=read()[0];assert.equal(third.state,'unavailable');assert.equal(third.lastVerified.provenance,'provider-embed');assert.equal(third.lastVerified.metadataHttpStatus,200);assert.deepEqual(third.lastHtmlVerified,htmlProof);
 });
+test('hour-23 prefill preserves the hour-24 Note due time and reports freshness from actual receipts',async()=>{
+ for(const status of [200,429]){
+   const note={...candidate,provider:'substack',resultUrl:'https://substack.com/@fixture/note/c-123'},article={...note,itemKey:'article',itemIdentity:'article',resultUrl:'https://substack.com/@fixture/p/note/'},doc={...campaign,targets:[note,article]},encoded=new TextEncoder().encode(JSON.stringify(doc)),embedUrl='https://substack.com/embed/c/123';
+   const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
+   const map=new Map(),store={getMetadata:key=>map.has(key)?{value:map.get(key)}:null,setMetadata:(key,value)=>map.set(key,value)},requests=[];
+   const body=`<html><head><meta property="og:url" content="${embedUrl}"><meta name="author" content="Author"></head><body><div class="feedItem-fixture"><a href="/@fixture/note/c-123" title="published">Date</a><a href="${note.resultUrl}">Note</a></div></body></html>`;
+   const fetchImpl=async url=>{requests.push(url);if(url===article.resultUrl)return new Response('',{status:404});assert.equal(url,embedUrl);return new Response(status===200?body:'',{status,headers:{'content-type':'text/html'}});};
+   const refresh=now=>refreshCampaigns({env,runtime:{productionSeedDigest:seedDigest},catalog,store,now,fetchImpl}),read=()=>map.get('campaign-reconciliation:portfolio'),attempt=()=>map.get('cloud:campaign-attempt');
+   await refresh('2026-12-18T00:00:00Z');assert.deepEqual(requests.sort(),[embedUrl,article.resultUrl].sort());const noteReceipt=read().items[0];
+   requests.length=0;map.set('cloud:campaign-request','2026-12-18T23:00:00Z');await refresh('2026-12-18T23:00:00Z');assert.deepEqual(requests,[article.resultUrl]);assert.deepEqual(read().items[0],noteReceipt);const articleReceipt=read().items[1];
+   const stale=campaignOperationsEvidence(read(),attempt(),'2026-12-19T00:01:00Z');assert.equal(stale.state,'stale');assert.equal(stale.observedAt,'2026-12-18T00:00:00Z');
+   requests.length=0;assert.equal(await refresh('2026-12-19T00:00:00Z'),true);assert.deepEqual(requests,[embedUrl]);assert.equal(attempt().noteOnly,true);assert.equal(attempt().cycleStartedAt,'2026-12-18T23:00:00Z');assert.equal(read().items[0].checkedAt,'2026-12-19T00:00:00Z');assert.deepEqual(read().items[1],articleReceipt);
+   const fresh=campaignOperationsEvidence(read(),attempt(),'2026-12-19T00:01:00Z');assert.equal(fresh.state,'fresh');assert.equal(fresh.observedAt,'2026-12-18T23:00:00Z');
+ }
+});
+test('later duplicate Notes share completed identity evidence beyond the original network deadline',async()=>{
+ const note={...candidate,provider:'substack',resultUrl:'https://substack.com/@fixture/note/c-123'},duplicate={...note,itemKey:'duplicate',itemIdentity:'duplicate'},alias={...note,itemKey:'alias',itemIdentity:'alias',resultUrl:'https://substack.com/@other/note/c-123'},articles=Array.from({length:7},(_,index)=>({...note,itemKey:'article-'+index,itemIdentity:'article-'+index,resultUrl:'https://substack.com/@fixture/p/article-'+index})),doc={...campaign,targets:[note,...articles,duplicate,alias]},encoded=new TextEncoder().encode(JSON.stringify(doc)),embedUrl='https://substack.com/embed/c/123';
+ const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
+ const map=new Map(),store={getMetadata:key=>map.has(key)?{value:map.get(key)}:null,setMetadata:(key,value)=>map.set(key,value)},requests=[];
+ const body=`<html><head><meta property="og:url" content="${embedUrl}"><meta name="author" content="Author"></head><body><div class="feedItem-fixture"><a href="/@fixture/note/c-123" title="published">Date</a><a href="${note.resultUrl}">Note</a></div></body></html>`;
+ const originalNow=Date.now;let clock=originalNow();
+ const fetchImpl=async url=>{requests.push(url);if(url===embedUrl)return new Response(body,{headers:{'content-type':'text/html'}});if(url===articles[3].resultUrl)clock+=7000;return new Response('',{status:404});};
+ try{Date.now=()=>clock;await refreshCampaigns({env,runtime:{productionSeedDigest:seedDigest},catalog,store,now:'2026-12-18T00:00:00Z',fetchImpl});}finally{Date.now=originalNow;}
+ const rows=map.get('campaign-reconciliation:portfolio').items;assert.equal(requests.filter(url=>url===embedUrl).length,1);assert.equal(rows[0].state,'externally-verified');assert.equal(rows[8].state,'externally-verified');assert.equal(rows[9].failure,'PROVIDER_IDENTITY_UNQUALIFIED');assert.equal(rows[9].metadataHttpStatus,200);
+});
+
 test('interrupted Substack Note attempt defers uncertain probes until next due day while retaining prior HTML history',async()=>{
  const note={...candidate,provider:'substack',resultUrl:'https://substack.com/@fixture/note/c-123'},article={...note,itemKey:'article',itemIdentity:'article',resultUrl:'https://substack.com/@fixture/p/published-article'},doc={...campaign,targets:[note,article]},encoded=new TextEncoder().encode(JSON.stringify(doc)),digest=snapshotDigest(doc);
  const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:digest,COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};

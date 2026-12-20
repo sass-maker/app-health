@@ -126,7 +126,7 @@ function previousNoteBudgets(rows){
 async function campaignProbe(candidate,prior,{now,at,fetchImpl,rssCache,noteCache,noteBudgets,uncertainUntil}){
   const note=substackNoteTarget(candidate);
   if(!note){
-    if(candidate.provider==='substack'&&/\/note\//iu.test(decodeURIComponent(new URL(candidate.resultUrl).pathname)))
+    if(candidate.provider==='substack'&&/^(?:\/@[^/]+)?\/note\//iu.test(decodeURIComponent(new URL(candidate.resultUrl).pathname)))
       return {...candidate,state:'unavailable',checkedAt:null,failure:'SUBSTACK_NOTE_TARGET_UNSUPPORTED'};
     return probe(candidate,now,fetchImpl,rssCache);
   }
@@ -144,20 +144,32 @@ export async function refreshCampaigns({env,runtime,catalog,store,now,fetchImpl=
   if(same&&at-Date.parse(last.lastAttemptAt)<15*60_000)return false;
   const retry=same&&last.state==='running'&&last.attempts<2&&at-Date.parse(last.lastAttemptAt)>=15*60_000;
   const forced=same&&date(requested)&&Date.parse(requested)>Date.parse(last.lastAttemptAt)&&at-Date.parse(last.lastAttemptAt)>=15*60_000;
-  if(same&&!retry&&!forced&&at-Date.parse(last.cycleStartedAt)<day)return false;
+  const previousItems=previous?.items??[],priorByKey=new Map(previousItems.map(row=>[campaignIdentity(row),row])),items=[];
+  const noteBudgets=previousNoteBudgets(previousItems);
+  const dailyDue=!same||!date(last.cycleStartedAt)||at-Date.parse(last.cycleStartedAt)>=day;
+  let noteOnly=retry&&last.noteOnly===true;
+  if(!dailyDue&&!retry&&!forced){
+    if(last.state!=='completed'||![...noteBudgets.values()].some(until=>until<=at))return false;
+    noteOnly=true;
+  }
   const targets=await campaignTargets(env,runtime,catalog,now);
   if(!authorized())return false;
-  const attempt={digest,cycleStartedAt:retry?last.cycleStartedAt:now,lastAttemptAt:now,attempts:retry?last.attempts+1:1,state:'running'};
+  // Same-manifest Note-only work can reuse the complete other-provider receipts.
+  // A missing prior row requires the existing full reconciliation path.
+  if(noteOnly&&targets.some(row=>!substackNoteTarget(row)&&!matchingPrior(priorByKey.get(campaignIdentity(row)),row)))noteOnly=false;
+  const attempt={digest,cycleStartedAt:retry||noteOnly?last.cycleStartedAt:now,lastAttemptAt:now,attempts:retry?last.attempts+1:1,state:'running',...(noteOnly?{noteOnly:true}:{})};
   store.setMetadata(attemptKey,attempt,{now});
-  const previousItems=previous?.items??[],priorByKey=new Map(previousItems.map(row=>[campaignIdentity(row),row])),items=[];
   // An interrupted cycle may have reached any Note, and a changed manifest
   // may have removed then restored a recent Note receipt. Wait a full day
   // for uncertain identity attempts, without additional state writes.
   const uncertainUntil=last&&(!same||last.state==='running')&&date(last.lastAttemptAt)?Date.parse(last.lastAttemptAt)+day:0;
-  const probeContext={now,at,fetchImpl,rssCache:new Map(),noteCache:new Map(),noteBudgets:previousNoteBudgets(previousItems),uncertainUntil};
+  const probeContext={now,at,fetchImpl,rssCache:new Map(),noteCache:new Map(),noteBudgets,uncertainUntil};
   for(let index=0;index<targets.length;index+=4){
     if(!authorized())return false;
-    const batch=await Promise.all(targets.slice(index,index+4).map(row=>campaignProbe(row,priorByKey.get(campaignIdentity(row)),probeContext)));
+    const batch=await Promise.all(targets.slice(index,index+4).map(row=>{
+      const prior=priorByKey.get(campaignIdentity(row));
+      return noteOnly&&!substackNoteTarget(row)?prior:campaignProbe(row,prior,probeContext);
+    }));
     for(const row of batch){
       const prior=priorByKey.get(campaignIdentity(row));
       if(row!==prior&&matchingPrior(prior,row))retainCampaignHistory(row,prior);
@@ -173,13 +185,15 @@ export function campaignOperationsEvidence(campaign,attempt,now){
   if(!campaign&&!attempt)return null;
   const counts=campaign?.counts;
   const legacySuccess=campaign?.state==='succeeded'&&!date(campaign.lastAttemptAt)&&date(campaign.lastSuccessAt);
-  const observedAt=date(campaign?.lastAttemptAt)?campaign.lastAttemptAt:legacySuccess?campaign.lastSuccessAt:null;
-  const observed=Date.parse(observedAt??''),at=Date.parse(now);
+  const completedAt=date(campaign?.lastAttemptAt)?campaign.lastAttemptAt:legacySuccess?campaign.lastSuccessAt:null;
+  const receiptTimes=(campaign?.items??[]).filter(row=>date(row.checkedAt)).map(row=>row.checkedAt);
+  const observedAt=receiptTimes.length?receiptTimes.reduce((oldest,current)=>Date.parse(current)<Date.parse(oldest)?current:oldest):completedAt;
+  const observed=Date.parse(observedAt??''),completed=Date.parse(completedAt??''),at=Date.parse(now);
   const fresh=Number.isFinite(observed)&&observed<=at+300000&&at-observed<=day;
   const base={cadence:'daily',observedAt,resultCount:Number.isSafeInteger(counts?.verified)&&counts.verified>=0?counts.verified:null};
   const valid=counts&&['candidates','verified','unavailable','notVerified'].every(key=>Number.isSafeInteger(counts[key])&&counts[key]>=0)
     &&counts.candidates===counts.verified+counts.unavailable+counts.notVerified&&counts.candidates<=60;
-  const newerAttempt=attempt?.state==='running'&&date(attempt.lastAttemptAt)&&Date.parse(attempt.lastAttemptAt)<=at+300000&&(!Number.isFinite(observed)||Date.parse(attempt.lastAttemptAt)>observed);
+  const newerAttempt=attempt?.state==='running'&&date(attempt.lastAttemptAt)&&Date.parse(attempt.lastAttemptAt)<=at+300000&&(!Number.isFinite(completed)||Date.parse(attempt.lastAttemptAt)>completed);
   if(newerAttempt){
     const running=at-Date.parse(attempt.lastAttemptAt)<15*60_000;
     const hasPriorCoverage=valid&&counts.verified+counts.notVerified>0;

@@ -502,7 +502,8 @@ page is skipped. The result reports the actual embed HTTP status and bounded
 failure reason, with the previous qualified HTML receipt separately retained.
 Current embed evidence is reused unchanged within 24 hours; an interrupted or
 changed-manifest cycle defers uncertain Notes until a full day has elapsed.
-An embed denial ends the Note check for the day. All provider requests use the
+A due Note pass preserves the other provider receipts and their original timestamps
+when an early prefill moved the full campaign cycle. An embed denial ends the Note check for the day. All provider requests use the
 same six-second and 256 KB bounds and follow no redirects.
 At most 120 requests per 60-target attempt and 240 across a cycle with its
 single allowed interrupted-attempt retry; at most four concurrent requests.

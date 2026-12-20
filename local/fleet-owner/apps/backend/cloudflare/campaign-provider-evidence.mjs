@@ -206,19 +206,19 @@ function hasDocumentBase(html, withinBudget) {
   }
   return false;
 }
-function noteIdentity(text, candidate, path, metadataUrl, { signal, deadline }) {
+function noteIdentity(text, metadataUrl, { signal, deadline }) {
   const tree = parse(text);
   const html = tree.childNodes.find(node => node.tagName === 'html');
   let visited = 0;
   const withinBudget = () => ++visited <= 50_000 && !signal.aborted && Date.now() <= deadline;
-  if (!html || hasDocumentBase(html, withinBudget)) return false;
+  if (!html || hasDocumentBase(html, withinBudget)) return null;
   const rootAttributes = attributesOf(html);
-  if (excludedIdentityElement('html', rootAttributes, classesOf(rootAttributes))) return false;
+  if (excludedIdentityElement('html', rootAttributes, classesOf(rootAttributes))) return null;
   const stack = html.childNodes.filter(node => node.tagName === 'head' || node.tagName === 'body')
     .map(node => ({ node, region: node.tagName, note: null }));
   const notes = [], metadata = { url: [], author: [] };
   while (stack.length) {
-    if (!withinBudget()) return false;
+    if (!withinBudget()) return null;
     const { node, region, note: parentNote } = stack.pop();
     if (node.namespaceURI !== htmlNamespace) continue;
     const tag = node.tagName;
@@ -233,18 +233,21 @@ function noteIdentity(text, candidate, path, metadataUrl, { signal, deadline }) 
     // The official embed uses a nested feedItem wrapper for its Note
     // header. Both anchors must belong to the same outer Note container.
     if (!note && region === 'body' && tag === 'div' && classes.some(token => /^feedItem-[A-Za-z0-9_-]{1,100}$/u.test(token))) {
-      note = { titledRelative: false, exactAbsolute: false };
+      note = { titledLinks: new Set(), links: new Set() };
       notes.push(note);
     }
     if (note && tag === 'a') {
       const href = attributes.get('href');
-      if (href === path && attributes.get('title')?.trim()) note.titledRelative = true;
-      if (href === candidate.resultUrl) note.exactAbsolute = true;
+      if (href && href.length <= 2000) {
+        note.links.add(href);
+        if (attributes.get('title')?.trim()) note.titledLinks.add(href);
+      }
     }
     for (const child of node.childNodes ?? []) stack.push({ node: child, region, note });
   }
-  return metadata.url.length === 1 && metadata.url[0] === metadataUrl && metadata.author.length === 1 &&
-    Boolean(metadata.author[0]?.trim()) && notes.length === 1 && notes[0].titledRelative && notes[0].exactAbsolute;
+  if (metadata.url.length !== 1 || metadata.url[0] !== metadataUrl || metadata.author.length !== 1 ||
+      !metadata.author[0]?.trim() || notes.length !== 1) return null;
+  return notes[0];
 }
 
 export function substackNoteTarget(candidate) {
@@ -255,19 +258,30 @@ export function substackNoteTarget(candidate) {
   return { path, noteId, metadataUrl: `https://substack.com/embed/c/${noteId}` };
 }
 
-export async function publicSubstackNote(candidate, target, now, fetchImpl, cache) {
-  const { path, noteId, metadataUrl } = target;
-  if (!cache.has(metadataUrl)) cache.set(metadataUrl, publicDocument(metadataUrl, fetchImpl, 'text/html', ['text/html']));
-  const document = await cache.get(metadataUrl);
-  const observation = { checkedAt: now, metadataSource: 'substack-note-embed', metadataUrl, metadataHttpStatus: document.status };
-  if (document.failure) return { ...observation, state: 'unavailable', failure: document.failure };
+async function loadSubstackIdentity(metadataUrl, fetchImpl) {
+  const document = await publicDocument(metadataUrl, fetchImpl, 'text/html', ['text/html']);
+  const { status } = document;
+  if (document.failure) return { status, failure: document.failure };
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(document.body);
-    if (noteIdentity(text, candidate, path, metadataUrl, document)) return { ...observation, state: 'externally-verified',
-      firstVerifiedAt: now, provenance: 'provider-embed', metadataId: noteId };
-    const failure = document.signal.aborted || Date.now() > document.deadline ? 'PROVIDER_TIMEOUT' : 'PROVIDER_IDENTITY_UNQUALIFIED';
-    return { ...observation, state: 'unavailable', failure };
+    const identity = noteIdentity(text, metadataUrl, document);
+    if (document.signal.aborted || Date.now() > document.deadline) return { status, failure: 'PROVIDER_TIMEOUT' };
+    if (identity) return { status, identity };
+    return { status, failure: 'PROVIDER_IDENTITY_UNQUALIFIED' };
   } catch {
-    return { ...observation, state: 'unavailable', failure: 'PROVIDER_BODY_UNAVAILABLE' };
+    return { status, failure: 'PROVIDER_BODY_UNAVAILABLE' };
   }
+}
+
+export async function publicSubstackNote(candidate, target, now, fetchImpl, cache) {
+  const { path, noteId, metadataUrl } = target;
+  // Cache the completed bounded identity, not the body and its expired network
+  // deadline. Later aliases share the GET while qualifying their own links.
+  if (!cache.has(metadataUrl)) cache.set(metadataUrl, loadSubstackIdentity(metadataUrl, fetchImpl));
+  const result = await cache.get(metadataUrl);
+  const observation = { checkedAt: now, metadataSource: 'substack-note-embed', metadataUrl, metadataHttpStatus: result.status };
+  if (result.failure) return { ...observation, state: 'unavailable', failure: result.failure };
+  if (!result.identity.titledLinks.has(path) || !result.identity.links.has(candidate.resultUrl))
+    return { ...observation, state: 'unavailable', failure: 'PROVIDER_IDENTITY_UNQUALIFIED' };
+  return { ...observation, state: 'externally-verified', firstVerifiedAt: now, provenance: 'provider-embed', metadataId: noteId };
 }
