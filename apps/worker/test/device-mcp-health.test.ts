@@ -77,7 +77,7 @@ beforeAll(async () => {
     'CREATE TABLE workspaces(id TEXT PRIMARY KEY,owner_id TEXT)',
     'CREATE TABLE apps(id TEXT PRIMARY KEY,archived_at INTEGER)',
     'CREATE TABLE workspace_apps(workspace_id TEXT,app_id TEXT)',
-    'CREATE TABLE current_workspace_catalog(workspace_id TEXT,catalog_id TEXT,app_id TEXT,kind TEXT,browser_visitors TEXT)',
+    'CREATE TABLE current_workspace_catalog(workspace_id TEXT,catalog_id TEXT,app_id TEXT,kind TEXT,browser_visitors TEXT,server_requests TEXT)',
     'CREATE TABLE catalog_publishers(id TEXT PRIMARY KEY,verifier_hash TEXT,workspace_id TEXT,approved_at INTEGER,revoked_at INTEGER,label TEXT,expires_at INTEGER,last_attempt_at INTEGER,last_success_at INTEGER,last_error TEXT,fleet_metrics_enabled INTEGER)',
     'CREATE TABLE workspace_portfolio_snapshots(workspace_id TEXT,projection_hash TEXT,updated_at INTEGER,projects_json TEXT)',
     await readFile(new URL('../migrations/0051_device_mcp_health.sql', import.meta.url), 'utf8'),

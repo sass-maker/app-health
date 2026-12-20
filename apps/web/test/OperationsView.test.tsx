@@ -675,3 +675,43 @@ it('keeps catalog-exempt browser usage informational and out of coverage gaps', 
   expect(screen.getByText('1 not applicable')).toBeTruthy();
   expect(screen.getByText('catalog policy')).toBeTruthy();
 });
+
+it('keeps catalog-exempt ingest out of the coverage count while showing the policy', async () => {
+  const fixture = operationsFixture();
+  fixture.families.push({
+    id: 'runtime-telemetry',
+    name: 'Runtime telemetry',
+    producer: 'App Health SDKs',
+    collector: 'Production workspace health API',
+    connected: false,
+    limitations: 'Receipt coverage',
+  });
+  fixture.feeds.push({
+    ...fixture.feeds[0],
+    id: 'runtime:app:prod',
+    familyId: 'runtime-telemetry',
+    producer: 'App Health SDKs',
+    observedAt: null,
+    freshness: 'missing',
+    health: 'unknown',
+    telemetryNotApplicable: true,
+    summary: 'Server request telemetry not applicable by catalog policy',
+  });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => previewResponse(fixture)),
+  );
+  render(<OperationsView ownerToken="owner" />);
+  await screen.findByText('Current build failed');
+  expect(screen.getByText('4 feeds checked · 2 with readable data')).toBeTruthy();
+  expect(
+    within(screen.getByLabelText('Operations totals')).getByText('Collection coverage gaps')
+      .parentElement,
+  ).toHaveTextContent('2');
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'sources 2' }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(screen.getByText('1 not applicable')).toBeTruthy();
+  expect(screen.getByText('catalog policy')).toBeTruthy();
+});
