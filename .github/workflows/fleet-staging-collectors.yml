@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/fleet-staging-collectors.yml'
       - 'local/fleet-owner/scripts/run-staging-collector.mjs'
+      - 'local/fleet-owner/scripts/mark-lighthouse-traffic.mjs'
+      - 'local/fleet-owner/scripts/check-lighthouse-fixture.mjs'
   workflow_dispatch:
     inputs:
       family:
@@ -100,15 +102,19 @@ jobs:
           CHROME_PATH="$(command -v google-chrome)"
           export CHROME_PATH PSI_SWARM_ROOT="$GITHUB_WORKSPACE/.psi-swarm-ci"
           "$CHROME_PATH" --version
-          node .psi-swarm-ci/cli/test/fixtures/trace-regression-server.mjs &
+          node --import ./local/fleet-owner/scripts/check-lighthouse-fixture.mjs .psi-swarm-ci/cli/test/fixtures/trace-regression-server.mjs &
           fixture_pid=$!
           trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
           curl --noproxy '*' --connect-timeout 2 --retry 8 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:43189/ >/dev/null
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
           import { measurePerformance } from './local/fleet-owner/scripts/run-staging-collector.mjs';
           const results = measurePerformance([{ projectId: 'fixture', url: 'http://127.0.0.1:43189/' }], process.env, { stdio: 'inherit' });
           assert.equal(results.length, 1, 'The GitHub-hosted runner must produce a complete Lighthouse batch');
+          const flags = readFileSync(join(process.env.RUNNER_TEMP, 'lighthouse-navigation.flags'), 'utf8');
+          assert.match(flags, /^1{10,}$/, 'Every Lighthouse navigation must carry the Fleet lab marker');
           for (const preset of ['desktop', 'mobile']) {
             assert.equal(results[0][preset].samples, 5);
             console.log(preset, results[0][preset]);

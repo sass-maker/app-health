@@ -518,7 +518,10 @@ describe('browser collector boundary', () => {
     await repos.publicKeys!.revokePublicKey(key!.id, Date.now());
     expect((await handleBrowserIngest(request(body), {}, repos, true))?.status).toBe(403);
   });
+  const mobileChrome =
+    'Mozilla/5.0 (Linux; Android 11; moto g power (2022)) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36';
   it.each([
+    `${mobileChrome} FleetLabBot/1.0`,
     'Googlebot/2.1 (+http://www.google.com/bot.html)',
     'Mozilla/5.0 HeadlessChrome/138.0.0.0 Safari/537.36',
   ])(
@@ -593,10 +596,17 @@ describe('browser collector boundary', () => {
       repos,
       true,
     );
+    const unmarked = await handleBrowserIngest(
+      withRequestSignals(input(), { userAgent: mobileChrome }),
+      {},
+      repos,
+      true,
+    );
+    expect(unmarked?.status).toBe(202);
     const missingAgent = await handleBrowserIngest(request(input()), {}, repos, true);
     expect(browser?.status).toBe(202);
     expect(missingAgent?.status).toBe(202);
-    expect(quota).toHaveBeenCalledTimes(2);
+    expect(quota).toHaveBeenCalledTimes(3);
   });
   it('still rejects bot requests with an invalid public key or origin', async () => {
     const repos = await fixture();
