@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, URL } from 'node:url';
 import { buildOperationsSnapshot } from './lib/operations-normalize.mjs';
+import { usageObservations } from '../local/fleet-owner/apps/backend/lib/dashboard-backend/usage-evidence-core.mjs';
+import { qualifyObservation } from '../local/fleet-owner/apps/backend/lib/dashboard-backend/measurement-contract.mjs';
 
 const now = '2026-11-07T13:00:00Z';
 const catalog = {
@@ -315,6 +317,53 @@ test('usage null is missing coverage, while a current numeric zero is an observe
   assert.match(result.feeds[1].summary, /not zero use/);
 });
 
+test('a fresh qualified empty Fleet Social ledger is informational coverage, while failed or stale evidence remains warning', () => {
+  const project = { ...catalog.projects[0], id: 'fleet-social', name: 'Fleet Social' };
+  const usageCatalog = { projects: [project] };
+  const checked = new Date(now).toISOString();
+  const window = (end) =>
+    `${new Date(Date.parse(end) - 30 * 24 * 3_600_000).toISOString()} to ${end}`;
+  const record = {
+    source: 'fleet-social.aggregate-ledger',
+    providerSource: 'Fleet Social production aggregate ledger',
+    status: 'empty',
+    count: null,
+    unit: 'users',
+    actionEvents: null,
+    observedAt: checked,
+    window: window(checked),
+    sampled: false,
+  };
+  const make = (patch = {}) => {
+    const evidence = usageObservations([project], {
+      records: { 'fleet-social': { ...record, ...patch } },
+    }).map((row) => qualifyObservation(row, now));
+    return buildOperationsSnapshot({
+      catalog: usageCatalog,
+      now,
+      siteHealth: { readiness: { generatedAt: now, projects: [{ ...project, evidence }] } },
+    });
+  };
+  const current = make();
+  assert.equal(current.feeds[0].health, 'unknown');
+  assert.equal(current.feeds[0].freshness, 'missing');
+  assert.match(current.feeds[0].summary, /no retained evidence; usage remains unknown/);
+  assert.equal(current.observations[0].severity, 'info');
+  assert.equal(current.observations[0].status, 'unknown');
+  const stale = new Date(Date.parse(now) - 25 * 3_600_000).toISOString();
+  for (const patch of [
+    { status: 'failed' },
+    { status: 'unmapped' },
+    { observedAt: stale, window: window(stale) },
+    { window: 'invalid' },
+    { providerSource: 'other provider' },
+  ]) {
+    const result = make(patch);
+    assert.equal(result.observations[0].severity, 'warning');
+    assert.equal(result.observations[0].status, 'open');
+  }
+});
+
 test('successful empty provider revenue remains a coverage gap without an actionable failure', () => {
   const source = {
     state: 'unavailable',
@@ -419,4 +468,40 @@ test('fresh retained evidence does not hide a partially failed collector run', (
   assert.ok(
     snapshot.observations.some((row) => row.feedId === feed.id && row.severity === 'error'),
   );
+});
+
+test('GEO selected root-query coverage distinguishes healthy complete, current partial and unavailable evidence', () => {
+  const make = (state, refreshState, observed) =>
+    buildOperationsSnapshot({
+      catalog,
+      now,
+      siteHealth: {
+        evidence: {
+          generatedAt: now,
+          sources: {
+            geo: {
+              state,
+              refreshState,
+              cadence: 'weekly',
+              resultCount: observed,
+              geoCoverage: { expected: 44, observed, complete: observed === 44 },
+              coverageObservedAt: observed ? now : null,
+            },
+          },
+        },
+      },
+    });
+  const complete = make('fresh', 'idle', 44);
+  assert.equal(complete.feeds[0].health, 'healthy');
+  assert.match(complete.feeds[0].summary, /44\/44 qualified queries/);
+  assert.equal(complete.observations.length, 0);
+  const partial = make('fresh', 'partial', 43);
+  assert.equal(partial.feeds[0].health, 'degraded');
+  assert.equal(partial.feeds[0].freshness, 'current');
+  assert.match(partial.feeds[0].summary, /43\/44 qualified queries/);
+  assert.equal(partial.observations[0].title, 'GEO evidence: partial query coverage');
+  assert.equal(partial.observations[0].severity, 'warning');
+  const unavailable = make('unavailable', 'unavailable', 0);
+  assert.equal(unavailable.feeds[0].health, 'unavailable');
+  assert.equal(unavailable.observations[0].severity, 'warning');
 });

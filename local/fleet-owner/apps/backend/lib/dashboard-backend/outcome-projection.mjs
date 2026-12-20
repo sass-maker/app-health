@@ -1,5 +1,6 @@
 import { PERFORMANCE_TARGET } from './performance-policy.mjs';
 import { buildEvidenceEnvelope } from './evidence-freshness.mjs';
+import { geoProviderQueryCount, knownGeoProvider, invalidGeoProvider } from '../../cloudflare/geo-provider-contract.mjs';
 
 function boundedSignal(signal, { includeSeries = false } = {}) {
   if (!signal) return null;
@@ -31,6 +32,48 @@ function geoPanelCoverageAt(rows,now = new Date().toISOString()) {
     }
   }
   return dates.length?new Date(Math.min(...dates)).toISOString():null;
+}
+
+// The selected provider is one exact root-policy publication. Retained legacy
+// panels remain in the returned rows and rootBatch history, outside its cadence.
+function currentGeoProviderEvidence(batch, rows, receipt, now = new Date().toISOString()) {
+  if (batch?.scope !== 'current-root-policy' ||
+      (!knownGeoProvider(batch.source) && batch.source !== invalidGeoProvider)) return null;
+  const absent = {
+    ...buildEvidenceEnvelope({ family: 'geo', rows: [], now, coverageObservedAt: null }),
+    state: 'unavailable', refreshState: 'unavailable',
+    geoCoverage: { expected: geoProviderQueryCount, observed: 0, complete: false },
+  };
+  if (!batch.digest || receipt?.runId !== 'geo-provider:' + batch.digest ||
+      receipt.resultCount !== batch.observations ||
+      batch.coverage?.expected !== geoProviderQueryCount || batch.coverage.observed !== batch.observations ||
+      batch.coverage.complete !== (batch.observations === geoProviderQueryCount) ||
+      receipt.state !== (batch.coverage.complete ? 'succeeded' : 'failed')) return absent;
+  const roots = rows.filter(row => row.coverage?.scope === 'root-search' &&
+    row.hostedImport?.scope === batch.scope && row.hostedImport.source === batch.source &&
+    row.hostedImport.policyDigest === batch.policyDigest && row.hostedImport.seedDigest === batch.seedDigest &&
+    row.hostedImport.date === batch.date && row.hostedImport.acceptedAt === batch.acceptedAt);
+  const queries = roots.flatMap(row => row.observations ?? []);
+  const observations = queries.filter(row => ['A', 'B', 'C'].includes(row.class));
+  if (roots.length !== batch.roots || new Set(roots.map(row => row.projectId)).size !== roots.length ||
+      queries.length !== geoProviderQueryCount || new Set(queries.map(row => row.qid)).size !== queries.length ||
+      queries.some(row => row.source !== batch.source || ![null,'A','B','C'].includes(row.class)) ||
+      observations.length !== batch.observations) return absent;
+  const dates = observations.map(row => row.observedAt).sort();
+  const oldest = dates[0] ?? null;
+  if ((dates.at(-1) ?? null) !== batch.observedAt) return absent;
+  const source = buildEvidenceEnvelope({ family: 'geo', rows: observations, receipt, now, coverageObservedAt: oldest });
+  if (source.resultCount !== observations.length) return absent;
+  const partial = observations.length > 0 && !batch.coverage.complete;
+  return {
+    ...source,
+    provenance: batch.provenance,
+    state: partial ? Date.parse(now) > Date.parse(source.freshUntil) ? 'stale' : 'fresh' : source.state,
+    refreshState: partial ? 'partial' : receipt.state === 'succeeded' ? 'idle' : receipt.state,
+    lastSuccessAt: receipt.lastSuccessAt,
+    failure: partial ? null : source.failure,
+    geoCoverage: batch.coverage,
+  };
 }
 
 export function outcomeProjection(projection, family, { receipt = null, now, latestPeriod = false, coverageObservedAt } = {}) {
@@ -114,12 +157,13 @@ export function outcomeProjection(projection, family, { receipt = null, now, lat
   } else {
     return null;
   }
-  if (family === 'geo-awareness' && projection.hostedGeo) coverageObservedAt = geoPanelCoverageAt(rows,now);
+  const selectedGeo = family === 'geo-awareness' ? currentGeoProviderEvidence(projection.hostedGeo, rows, receipt, now) : null;
+  if (family === 'geo-awareness' && projection.hostedGeo && !selectedGeo) coverageObservedAt = geoPanelCoverageAt(rows,now);
   return {
     schemaVersion: 'dashboard.owner-outcome.v1',
     generatedAt: projection.generatedAt,
     family,
-    source: { ...buildEvidenceEnvelope({ family: OUTCOME_SOURCES[family], rows, receipt, now, latestPeriod,coverageObservedAt }),
+    source: { ...(selectedGeo ?? buildEvidenceEnvelope({ family: OUTCOME_SOURCES[family], rows, receipt, now, latestPeriod,coverageObservedAt })),
       ...(family === 'geo-awareness' && projection.hostedGeo ? {rootBatch:projection.hostedGeo} : {}) },
     rows,
     ...(family === 'search' ? { indexCoverage: outcomes.indexCoverage ?? [] } : {}),

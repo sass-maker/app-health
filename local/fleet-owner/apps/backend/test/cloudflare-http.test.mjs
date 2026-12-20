@@ -1011,10 +1011,14 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const providerOutcome=await(await productionRequest('/v1/outcomes/geo-awareness')).json();
    assert.equal(providerOutcome.source.rootBatch.source,'freeserp-global');assert.equal(providerOutcome.source.rootBatch.state,'partial');
    assert.equal(providerOutcome.rows.find(row=>row.projectId===geoProviderProjects[0].id).topThree.value,null);
+   const partialGeoStatus=(await(await productionRequest('/v1/evidence-status')).json()).sources.geo;
+   assert.equal(partialGeoStatus.state,'fresh');assert.equal(partialGeoStatus.refreshState,'partial');assert.equal(partialGeoStatus.resultCount,43);
+   assert.deepEqual(partialGeoStatus.geoCoverage,{expected:44,observed:43,complete:false});
 
    await restart({...activeBindings,SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST:providerDigest,SITE_HEALTH_PRODUCTION_GEO_COLLECTIONS:'1',SITE_HEALTH_PRODUCTION_GEO_PROVIDER:'tavily-search'});
    const pending=await(await productionRequest('/v1/outcomes/geo-awareness')).json();
    assert.equal(pending.source.rootBatch.source,'tavily-search');assert.equal(pending.source.rootBatch.state,'pending');assert.equal(pending.source.rootBatch.date,null);assert.equal(pending.source.rootBatch.observations,0);assert.equal(pending.source.rootBatch.priorIndependentBatch.source,'freeserp-global');
+   assert.equal(pending.source.state,'unavailable');assert.equal(pending.source.resultCount,0);
    assert.ok(pending.rows.filter(row=>row.hostedImport?.source==='tavily-search').every(row=>row.status==='unavailable'&&row.coverage.observed===0&&row.topThree.value===null&&row.retainedProviderGeo.hostedImport.source==='freeserp-global'));
    const tavilyClaims={...geoClaims,run_id:'988'},tavilyToken=await githubToken('production','GET',geoTargetsPath,tavilyClaims);
    const tavilyAdmission=await machineRequest(production,geoTargetsPath,tavilyToken);assert.equal(tavilyAdmission.status,200);
@@ -1033,6 +1037,9 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    assert.equal(snapshotDigest(await(await productionRequest('/v1/geo-observatory/provider?source=tavily-search&date='+tavilyTargets.date)).json()),tavilyReceipt.digest);
    assert.equal(snapshotDigest(await(await productionRequest('/v1/geo-observatory?date='+geoDate)).json()),geoReceipt.digest);
    const tavilyOutcome=await(await productionRequest('/v1/outcomes/geo-awareness')).json();assert.equal(tavilyOutcome.source.rootBatch.source,'tavily-search');assert.equal(tavilyOutcome.source.rootBatch.priorIndependentBatch.source,'freeserp-global');assert.equal(tavilyOutcome.source.rootBatch.state,'fresh');
+   const completeGeoStatus=(await(await productionRequest('/v1/evidence-status')).json()).sources.geo;
+   assert.equal(completeGeoStatus.state,'fresh');assert.equal(completeGeoStatus.refreshState,'idle');assert.equal(completeGeoStatus.resultCount,44);
+   assert.deepEqual(completeGeoStatus.geoCoverage,{expected:44,observed:44,complete:true});
    await restart({...activeBindings,SITE_HEALTH_PRODUCTION_GEO_POLICY_DIGEST:providerDigest,SITE_HEALTH_PRODUCTION_GEO_COLLECTIONS:'1',SITE_HEALTH_PRODUCTION_GEO_PROVIDER:'unknown-provider'});
    assert.equal((await productionRequest('/v1/outcomes/ai-awareness')).status,200);
    const invalid=await(await productionRequest('/v1/outcomes/geo-awareness')).json();assert.equal(invalid.source.rootBatch.source,'provider-config-unavailable');assert.equal(invalid.source.rootBatch.state,'unavailable');assert.equal(invalid.source.rootBatch.observations,0);
