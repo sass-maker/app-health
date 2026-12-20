@@ -96,11 +96,19 @@ export function mergeUsageSnapshots(snapshot, previous) {
     if (internalRow(id, row) && !internalRow(id, old)) return [id, row];
     const failed = row.status === 'failed';
     const legacyUnknown = row.status === undefined && row.count === null;
-    const retainedCount=number(old?.count),retainedEvents=id==='fleet-social'&&internalRow(id,old)?number(old?.actionEvents):null;
-    const retainedLabel=retainedCount!==null?`${old.count} ${usageUnit(old.unit)??'units'}`:retainedEvents!==null?`${retainedEvents} workflow events`:null;
+    // An authoritative empty ledger is a valid current observation of no
+    // retained evidence. Keep the last measured snapshot separately so a later
+    // fetch failure can display historical evidence without inventing current use.
+    const measured=id==='fleet-social'&&old?.status==='empty'?old.lastMeasured:old;
+    const retainedCount=number(measured?.count),retainedEvents=id==='fleet-social'&&internalRow(id,measured)?number(measured?.actionEvents):null;
+    if(id==='fleet-social'&&internalRow(id,row)&&row.status==='empty'&&internalRow(id,measured)&&(retainedCount!==null||retainedEvents!==null)){
+      const lastMeasured=Object.fromEntries(['source','providerSource','count','unit','actionEvents','observedAt','window','sampled'].filter(key=>measured[key]!==undefined).map(key=>[key,measured[key]]));
+      return [id,{...row,lastMeasured}];
+    }
+    const retainedLabel=retainedCount!==null?`${measured.count} ${usageUnit(measured.unit)??'units'}`:retainedEvents!==null?`${retainedEvents} workflow events`:null;
     return [id, (failed || legacyUnknown) && retainedLabel!==null
-      ? { ...old, status: 'retained', lastAttemptAt: snapshot.observedAt,
-        gap: `${failed ? 'Refresh failed' : 'Incoming row had no numeric count'}; retained last-known ${retainedLabel} observed ${old.observedAt}. ${row.gap ?? ''}`.slice(0, 1600) }
+      ? { ...measured, status: 'retained', lastAttemptAt: snapshot.observedAt,
+        gap: `${failed ? 'Refresh failed' : 'Incoming row had no numeric count'}; retained last-known ${retainedLabel} observed ${measured.observedAt}. ${row.gap ?? ''}`.slice(0, 1600) }
       : row];
   }));
   const reportRequestDiagnostics = snapshot.reportRequestDiagnostics ??

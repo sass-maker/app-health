@@ -4,7 +4,7 @@ import { outcomeProjection } from '../lib/dashboard-backend/outcome-projection.m
 import { readRefreshReceipt, recordRefreshReceipt } from '../lib/dashboard-backend/evidence-freshness.mjs';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { readinessObservations } from '../lib/dashboard-backend/readiness.mjs';
-import { geoProvider, geoProviderBatchFormat, geoProviderSettings, tavilyProvider, tavilyRichProvider, tavilyProviderSettings, geoProviderDefinition, geoProviderPlausible, geoProviderClass, geoResultUrl, qualifyGeoProviderBatch } from '../cloudflare/geo-provider-contract.mjs';
+import { geoProvider, geoProviderBatchFormat, geoProviderSettings, tavilyProvider, tavilyRichProvider, tavilyTransferProvider, tavilyProviderSettings, geoProviderDefinition, geoProviderPlausible, geoProviderClass, geoResultUrl, qualifyGeoProviderBatch, validateGeoPublicationReceipt } from '../cloudflare/geo-provider-contract.mjs';
 import { admitGeoProvider, reserveGeoProvider, persistGeoProvider, completeGeoProvider, readGeoProviderBatch, replayGeoProvider, geoProviderStatus, recoverGeoProvider, overlayGeoProvider } from '../cloudflare/geo-provider-feed.mjs';
 import { collectGeoProvider } from '../../../scripts/run-production-geo.mjs';
 
@@ -577,4 +577,158 @@ test('brand evidence stays within each field and exact domains cannot be manufac
     assert.deepEqual(calls.filter(call => call.query === target.query).map(call => call.raw), [false, false]);
   }
   assert.equal(batch.observations.filter(row => row.class !== null).length, 42);
+});
+
+
+test('Tavily v3 verifies a sole plausible moved GitHub repository against the current public repository ID without changing rank', async () => {
+  const store = storeFixture(), bucket = bucketFixture();
+  const fixtureProjects = structuredClone(projects);
+  fixtureProjects[0].domains = ['karte.cc'];
+  fixtureProjects[0].repositoryUrl = 'https://github.com/Significant-Hobbies/karte';
+  const fixturePolicy = structuredClone(policy);
+  fixturePolicy.roots[0].rootDomain = 'karte.cc';
+  fixturePolicy.roots[0].queries[1].text = 'karte.cc';
+  const fixtureDigest = snapshotDigest(fixturePolicy);
+  const oldUrl = 'https://github.com/sarthakagrawal927/linkchat';
+  const canonicalUrl = fixtureProjects[0].repositoryUrl;
+  const repositoryId = 1173915970, oldApi = 'https://api.github.com/repos/sarthakagrawal927/linkchat', canonicalApi = 'https://api.github.com/repos/Significant-Hobbies/karte';
+  const oldLocation = 'https://api.github.com/repositories/' + repositoryId;
+  const canonical = { id: repositoryId, full_name: 'Significant-Hobbies/karte', html_url: canonicalUrl, private: false };
+  const oldManifest = admitGeoProvider(store, fixturePolicy, fixtureDigest, fixtureProjects, catalogDigest, '123:1', now, tavilyRichProvider);
+  const newManifest = admitGeoProvider(store, fixturePolicy, fixtureDigest, fixtureProjects, catalogDigest, '124:1', now, tavilyTransferProvider);
+  const evidence = (url, content = '') => ({ url, content, title: '', score: 0.9 });
+
+  async function collect(manifest, overrides = {}) {
+    const calls = [];
+    const batch = await collectGeoProvider(manifest, { apiKey: 'fixture-private-key', now: () => at, pause: async () => {}, fetcher: async (address, options) => {
+      calls.push(address);
+      if (address === 'https://api.tavily.com/search') {
+        const body = JSON.parse(options.body);
+        const target = manifest.targets.find(row => row.query === body.query);
+        assert.ok(target);
+        const results = target.query === 'karte.cc'
+          ? [evidence(overrides.oldUrl ?? oldUrl, 'Karte has a profile at karte.cc'), evidence('https://unrelated.net/other')]
+          : [evidence('https://' + target.rootDomain + '/'), evidence('https://' + target.rootDomain + '/docs')];
+        return Response.json({ query: body.query, usage: { credits: 1 }, results });
+      }
+      assert.equal(options.headers.authorization, undefined);
+      assert.equal(options.body, undefined);
+      if (address === oldApi) {
+        assert.equal(options.redirect, 'manual');
+        return new Response(null, { status: overrides.status ?? 301, headers: { location: overrides.location ?? oldLocation } });
+      }
+      assert.equal(address, canonicalApi);
+      assert.equal(options.redirect, 'error');
+      return Response.json({ ...canonical, ...overrides.canonical });
+    }});
+    return { batch, calls, row: batch.observations.find(row => row.query === 'karte.cc') };
+  }
+  const previous = await collect(oldManifest);
+  assert.equal(previous.row.class, null);
+  assert.equal(previous.calls.length, 45);
+  const current = await collect(newManifest);
+  assert.equal(current.row.class, 'B');
+  assert.equal(current.row.attempts, 2);
+  assert.equal(current.row.results[0].url, oldUrl);
+  assert.equal(current.row.results[0].rank, 1);
+  assert.equal(current.row.results[0].repositoryTransfer.repositoryId, repositoryId);
+  assert.equal(current.row.results[0].repositoryTransfer.canonicalUrl, canonicalUrl);
+  assert.equal(current.calls.filter(address => address === 'https://api.tavily.com/search').length, 45);
+  assert.deepEqual(current.calls.filter(address => address.startsWith('https://api.github.com')), [oldApi, canonicalApi]);
+  assert.doesNotMatch(JSON.stringify(current.batch), /fixture-private-key/);
+  for (const overrides of [
+    { status: 302 },
+    { location: 'https://evil.invalid/repositories/' + repositoryId },
+    { location: oldLocation + '?token=private' },
+    { canonical: { id: repositoryId + 1 } },
+    { canonical: { private: true } },
+    { canonical: { html_url: 'https://github.com/another/karte' } },
+    { canonical: { full_name: 'another/karte' } },
+    { oldUrl: oldUrl + '/issues/1' },
+    { oldUrl: oldUrl + '?token=private' },
+  ]) {
+    const invalid = await collect(newManifest, overrides);
+    assert.equal(invalid.row.class, null, JSON.stringify(overrides));
+    assert.equal(invalid.row.results[0].repositoryTransfer, undefined);
+    assert.ok(invalid.calls.length <= 47);
+  }
+  for (const change of [
+    row => row.attempts = 1,
+    row => row.repositoryIdentityRequests = 1,
+    row => row.results[0].repositoryTransfer.canonicalUrl = 'https://github.com/another/karte',
+    row => row.results[0].repositoryTransfer.redirectStatus = 302,
+    row => row.results[0].repositoryTransfer.repositoryId = 0,
+    row => row.results[0].repositoryTransfer.repositoryId = repositoryId + 1,
+    row => row.results[0].repositoryTransfer.redirectLocation = 'https://api.github.com/repositories/' + (repositoryId + 1),
+    row => row.results[0].url = 'https://github.com/other/valid-path',
+    row => row.results[0].repositoryTransfer.canonicalResponseDigest = 'invalid',
+    row => row.results[0].url = oldUrl + '/issues/1',
+    row => row.results[1].plausible = true,
+  ]) {
+    const tampered = structuredClone(current.batch);
+    change(tampered.observations.find(row => row.query === 'karte.cc'));
+    assert.throws(() => qualifyGeoProviderBatch(tampered, newManifest, now), /repository transfer evidence/);
+  }
+  async function publish(source, batch) {
+    const reserved = reserveGeoProvider(store, batch, batch.runId, identity, seed, fixtureDigest, catalogDigest, now, source);
+    await persistGeoProvider(bucket, reserved.batch, reserved.digest);
+    return completeGeoProvider(store, reserved.batch, reserved.digest, fixtureProjects, now);
+  }
+  const earlierManifest = admitGeoProvider(store, fixturePolicy, fixtureDigest, fixtureProjects, catalogDigest, '121:1', now, tavilyProvider);
+  const freeserpManifest = admitGeoProvider(store, fixturePolicy, fixtureDigest, fixtureProjects, catalogDigest, '122:1', now, geoProvider);
+  const earlier = await collect(earlierManifest);
+  await publish(tavilyProvider, earlier.batch);
+  await publish(geoProvider, { ...batchFor(freeserpManifest), policyDigest: fixtureDigest });
+  const oldReceipt = await publish(tavilyRichProvider, previous.batch);
+  const newReceipt = await publish(tavilyTransferProvider, current.batch);
+  assert.equal(oldReceipt.observations, 43);
+  assert.equal(newReceipt.observations, 44);
+  assert.equal(newReceipt.requests, 45);
+  assert.equal(newReceipt.repositoryIdentityRequests, 2);
+  assert.deepEqual(validateGeoPublicationReceipt(current.batch, newReceipt), newReceipt);
+  for (const changed of [
+    { digest: 'c'.repeat(64) }, { runId: '125:1' }, { ownerStoreId: 'production-other' },
+    { seedDigest: 'd'.repeat(64) }, { policyDigest: 'e'.repeat(64) }, { date: '2026-12-21' },
+    { observations: 43 }, { requests: 44 }, { roots: 10 }, { repositoryIdentityRequests: 1 },
+  ]) assert.throws(() => validateGeoPublicationReceipt(current.batch, { ...newReceipt, ...changed }), /Invalid GEO.*receipt/);
+  assert.equal(readRefreshReceipt(store, 'geo-tavily-v2').state, 'failed');
+  assert.equal(readRefreshReceipt(store, 'geo-tavily-v3').state, 'succeeded');
+  assert.equal(snapshotDigest(await readGeoProviderBatch(bucket, store, identity, seed, previous.batch.date, tavilyRichProvider)), oldReceipt.digest);
+  assert.equal(snapshotDigest(await readGeoProviderBatch(bucket, store, identity, seed, current.batch.date, tavilyTransferProvider)), newReceipt.digest);
+  const dashboard = overlayGeoProvider(store, { generatedAt: at, outcomes: { geoAwareness: [] } }, at, fixtureDigest, fixtureProjects, tavilyTransferProvider);
+  assert.equal(dashboard.hostedGeo.source, tavilyTransferProvider);
+  assert.equal(dashboard.hostedGeo.priorIndependentBatch.source, tavilyRichProvider);
+  assert.equal(dashboard.hostedGeo.earlierIndependentBatch.source, tavilyProvider);
+  assert.deepEqual(dashboard.hostedGeo.olderIndependentBatches.map(batch => batch.source), [geoProvider]);
+  assert.equal(dashboard.hostedGeo.coverage.complete, true);
+});
+
+
+test('Tavily v3 rejects an unbounded identity manifest before network access and bounds all eleven eligible repository lookups', async () => {
+  const manifest = admitGeoProvider(storeFixture(), policy, policyDigest, projects, catalogDigest, '126:1', now, tavilyTransferProvider);
+  const malformed = structuredClone(manifest);
+  malformed.targets.find(row => row.kind === 'brand').kind = 'exact-domain';
+  await assert.rejects(collectGeoProvider(malformed, { apiKey: 'fixture', fetcher: () => assert.fail('Invalid manifest must fail before any requests') }), /Invalid repository identity GEO target panel/);
+
+  const calls = [];
+  const batch = await collectGeoProvider(manifest, { apiKey: 'fixture', now: () => at, pause: async () => {}, fetcher: async (address, options) => {
+    calls.push(address);
+    if (address === 'https://api.tavily.com/search') {
+      const body = JSON.parse(options.body), target = manifest.targets.find(row => row.query === body.query);
+      const results = target.kind === 'exact-domain'
+        ? [{ url: 'https://github.com/legacy/' + target.product, title: target.rootDomain, content: target.rootDomain, score: 0.9 }]
+        : [{ url: 'https://' + target.rootDomain + '/', title: '', content: '', score: 0.9 }];
+      return Response.json({ query: body.query, usage: { credits: 1 }, results });
+    }
+    assert.equal(options.headers.authorization, undefined);
+    if (address.startsWith('https://api.github.com/repos/legacy/')) return new Response(null, { status: 301, headers: { location: 'https://api.github.com/repositories/123' } });
+    const target = manifest.targets.find(row => address === 'https://api.github.com/repos/fixture/' + row.product);
+    assert.ok(target);
+    return Response.json({ id: 123, full_name: 'fixture/' + target.product, html_url: target.repositoryUrl, private: false });
+  }});
+  assert.equal(calls.filter(address => address === 'https://api.tavily.com/search').length, 55);
+  assert.equal(calls.filter(address => address.startsWith('https://api.github.com')).length, 22);
+  assert.equal(batch.observations.reduce((total,row)=>total+row.repositoryIdentityRequests,0),22);
+  assert.equal(batch.observations.filter(row => row.class === 'B').length, 11);
+  assert.equal(batch.observations.filter(row => row.class === 'A').length, 33);
 });

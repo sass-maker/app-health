@@ -487,6 +487,14 @@ the hosted MCP becomes available to the owner.
 seed-qualified owner-approved campaign receipt manifest in `COLLECTOR_TARGETS`.
 Only exact previously approved public artifact URLs are fetched (60 maximum,
 four concurrent, six seconds and 256 KB each, no redirects or publication).
+An exact approved Hugging Face public collection blocked by HTML authentication
+or rate limits may receive one additional anonymous request to its official
+collection metadata endpoint, with the same six-second and 256 KB bounds and
+no redirects. At most 120 requests per 60-target attempt and 240 across a
+cycle with its single allowed interrupted-attempt retry; at most four
+concurrent requests. Successful metadata must match the public collection
+slug and remains distinct from its original blocked HTML status; it supplies
+no canonical URL, backlink or indexability proof.
 The private evidence-status route shows the latest receipt outcomes and retains
 last verified evidence on provider failure. Owner prefill queues a refresh,
 with a fifteen-minute minimum interval; interrupted cycles allow one retry.
@@ -617,9 +625,9 @@ not qualified human adoption. There is no public route or new external provider 
 
 The weekly `fleet-production-geo.yml` lane searches the exact 44 queries in the
 pinned production root policy using one explicitly selected search provider.
-Set the active owner Worker's `SITE_HEALTH_PRODUCTION_GEO_PROVIDER=tavily-search-v2`
+Set the active owner Worker's `SITE_HEALTH_PRODUCTION_GEO_PROVIDER=tavily-search-v3`
 to select the current Tavily Search qualification policy. The original
-`tavily-search` source remains independently readable. Without this setting the legacy FreeSerp Global runner
+`tavily-search` and `tavily-search-v2` series remain independently readable. Without this setting the legacy FreeSerp Global runner
 remains available. Tavily uses the protected `fleet-production` GitHub environment
 secret `TAVILY_API_KEY` only in the provider query step. It issues `fast` search
 (1 credit, excludes synthesized entity records), with 10 results, English
@@ -637,11 +645,19 @@ documented one credit per request. Any received response with an absent or unexp
 charge stops the run immediately. The dedicated free Researcher plan and 600-credit key cap prevent paid usage. Tavily's exact
 response digest and redacted ranked URLs, score and derived relevance are stored;
 underlying page capture dates are unavailable. No returned snippets or raw text
-are retained. The v2 evidence records whether raw content was requested.
+are retained. The v2 evidence records whether raw content was requested. V3 retains this evidence and can qualify
+one otherwise insufficient exact-domain result as B when the sole plausible
+GitHub repository URL is provably the current public repository under its old
+name. Two unauthenticated public GitHub API lookups at most per exact-domain
+query (22 for the whole panel) verify the permanent repository-ID redirect
+and the matching canonical repository ID. The original Tavily URL and rank
+remain unchanged and the repository ID and canonical response digest are
+retained. Lookup failure or mismatched identity remains unmeasured. No extra
+Tavily credits or other paid service are required.
 
 FreeSerp retains its prior provider-specific capture timestamps, digests and
 ranks in its original immutable index. Tavily establishes a distinct baseline;
-retained FreeSerp, original Tavily and owner-qualified web-search (Codex) panels keep their own
+retained FreeSerp, original Tavily, Tavily v2 and owner-qualified web-search (Codex) panels keep their own
 source, dates and links. A selected provider without a qualified batch has pending
 or unavailable current coverage with prior panels separately labeled. A provider
 change never rewrites previous evidence.
@@ -652,15 +668,14 @@ The exact machine paths `/_internal/fleet-collectors/geo/targets` and
 `/_internal/fleet-collectors/geo/observations` require the existing
 endpoint/method-specific GitHub OIDC verification and exact workflow identity.
 Only the current verified production seed and root policy may admit a run, once
-per UTC week per selected qualification series. The one-time v2 transition can
-create a separate baseline in the week of the original Tavily batch; neither
-series overwrites the other. The same 600-credit key cap protects the transition. The runner limits each query to ten results and two attempts,
+per UTC week per selected qualification series. A qualification version transition can create a separate baseline in the week
+of an earlier batch; each series is immutable and never overwrites another. The same 600-credit key cap protects the transition. The runner limits each query to ten results and two attempts,
 at least one second between requests and 31 seconds before a retry. A rate limit stops the run immediately; two consecutive provider errors across the entire query sequence also pause the remaining queries, which carry zero attempts. An
 unavailable or insufficiently plausible result remains unmeasured; partial
 panels expose coverage but no complete-panel percentage. Provider failure never
 silently substitutes the Main index or the previous search source. A denied retry reports failure when the weekly admission has no qualified publication.
 
-Owner `GET /v1/geo-observatory/provider` lists the selected provider receipts; `?source=freeserp-global` reads retained FreeSerp history. Adding `source=tavily-search` or `source=tavily-search-v2` to a dated request selects the corresponding Tavily series; existing date-only links continue to read FreeSerp;
+Owner `GET /v1/geo-observatory/provider` lists the selected provider receipts; `?source=freeserp-global` reads retained FreeSerp history. Adding `source=tavily-search`, `source=tavily-search-v2`, or `source=tavily-search-v3` to a dated request selects the corresponding Tavily series; existing date-only links continue to read FreeSerp;
 `GET /v1/geo-observatory/provider?date=YYYY-MM-DD` reads the immutable exact
 provider evidence. An optional seed digest addresses data in this same owner store; production reseeding follows the fresh-identity procedure above, which preserves earlier evidence under its original identity. The original owner-qualified web-search import and its
 dated readback remain separate. A provider batch cannot rewrite them.

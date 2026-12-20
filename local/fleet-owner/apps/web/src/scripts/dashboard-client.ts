@@ -484,10 +484,10 @@ const GEO_CLASS_NOTES: Record<string, string> = {
 };
 
 function independentGeoSource(source: unknown) {
-  return source === "freeserp-global" || source === "tavily-search" || source === "tavily-search-v2" || source === "provider-config-unavailable";
+  return source === "freeserp-global" || source === "tavily-search" || source === "tavily-search-v2" || source === "tavily-search-v3" || source === "provider-config-unavailable";
 }
 function geoProviderLabel(source: unknown) {
-  return source === "tavily-search-v2" ? "Tavily Search (v2)" : source === "tavily-search" ? "Tavily Search" : source === "provider-config-unavailable" ? "GEO provider configuration" : "FreeSerp Global";
+  return source === "tavily-search-v3" ? "Tavily Search (v3)" : source === "tavily-search-v2" ? "Tavily Search (v2)" : source === "tavily-search" ? "Tavily Search" : source === "provider-config-unavailable" ? "GEO provider configuration" : "FreeSerp Global";
 }
 function independentGeo(row: JsonRecord) {
   return independentGeoSource(row.hostedImport?.source);
@@ -908,7 +908,7 @@ async function renderAiAwareness() {
     if(rootBatch)rootStatus.replaceChildren(
       document.createTextNode(rootBatch.date?`${independentGeoSource(rootBatch.source)?`Latest ${geoProviderLabel(rootBatch.source)} ${rootBatch.observations===0?"attempt":"panel"}`:rootBatch.scope==="historical-policy"?"Retained previous-policy root panel":"Latest qualified root panel"} · ${rootBatch.observations}/${rootBatch.coverage.expected} queries across ${rootBatch.roots} roots · ${rootBatch.date} · ${rootBatch.state} · ${independentGeoSource(rootBatch.source)?`${geoProviderLabel(rootBatch.source)} independent-index rankings. ${independentGeoAge(rootBatch)}`:"owner-qualified live web search"} `:`${geoProviderLabel(rootBatch.source)} · ${rootBatch.state} · 0/${rootBatch.coverage.expected} queries published · No qualified batch yet. `),
       ...(rootBatch.date?[element("a",{href:geoBatchLink(rootBatch),target:"_blank",rel:"noreferrer"},["View exact batch ↗"])]:[]),
-      ...([rootBatch.priorIndependentBatch, rootBatch.earlierIndependentBatch].filter(Boolean).flatMap(batch => [document.createTextNode(` · Prior ${geoProviderLabel(batch.source)} panel ${batch.date} · `),element("a",{href:geoBatchLink(batch),target:"_blank",rel:"noreferrer"},["View prior provider batch ↗"])])),
+      ...([rootBatch.priorIndependentBatch, rootBatch.earlierIndependentBatch, ...(rootBatch.olderIndependentBatches ?? [])].filter(Boolean).flatMap(batch => [document.createTextNode(` · Prior ${geoProviderLabel(batch.source)} panel ${batch.date} · `),element("a",{href:geoBatchLink(batch),target:"_blank",rel:"noreferrer"},["View prior provider batch ↗"])])),
       ...(rootBatch.ownerRootBatch ? [document.createTextNode(" · Separate owner-qualified web-search panel "+rootBatch.ownerRootBatch.date+" · "),element("a",{href:"/api/dashboard/v1/geo-observatory?date="+encodeURIComponent(rootBatch.ownerRootBatch.date),target:"_blank",rel:"noreferrer"},["View owner-qualified batch ↗"])] : [])
     );
   }

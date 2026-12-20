@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { snapshotDigest } from '../lib/store-snapshot.mjs';
 import { buildReadinessProjection } from '../lib/dashboard-backend/readiness.mjs';
-import { campaignTargets,refreshCampaigns } from '../cloudflare/hosted-derived.mjs';
+import { campaignTargets,refreshCampaigns,campaignOperationsEvidence } from '../cloudflare/hosted-derived.mjs';
 import { buildWeeklyReview } from '../lib/dashboard-backend/weekly-review-core.mjs';
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 const project={id:'one',name:'One',lifecycle:{status:'active'},domains:['brand.example.com']},catalog={projects:[project],collections:[],catalogRevision:'c'.repeat(64)},stageId='production-derived-fixture',seedDigest='a'.repeat(64);
@@ -18,6 +18,35 @@ const campaign={format:'app-health.production-campaign-targets.v1',stageId,seedD
 const imported=buildWeeklyReview({projection:buildReadinessProjection({projects:[project],generatedAt:'2026-12-14T00:00:00Z'}),previous:{week:'2026-12-07',projects:[{id:'one',scores:{fixture:true}}]},now:'2026-12-14T00:00:00Z'});
 const bytes=Buffer.from(JSON.stringify(imported)),digest=createHash('sha256').update(bytes).digest('hex'),prefix=`weekly-reviews/${stageId}/${seedDigest}`,key=`${prefix}/imported/${imported.week}-${digest}.json`;
 const weekly={format:'app-health.production-weekly-import.v1',stageId,seedDigest,latestWeek:imported.week,latestSha256:digest,reports:[{week:imported.week,generatedAt:imported.generatedAt,sha256:digest,bytes:bytes.length,key}]},weeklyDigest=snapshotDigest(weekly);
+test('campaign source exposes recent completed partial readings, unavailable coverage, staleness and abandoned attempts separately',()=>{
+ const now='2026-12-20T10:00:00.000Z',lastAttemptAt='2026-12-20T09:00:00.000Z';
+ const campaign={state:'partial',lastAttemptAt,lastSuccessAt:'2026-12-18T09:00:00.000Z',counts:{candidates:6,verified:4,unavailable:1,notVerified:1}};
+ const completed={state:'completed',lastAttemptAt};
+ const current=campaignOperationsEvidence(campaign,completed,now);
+ assert.deepEqual([current.state,current.refreshState,current.observedAt,current.resultCount],['fresh','partial',lastAttemptAt,4]);
+ assert.deepEqual(current.campaignCounts,campaign.counts);
+ const knownMissing=campaignOperationsEvidence({...campaign,state:'succeeded',counts:{candidates:1,verified:0,unavailable:0,notVerified:1}},completed,now);
+ assert.deepEqual([knownMissing.state,knownMissing.refreshState],['fresh','partial']);
+ const unavailable=campaignOperationsEvidence({...campaign,counts:{candidates:1,verified:0,unavailable:1,notVerified:0}},completed,now);
+ assert.deepEqual([unavailable.state,unavailable.refreshState],['unavailable','unavailable']);
+ assert.equal(campaignOperationsEvidence(campaign,completed,'2026-12-21T10:00:00Z').state,'stale');
+ const legacy={state:'succeeded',lastSuccessAt:'2026-10-01T00:00:00.000Z',counts:{verified:1},items:[]};
+ const retained=campaignOperationsEvidence(legacy,null,now);
+ assert.equal(retained.state,'stale');assert.equal(retained.refreshState,'idle');assert.equal(retained.observedAt,legacy.lastSuccessAt);
+ const incompleteCurrent=campaignOperationsEvidence({...legacy,lastSuccessAt:now},null,now);
+ assert.equal(incompleteCurrent.state,'unavailable');assert.equal(incompleteCurrent.refreshState,'unavailable');
+ const running={state:'running',lastAttemptAt:'2026-12-20T09:55:00.000Z'};
+ assert.equal(campaignOperationsEvidence(campaign,running,now).refreshState,'running');
+ assert.equal(campaignOperationsEvidence(campaign,running,'2026-12-20T10:15:00Z').refreshState,'failed');
+ const first=campaignOperationsEvidence(null,running,now);
+ assert.deepEqual([first.state,first.refreshState,first.observedAt],['unavailable','running',null]);
+ assert.equal(campaignOperationsEvidence(null,running,'2026-12-20T10:15:00Z').refreshState,'failed');
+ const allUnavailable={...campaign,counts:{candidates:1,verified:0,unavailable:1,notVerified:0}};
+ const retry=campaignOperationsEvidence(allUnavailable,running,now);
+ assert.equal(retry.state,'unavailable');assert.deepEqual(retry.campaignCounts,allUnavailable.counts);
+ const oldRetry=campaignOperationsEvidence(campaign,running,'2026-12-20T10:15:00Z');
+ assert.deepEqual(oldRetry.campaignCounts,campaign.counts);
+});
 test('actual Workerd weekly baselines and campaign receipts keep qualified history and bound refresh',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'app-health-derived-')),bundle=join(directory,'worker.mjs');
  await build({absWorkingDir:root,entryPoints:['apps/backend/test/fixtures/cloudflare/derived-worker.mjs'],bundle:true,format:'esm',platform:'neutral',outfile:bundle,external:['cloudflare:workers','node:*'],conditions:['workerd','worker','browser']});
@@ -74,10 +103,63 @@ test('digest-qualified campaign targets reject encoded restricted paths and non-
 });
 
 
+test('blocked public Hugging Face collection can be verified by exact public API metadata without inventing HTML evidence',async()=>{
+ const collection={...candidate,provider:'huggingface',resultUrl:'https://huggingface.co/collections/owner/fixture-123'};
+ const doc={...campaign,targets:[collection]},encoded=new TextEncoder().encode(JSON.stringify(doc));
+ const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
+ const map=new Map(),store={getMetadata:key=>map.has(key)?{value:map.get(key)}:null,setMetadata:(key,value)=>map.set(key,value)};
+ const requests=[],metadata={slug:'owner/fixture-123',private:false,items:[{id:'fixture'}]};
+ let result=metadata;
+ const fetchImpl=async(url,init)=>{
+   requests.push(url);assert.equal(init.redirect,'manual');assert.equal(init.headers.authorization,undefined);
+   if(url===collection.resultUrl)return new Response('',{status:429});
+   assert.equal(url,'https://huggingface.co/api/collections/owner/fixture-123');return Response.json(result);
+ };
+ const refresh=now=>refreshCampaigns({env,runtime:{productionSeedDigest:seedDigest},catalog,store,now,fetchImpl});
+ await refresh('2026-12-18T00:00:00Z');
+ const proof=map.get('campaign-reconciliation:portfolio').items[0];
+ assert.deepEqual(requests,[collection.resultUrl,'https://huggingface.co/api/collections/owner/fixture-123']);
+ assert.equal(proof.state,'externally-verified');assert.equal(proof.provenance,'provider-metadata');assert.equal(proof.metadataSource,'huggingface-collection-api');
+ assert.equal(proof.httpStatus,429);assert.equal(proof.metadataHttpStatus,200);assert.equal(proof.metadataUrl,'https://huggingface.co/api/collections/owner/fixture-123');assert.equal(Object.hasOwn(proof,'finalUrl'),false);
+ for(const key of ['canonical','indexable','followState'])assert.equal(Object.hasOwn(proof,key),false);
+ for(const [index,bad] of [{...metadata,slug:'owner/other'},{...metadata,private:true},{...metadata,items:null}].entries()){
+   result=bad;await refresh(`2026-12-${19+index}T00:00:00Z`);
+   const failed=map.get('campaign-reconciliation:portfolio').items[0];
+   assert.equal(failed.state,'unavailable');assert.equal(failed.httpStatus,429);
+   assert.equal(failed.lastVerified.provenance,'provider-metadata');
+   assert.equal(failed.lastVerified.metadataSource,'huggingface-collection-api');assert.equal(failed.lastVerified.httpStatus,429);assert.equal(failed.lastVerified.metadataHttpStatus,200);assert.equal(failed.lastVerified.metadataUrl,proof.metadataUrl);
+ }
+});
 test('approved Reddit campaign proof stays unavailable without any unauthenticated outbound call',async()=>{
  const reddit={...candidate,provider:'reddit',resultUrl:'https://www.reddit.com/r/SaaS/comments/item/proof'},doc={...campaign,targets:[reddit]},encoded=new TextEncoder().encode(JSON.stringify(doc));
  const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
  const map=new Map([['campaign-reconciliation:portfolio',{lastSuccessAt:'2026-12-15T00:00:00Z',items:[{...reddit,state:'externally-verified',checkedAt:'2026-12-15T00:00:00Z',firstVerifiedAt:'2026-12-15T00:00:00Z'}]}]]),store={getMetadata:key=>map.has(key)?{value:map.get(key)}:null,setMetadata:(key,value)=>map.set(key,value)};
  let requests=0;await refreshCampaigns({env,runtime:{productionSeedDigest:seedDigest},catalog,store,now:'2026-12-18T00:00:00Z',fetchImpl:()=>{requests++;throw Error('No direct Reddit acquisition');}});
  const row=map.get('campaign-reconciliation:portfolio').items[0];assert.equal(requests,0);assert.equal(row.state,'unavailable');assert.equal(row.failure,'REDDIT_OAUTH_REQUIRED');assert.equal(row.lastVerified.firstVerifiedAt,'2026-12-15T00:00:00Z');
+});
+
+
+test('60-target campaign bounds both a blocked HTML plus metadata attempt and its single interrupted retry',async()=>{
+ const targets=Array.from({length:60},(_,index)=>({...candidate,itemKey:'item-'+index,itemIdentity:'item-'+index,provider:'huggingface',resultUrl:'https://huggingface.co/collections/owner/fixture-'+index}));
+ const doc={...campaign,targets},encoded=new TextEncoder().encode(JSON.stringify(doc));
+ const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
+ const map=new Map(),store={getMetadata:key=>map.has(key)?{value:map.get(key)}:null,setMetadata:(key,value)=>map.set(key,value)};
+ let requests=0;
+ const fetchImpl=async(url,init)=>{
+   requests++;assert.equal(init.redirect,'manual');assert.equal(init.headers.authorization,undefined);
+   const match=url.match(/^https:\/\/huggingface\.co\/api\/collections\/(owner\/fixture-\d+)$/u);
+   if(match)return Response.json({slug:match[1],private:false,items:[]});
+   assert.ok(targets.some(target=>target.resultUrl===url));
+   return new Response('',{status:429});
+ };
+ const invoke=(now,authorized)=>refreshCampaigns({env,runtime:{productionSeedDigest:seedDigest},catalog,store,now,fetchImpl,authorized});
+ assert.equal(await invoke('2026-12-20T00:00:00Z',()=>requests<120),false);
+ assert.equal(requests,120);assert.equal(map.get('cloud:campaign-attempt').attempts,1);
+ assert.equal(await invoke('2026-12-20T00:05:00Z',()=>true),false);
+ assert.equal(requests,120);
+ assert.equal(await invoke('2026-12-20T00:16:00Z',()=>true),true);
+ assert.equal(requests,240);assert.equal(map.get('cloud:campaign-attempt').attempts,2);
+ assert.equal(map.get('campaign-reconciliation:portfolio').counts.verified,60);
+ assert.equal(await invoke('2026-12-20T00:32:00Z',()=>true),false);
+ assert.equal(requests,240);
 });

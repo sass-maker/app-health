@@ -315,6 +315,83 @@ test('usage null is missing coverage, while a current numeric zero is an observe
   assert.match(result.feeds[1].summary, /not zero use/);
 });
 
+test('successful empty provider revenue remains a coverage gap without an actionable failure', () => {
+  const source = {
+    state: 'unavailable',
+    refreshState: 'succeeded',
+    noQualifiedSources: true,
+    cadence: 'daily',
+    observedAt: null,
+    resultCount: 0,
+  };
+  const make = (patch = {}) =>
+    buildOperationsSnapshot({
+      catalog,
+      now,
+      siteHealth: {
+        evidence: { generatedAt: now, sources: { 'provider-revenue': { ...source, ...patch } } },
+      },
+    });
+  const snapshot = make();
+  assert.equal(snapshot.feeds[0].health, 'unavailable');
+  assert.equal(snapshot.feeds[0].freshness, 'missing');
+  assert.match(snapshot.feeds[0].summary, /successful refresh.*unknown/);
+  assert.equal(snapshot.observations[0].severity, 'info');
+  assert.equal(snapshot.observations[0].status, 'unknown');
+  const failed = make({ refreshState: 'failed' });
+  assert.equal(failed.feeds[0].health, 'failing');
+  assert.equal(failed.observations[0].severity, 'error');
+  const stale = make({ state: 'stale', refreshState: 'idle' });
+  assert.equal(stale.observations[0].severity, 'warning');
+});
+
+test('partial campaign verification is current degraded evidence, while legacy AI access remains informational only for its exact missing-provider code', () => {
+  const sources = {
+    campaigns: {
+      state: 'fresh',
+      refreshState: 'partial',
+      cadence: 'daily',
+      observedAt: now,
+      resultCount: 29,
+      campaignCounts: { candidates: 35, verified: 29, unavailable: 6, notVerified: 0 },
+    },
+    ai: {
+      state: 'unavailable',
+      refreshState: 'unavailable',
+      failure: { message: 'AI_PROVIDER_CONNECTION_REQUIRED' },
+      cadence: 'weekly',
+      observedAt: '2026-09-05T00:00:00Z',
+      resultCount: 6,
+    },
+  };
+  const make = () =>
+    buildOperationsSnapshot({
+      catalog,
+      now,
+      siteHealth: { evidence: { generatedAt: now, sources } },
+    });
+  const snapshot = make();
+  assert.deepEqual(
+    snapshot.feeds.map((row) => [row.health, row.freshness]),
+    [
+      ['degraded', 'current'],
+      ['unavailable', 'stale'],
+    ],
+  );
+  assert.match(snapshot.feeds[0].summary, /29 verified.*6 unavailable.*0 not verified/);
+  assert.deepEqual(
+    snapshot.observations.map((row) => row.severity),
+    ['warning', 'info'],
+  );
+  sources.campaigns.state = 'stale';
+  sources.ai.failure.message = 'REFRESH_FAILED';
+  const stale = make();
+  assert.equal(stale.feeds[0].freshness, 'stale');
+  assert.equal(stale.observations[1].severity, 'warning');
+  sources.campaigns.refreshState = 'failed';
+  assert.equal(make().observations[0].severity, 'error');
+});
+
 test('fresh retained evidence does not hide a partially failed collector run', () => {
   const snapshot = buildOperationsSnapshot({
     catalog,

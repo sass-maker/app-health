@@ -47,12 +47,34 @@ export async function campaignTargets(env,runtime,catalog,now){
   });
 }
 function safeLink(value,base){if(typeof value!=='string'||!value.trim())return null;try{const url=new URL(value,base);return url.protocol==='https:'&&!url.username&&!url.password&&!url.port?url:null;}catch{return null;}}
+async function publicHuggingFaceCollection(candidate,now,fetchImpl,htmlHttpStatus){
+  if(candidate.provider!=='huggingface')return null;
+  const path=new URL(candidate.resultUrl).pathname;
+  const collection=path.match(/^\/collections\/([a-zA-Z0-9_-]{1,96})\/([a-zA-Z0-9_-]{1,180})$/u);
+  if(!collection)return null;
+  try{
+    const slug=collection.slice(1).join('/'),signal=AbortSignal.timeout(6000),metadataUrl=`https://huggingface.co/api/collections/${slug}`;
+    const response=await fetchImpl(metadataUrl,{redirect:'manual',signal,headers:{accept:'application/json','user-agent':'AppHealth/1.0 public campaign metadata'}});
+    if(response.status!==200||response.redirected||response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json'){
+      void response.body?.cancel().catch(()=>{});return null;
+    }
+    const body=await boundedBrandResponse(response,256_000,signal);
+    const metadata=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));
+    if(metadata?.slug!==slug||metadata.private!==false||!Array.isArray(metadata.items))return null;
+    return {...candidate,state:'externally-verified',checkedAt:now,firstVerifiedAt:now,httpStatus:htmlHttpStatus,
+      provenance:'provider-metadata',metadataSource:'huggingface-collection-api',metadataUrl,metadataHttpStatus:response.status};
+  }catch{return null;}
+}
 async function probe(candidate,now,fetchImpl){
   if(candidate.provider==='reddit')return {...candidate,state:'unavailable',checkedAt:now,failure:'REDDIT_OAUTH_REQUIRED'};
   try{
     const signal=AbortSignal.timeout(6000),response=await fetchImpl(candidate.resultUrl,{redirect:'manual',signal,headers:{accept:'text/html','user-agent':'AppHealth/1.0 public campaign evidence'}});
     if(response.status!==200||response.redirected||response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='text/html'){
       void response.body?.cancel().catch(()=>{});
+      if([401,403,429].includes(response.status)&&!response.redirected){
+        const metadata=await publicHuggingFaceCollection(candidate,now,fetchImpl,response.status);
+        if(metadata)return metadata;
+      }
       return {...candidate,state:[401,403,429].includes(response.status)||response.status>=500?'unavailable':'not-verified',checkedAt:now,httpStatus:response.status};
     }
     const body=await boundedBrandResponse(response,256_000,signal);
@@ -88,7 +110,7 @@ export async function refreshCampaigns({env,runtime,catalog,store,now,fetchImpl=
       const matches=prior?.resultUrl===row.resultUrl&&prior.projectId===row.projectId&&(!prior.receiptDigest||prior.receiptDigest===row.receiptDigest);
       if(matches){
         const verified=prior.state==='externally-verified'?prior:prior.lastVerified;
-        if(verified){if(row.state==='externally-verified')row.firstVerifiedAt=verified.firstVerifiedAt??verified.checkedAt;else row.lastVerified=Object.fromEntries(['checkedAt','firstVerifiedAt','httpStatus','finalUrl','canonical','indexable','followState'].filter(key=>verified[key]!==undefined).map(key=>[key,verified[key]]));}
+        if(verified){if(row.state==='externally-verified')row.firstVerifiedAt=verified.firstVerifiedAt??verified.checkedAt;else row.lastVerified=Object.fromEntries(['checkedAt','firstVerifiedAt','httpStatus','finalUrl','canonical','indexable','followState','provenance','metadataSource','metadataUrl','metadataHttpStatus'].filter(key=>verified[key]!==undefined).map(key=>[key,verified[key]]));}
       }
       items.push(row);
     }
@@ -97,6 +119,29 @@ export async function refreshCampaigns({env,runtime,catalog,store,now,fetchImpl=
   const counts={candidates:items.length,verified:items.filter(row=>row.state==='externally-verified').length,unavailable:items.filter(row=>row.state==='unavailable').length,notVerified:items.filter(row=>row.state==='not-verified').length};
   const value={schemaVersion:'site-health.campaign-reconciliation.v1',state:counts.unavailable?'partial':'succeeded',lastAttemptAt:now,lastSuccessAt:counts.unavailable?previous?.lastSuccessAt??null:now,counts,items};
   store.setMetadata(campaignKey,value,{now});store.setMetadata(attemptKey,{...attempt,state:'completed'},{now});return true;
+}
+export function campaignOperationsEvidence(campaign,attempt,now){
+  if(!campaign&&!attempt)return null;
+  const counts=campaign?.counts;
+  const legacySuccess=campaign?.state==='succeeded'&&!date(campaign.lastAttemptAt)&&date(campaign.lastSuccessAt);
+  const observedAt=date(campaign?.lastAttemptAt)?campaign.lastAttemptAt:legacySuccess?campaign.lastSuccessAt:null;
+  const observed=Date.parse(observedAt??''),at=Date.parse(now);
+  const fresh=Number.isFinite(observed)&&observed<=at+300000&&at-observed<=day;
+  const base={cadence:'daily',observedAt,resultCount:Number.isSafeInteger(counts?.verified)&&counts.verified>=0?counts.verified:null};
+  const valid=counts&&['candidates','verified','unavailable','notVerified'].every(key=>Number.isSafeInteger(counts[key])&&counts[key]>=0)
+    &&counts.candidates===counts.verified+counts.unavailable+counts.notVerified&&counts.candidates<=60;
+  const newerAttempt=attempt?.state==='running'&&date(attempt.lastAttemptAt)&&Date.parse(attempt.lastAttemptAt)<=at+300000&&(!Number.isFinite(observed)||Date.parse(attempt.lastAttemptAt)>observed);
+  if(newerAttempt){
+    const running=at-Date.parse(attempt.lastAttemptAt)<15*60_000;
+    const hasPriorCoverage=valid&&counts.verified+counts.notVerified>0;
+    return {...base,state:hasPriorCoverage?(fresh?'fresh':'stale'):'unavailable',refreshState:running?'running':'failed',
+      ...(valid?{campaignCounts:counts}:{}),...(running?{}:{failure:{code:'CAMPAIGN_REFRESH_ABANDONED'}})};
+  }
+  if(legacySuccess&&!valid&&!fresh&&observed<=at)return {...base,state:'stale',refreshState:'idle'};
+  if(!valid||!['partial','succeeded'].includes(campaign?.state)||counts.verified+counts.notVerified===0)
+    return {...base,state:'unavailable',refreshState:'unavailable',...(valid?{campaignCounts:counts}:{})};
+  const partial=counts.unavailable>0||counts.notVerified>0;
+  return {...base,state:fresh?'fresh':'stale',refreshState:partial?'partial':'idle',campaignCounts:counts};
 }
 const weeklyPublishedKey=week=>`cloud:weekly-review-published:${week}`;
 function weeklyPrefix(env,runtime){return `weekly-reviews/${env.OWNER_STORE_ID}/${runtime.productionSeedDigest}`;}

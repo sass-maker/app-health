@@ -11,6 +11,7 @@ const browser={id:'browser-fixture',name:'Browser Fixture',lifecycle:{status:'ac
 const source='fleet-social.aggregate-ledger';
 const available={format:'app-health.fleet-social.aggregate.v1',source,status:'available',reason:'measured',count:3,unit:'users',actionEvents:8,observedAt:today,windowStart:start,windowEnd:today,window:`${start} to ${today}`,sampled:false,gap:'Distinct account and retained workflow-event proxy; human adoption remains unqualified.'};
 const missing={...available,status:'unavailable',reason:'no-retained-evidence',count:null,actionEvents:0};
+const failedSource={...missing,reason:'source-unavailable',actionEvents:null};
 const old={source,status:'available',count:7,actionEvents:11,unit:'users',observedAt:'2026-10-29T16:00:00.000Z',window:'2026-09-29T16:00:00.000Z to 2026-10-29T16:00:00.000Z'};
 const unavailable=()=>{throw Error('No browser provider call expected');};
 function collect(projects,read,env={},fetcher=unavailable) {
@@ -49,8 +50,34 @@ test('a credential-free mixed portfolio can continue earlier browser-only batche
  assert.equal(snapshot.records[browser.id].status,'failed');
  await assert.rejects(collectHttpBatch({...options,tokenlessUsagePortfolio:true,env:{OWNER_STORE_ID:'staging-fixture',SITE_HEALTH_WRITER_ROLE:'staging'}}),/read token binding unavailable/);
 });
+test('a qualified empty workflow ledger remains unknown usage without failing a collector publication',async()=>{
+ const {snapshot}=await collect([social],async()=>missing);
+ const row=snapshot.records[social.id];
+ assert.deepEqual([row.status,row.count,row.actionEvents,row.observedAt,row.window],['empty',null,null,today,missing.window]);
+ assert.match(row.gap,/activity is unknown/);
+ assert.ok(usageObservations([social],snapshot).every(item=>item.value===null&&item.status==='empty'));
+ const map=new Map(),meta=new Map(),bucket={put:async(key,body)=>map.set(key,body),get:async key=>map.has(key)?{size:Buffer.byteLength(map.get(key)),json:async()=>JSON.parse(map.get(key))}:null};
+ const store={getMetadata:key=>meta.has(key)?{value:meta.get(key)}:null,setMetadata:(key,value)=>meta.set(key,value)};
+ const publication=await prepareBatchPublication({store,bucket,job:{family:'usage',targets:[social.id]},batch:{family:'usage',snapshot},now:today});
+ assert.equal(publication.failures,0);assert.equal(publication.count,1);
+ store.setMetadata('cloud:source:usage',publication.reference);
+ const observed=await httpReadinessObservations(store,bucket,[social],usageObservations([social],{records:{[social.id]:old}}));
+ assert.ok(observed.every(item=>item.status==='empty'&&item.value===null&&item.observedAt===today));
+});
+test('measured ledger history survives one or several empty windows and later genuine failure',async()=>{
+ const measured={schemaVersion:1,observedAt:old.observedAt,records:{[social.id]:old}};
+ const empty=await collect([social],async()=>missing),first=mergeUsageSnapshots(empty.snapshot,measured);
+ assert.equal(first.records[social.id].status,'empty');assert.equal(first.records[social.id].count,null);
+ assert.equal(first.records[social.id].lastMeasured.count,7);
+ const twice=mergeUsageSnapshots(empty.snapshot,first);
+ assert.equal(twice.records[social.id].lastMeasured.observedAt,old.observedAt);
+ const failed=mergeUsageSnapshots((await collect([social],async()=>failedSource)).snapshot,twice);
+ assert.equal(failed.records[social.id].status,'retained');assert.equal(failed.records[social.id].count,7);
+ assert.equal(failed.records[social.id].observedAt,old.observedAt);
+ assert.ok(usageObservations([social],failed).every(item=>item.value===null&&item.status==='retained'));
+});
 test('unavailable, disabled, invalid, missing and stale aggregates remain same-source failed evidence, not measured zero',async()=>{
- const badRows=[missing,{...missing,reason:'disabled',actionEvents:null},{...missing,reason:'scan-limit-exceeded',actionEvents:null},
+ const badRows=[failedSource,{...missing,reason:'disabled',actionEvents:null},{...missing,reason:'scan-limit-exceeded',actionEvents:null},
   {...available,count:0,actionEvents:0},{...available,actionEvents:2},{...available,unit:'devices'},{...available,sampled:true},
   {...available,windowStart:today},{...available,observedAt:'2026-12-18T15:40:00.000Z'},
   {...available,source:'other.aggregate'},{...available,format:'invalid'},{...available,unexpected:'private'},
@@ -70,7 +97,7 @@ test('named aggregate publication retains old seeded source on first failure, th
  const map=new Map(),meta=new Map(),bucket={put:async(key,body)=>map.set(key,body),get:async key=>map.has(key)?{size:Buffer.byteLength(map.get(key)),json:async()=>JSON.parse(map.get(key))}:null};
  const store={getMetadata:key=>meta.has(key)?{value:meta.get(key)}:null,setMetadata:(key,value)=>meta.set(key,value)};
  const seeded=usageObservations([social],{records:{[social.id]:old}});
- const failed=await collect([social],async()=>missing);
+ const failed=await collect([social],async()=>failedSource);
  const job={family:'usage',targets:[social.id]};
  const publication=await prepareBatchPublication({store,bucket,job,batch:failed,now:today});
  store.setMetadata('cloud:source:usage',publication.reference);
@@ -95,7 +122,7 @@ test('canonical ledger supersedes only live browser proxies and survives missing
  const projectRows=async()=> (await httpReadinessObservations(store,bucket,[social,browser],seeded)).filter(row=>row.projectId===social.id);
  assert.deepEqual((await projectRows()).map(row=>[row.id,row.source,row.value]),[['monthly-local-proxy',source,3],['high-intent-events',source,8]]);
  assert.deepEqual((await httpReadinessObservations(store,bucket,[social,browser],seeded)).filter(row=>row.projectId===browser.id),seeded.filter(row=>row.projectId===browser.id));
- const failed=await collect([social],async()=>missing),failedPublication=await prepareBatchPublication({store,bucket,job:{...job,runId:'failed'},batch:failed,now:today});
+ const failed=await collect([social],async()=>failedSource),failedPublication=await prepareBatchPublication({store,bucket,job:{...job,runId:'failed'},batch:failed,now:today});
  commitBatchPublication({store,database,job:{...job,runId:'failed'},publication:failedPublication,now:today});
  assert.ok((await projectRows()).every(row=>row.source===source&&row.status==='retained'&&row.value===null));
  const key=`evidence/usage/${failedPublication.reference.digest}.json`;

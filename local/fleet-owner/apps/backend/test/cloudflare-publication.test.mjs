@@ -16,7 +16,7 @@ async function harness({projects=[project('fixture')],role='active',token=true,s
  const root=await mkdtemp(join(tmpdir(),'site-health-publication-')),bundle=join(root,'worker.mjs');
  await build({entryPoints:['apps/backend/test/fixtures/cloudflare/worker.mjs'],bundle:true,format:'esm',platform:'neutral',target:'es2024',outfile:bundle,external:['cloudflare:workers','node:*'],loader:{'.sql':'text'},conditions:['workerd','worker','browser']});
  const keys=await generateKeyPair('RS256'),jwk=await exportJWK(keys.publicKey);jwk.kid='fixture';
- const state={clock:new Date().toISOString(),fail:new Set(),visitors:0,hold:null,requests:[],claritySessions:9,redirect:false};
+ const state={clock:new Date().toISOString(),fail:new Set(),visitors:0,hold:null,requests:[],claritySessions:9,redirect:false,emptyRevenue:false};
  const bindings={SITE_HEALTH_WRITER_ROLE:role,SITE_HEALTH_PUBLIC_ORIGIN:origin,ACCESS_TEAM_DOMAIN:issuer,ACCESS_AUD:'audience',ACCESS_OWNER_EMAIL:'owner@fixture.example',OWNER_STORE_ID:'fixture'};
  if(production)Object.assign(bindings,{OWNER_STORE_ID:'production-publication-fixture',SITE_HEALTH_PRODUCTION_SEED_DIGEST:'a'.repeat(64),SITE_HEALTH_PRODUCTION_ACTIVATION_DIGEST:'b'.repeat(64),TEST_FLEET_SOCIAL_USAGE:'1'});
  if(spendAnalytics)bindings.TEST_SPEND_ANALYTICS='1';
@@ -42,7 +42,7 @@ async function harness({projects=[project('fixture')],role='active',token=true,s
    if(url.pathname==='/v1/analytics/report')return Response.json({from:start,to:end,sampled:false,source:'local',sessions:2,audience:{visitors:state.visitors},events:[{count:3}]});
    assert.equal(url.pathname,'/v1/analytics/provider-revenue');
    const total={provider:'stripe',account_id:'synthetic',mode:'live',currency:'USD',gross_minor:10,refunds_minor:0,net_minor:10,payments:1,refunds:0,attributed_payments:1,pending_refunds:0,pending_refunds_minor:0};
-   return Response.json({schema_version:1,basis:'provider_object_created',source:'local',from:Number(url.searchParams.get('from')),to:Number(url.searchParams.get('to')),breakdown:'source',totals:[total],dimensions:[],coverage_note:'Synthetic aggregate',unresolved:[],diagnostics_truncated:false});
+   return Response.json({schema_version:1,basis:'provider_object_created',source:'local',from:Number(url.searchParams.get('from')),to:Number(url.searchParams.get('to')),breakdown:'source',totals:state.emptyRevenue?[]:[total],dimensions:[],coverage_note:'Synthetic aggregate',unresolved:[],diagnostics_truncated:false});
  }};
  let mf=new Miniflare(options);
  const auth=await new SignJWT({email:'owner@fixture.example'}).setProtectedHeader({alg:'RS256',kid:'fixture'}).setSubject('owner').setIssuer(issuer).setAudience('audience').setIssuedAt().setExpirationTime('10m').sign(keys.privateKey);
@@ -153,6 +153,23 @@ test('actual dashboard polling completes queued durable HTTP batches and publish
    await f.bucket.put(`evidence/dashboard/${f.manifest.dashboard.digest}.json`,'{}');
    for(const path of ['/v1/ui-library','/v1/capabilities','/v1/spend','/v1/projects/project-0/clarity'])assert.equal((await f.api(path)).status,200,path);
    assert.equal((await f.api('/v1/outcomes/search')).status,503);
+ }finally{await f.close();}
+});
+test('a successful empty portfolio revenue refresh is informational in production operations; later failure stays actionable',async()=>{
+ const projects=[project('alpha'),project('beta')],f=await harness({projects,production:true});
+ try{
+   f.state.emptyRevenue=true;
+   const run=await f.api('/v1/metric-runs',{family:'provider-revenue',scope:'portfolio'});
+   assert.equal((await f.wait(run.body.runId)).state,'succeeded');
+   const observe=async()=>{const ops=await f.rpc('fleetOperations',projects.map(({id})=>({id,kind:'web'})));return {feed:ops.feeds.find(row=>row.id==='collector:provider-revenue'),finding:ops.observations.find(row=>row.feedId==='collector:provider-revenue')};};
+   const empty=await observe();
+   assert.equal(empty.feed.health,'unavailable');assert.match(empty.feed.summary,/successful refresh.*unknown/);assert.equal(empty.finding.severity,'info');
+   const view=(await f.api('/v1/readiness')).body.projects;
+   assert.ok(view.every(project=>project.evidence.some(row=>row.source==='app-health.provider-revenue'&&row.status==='empty'&&row.value===null)));
+   await f.clock(new Date(Date.parse(f.state.clock)+3600000).toISOString());f.state.fail.add('alpha');
+   const failed=await f.api('/v1/metric-runs',{family:'provider-revenue',scope:'portfolio'});
+   assert.equal((await f.wait(failed.body.runId)).state,'failed');
+   const failure=await observe();assert.equal(failure.feed.health,'failing');assert.equal(failure.finding.severity,'error');
  }finally{await f.close();}
 });
 test('first project HTTP refresh preserves untouched seeded projects and distinguishes failed attempts',async()=>{
