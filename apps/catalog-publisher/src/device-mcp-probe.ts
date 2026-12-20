@@ -184,6 +184,10 @@ async function command(entry: Entry, home: string, fleetRoot: string) {
       PYTHONNOUSERSITE: '1',
       LANG: 'en_US.UTF-8',
     };
+    // macOS framework Python uses PYTHONEXECUTABLE for venv discovery, even
+    // under isolated mode. Supply only the locally approved invocation path.
+    if (entry.adapter !== 'daddyrad' && process.platform === 'darwin')
+      env.PYTHONEXECUTABLE = entry.executable;
     // Execute the approved target itself. Preserve the original argv[0] for
     // Python venv discovery without relying on the alias during spawn.
     const config: Command = {

@@ -408,12 +408,14 @@ export async function handleFleetOperations(
     )
       throw Error('Operations catalog mismatch');
     stripUpstreamDeviceRuntime(snapshot, now);
-    if (request.headers.get('x-app-health-operations-aging') === 'v1') {
+    const supportsAging = request.headers.get('x-app-health-operations-aging') === 'v1';
+    if (supportsAging || request.headers.get('x-app-health-device-mcp-health') === 'v1') {
       const deviceReport = await readDeviceMcpHealth(db, owner.workspaceId, owner.id).catch(
         () => null,
       );
       appendLocalRuntime(snapshot, deviceReport, now);
-    } else {
+    }
+    if (!supportsAging) {
       snapshot.feeds = snapshot.feeds.map((feed) =>
         feed.qualifiedEmptyUsage ? expireQualifiedEmptyUsage(feed, snapshot.observations) : feed,
       );

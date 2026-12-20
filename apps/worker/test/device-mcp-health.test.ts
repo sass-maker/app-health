@@ -254,10 +254,21 @@ test('Operations attaches only consented D1 runtime to capable clients and degra
   await db
     .prepare("INSERT INTO current_workspace_catalog VALUES ('fleet','fleet-social','c','product')")
     .run();
-  const read = async (clock = now, capable = true, storage = db) => {
+  const read = async (
+    clock = now,
+    capability: 'both' | 'aging' | 'device' | 'none' = 'both',
+    storage = db,
+  ) => {
     const response = await handleFleetOperations(
       new Request('https://app.example.com/v1/workspace/operations', {
-        headers: capable ? { 'x-app-health-operations-aging': 'v1' } : {},
+        headers: {
+          ...(capability === 'both' || capability === 'aging'
+            ? { 'x-app-health-operations-aging': 'v1' }
+            : {}),
+          ...(capability === 'both' || capability === 'device'
+            ? { 'x-app-health-device-mcp-health': 'v1' }
+            : {}),
+        },
       }),
       storage,
       owner,
@@ -295,7 +306,7 @@ test('Operations attaches only consented D1 runtime to capable clients and degra
   expect(
     capable.observations.find((row) => row.id === 'usage:fleet-social:finding')?.severity,
   ).toBe('info');
-  const legacy = await read(now, false);
+  const legacy = await read(now, 'none');
   expectUnmeasured(legacy);
   expect(legacy.feeds.find((row) => row.id === 'usage:fleet-social')).not.toHaveProperty(
     'qualifiedEmptyUsage',
@@ -333,6 +344,19 @@ test('Operations attaches only consented D1 runtime to capable clients and degra
       severity: 'warning',
     }),
   ]);
+  for (const capability of ['aging', 'device'] as const) {
+    const mixed = await read(now, capability);
+    expect(mixed.observations.filter((row) => row.scope === 'device-mcp')).toEqual(
+      failed.observations.filter((row) => row.scope === 'device-mcp'),
+    );
+    const usage = mixed.observations.find((row) => row.id === 'usage:fleet-social:finding');
+    expect(usage?.severity).toBe(capability === 'aging' ? 'info' : 'warning');
+  }
+  const noCapability = await read(now, 'none');
+  expectUnmeasured(noCapability);
+  expect(
+    noCapability.observations.find((row) => row.id === 'usage:fleet-social:finding')?.severity,
+  ).toBe('warning');
   const unavailable = {
     prepare(query: string) {
       if (query.includes('FROM workspace_device_mcp_health grant'))
@@ -341,8 +365,8 @@ test('Operations attaches only consented D1 runtime to capable clients and degra
     },
     batch: db.batch.bind(db),
   };
-  expectUnmeasured(await read(now, false, unavailable));
-  expectUnmeasured(await read(now, true, unavailable));
+  expectUnmeasured(await read(now, 'none', unavailable));
+  expectUnmeasured(await read(now, 'both', unavailable));
   const aged = await read(now + 37 * 3_600_000);
   expect(aged.feeds.find((feed) => feed.id === codevetter?.id)).toMatchObject({
     localRuntime: { status: 'stale' },

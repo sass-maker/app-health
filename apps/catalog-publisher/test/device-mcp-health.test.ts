@@ -8,8 +8,11 @@ import {
   access,
   symlink,
   unlink,
+  rm,
 } from 'node:fs/promises';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import {
   publishDeviceHealth,
@@ -456,3 +459,63 @@ it('requires renewed approval when an already approved executable alias is retar
       .status,
   ).toBe('passed');
 });
+
+it.skipIf(process.platform !== 'darwin' || !existsSync('/opt/homebrew/bin/python3.15'))(
+  'retains a real framework Python 3.15 virtualenv while executing its approved canonical target',
+  async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'device-framework-python-')));
+    try {
+      const venv = join(home, 'venv');
+      expect(
+        spawnSync('/opt/homebrew/bin/python3.15', ['-m', 'venv', '--without-pip', venv], {
+          stdio: 'ignore',
+        }).status,
+      ).toBe(0);
+      const executable = join(venv, 'bin/python3.15'),
+        executableTarget = await realpath(executable),
+        script = join(home, 'posttrainllm/scripts/mcp/server.py');
+      await mkdir(join(home, 'posttrainllm/scripts/mcp'), { recursive: true });
+      await writeFile(script, 'fixture');
+      const site = spawnSync(
+        executable,
+        ['-I', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'],
+        { encoding: 'utf8' },
+      );
+      expect(site.status).toBe(0);
+      await writeFile(join(site.stdout.trim(), 'fleet_venv_fixture.py'), 'VALUE = 42\n');
+      const approval = parseDeviceProbeApproval(
+        {
+          version: 2,
+          entries: [{ adapter: 'posttrainllm', executable, executableTarget, script }],
+        },
+        home,
+      );
+      const probe = vi.fn(
+        async (command: { executable: string; argv0: string; env: Record<string, string> }) => {
+          expect(command.executable).toBe(executableTarget);
+          expect(command.argv0).toBe(executable);
+          expect(command.env.PYTHONEXECUTABLE).toBe(executable);
+          for (const args of [[], ['-I']]) {
+            const result = spawnSync(
+              command.executable,
+              [
+                ...args,
+                '-c',
+                'import sys, fleet_venv_fixture; print(sys.prefix != sys.base_prefix, fleet_venv_fixture.VALUE)',
+              ],
+              { argv0: command.argv0, env: command.env, encoding: 'utf8' },
+            );
+            expect(result.status).toBe(0);
+            expect(result.stdout.trim()).toBe('True 42');
+          }
+          return 'passed' as const;
+        },
+      );
+      expect(
+        (await collectDeviceMcpHealth(approval, home, home, new Set(['posttrainllm']), probe)).rows,
+      ).toEqual([{ project_id: 'posttrainllm', status: 'passed' }]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
