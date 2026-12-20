@@ -614,7 +614,7 @@ it('negotiates device runtime and describes current versus expired device observ
   render(<OperationsView ownerToken="owner" />);
   const failed = await screen.findByText('internal owner device check failed');
   expect(within(failed.closest('li')!).queryByText(/Retained finding|check expired/)).toBeNull();
-  expect(new Headers(fetch.mock.calls[0][1]?.headers).get('x-app-health-device-mcp-health')).toBe(
+  expect(new Headers(fetch.mock.calls[0][1]?.headers).get('x-app-health-operations-aging')).toBe(
     'v1',
   );
   expect(screen.queryByText('public owner device check failed')).toBeNull();

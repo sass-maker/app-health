@@ -410,3 +410,83 @@ it('describes bounded device check outcomes without claiming wider runtime cover
     'could not verify runtime. The check exercises the read-only DaddyRad adapter.',
   );
 });
+
+it('expires explicitly qualified empty usage in an already loaded snapshot without counting use', () => {
+  const value = fixture();
+  const checkedAt = new Date(observed).toISOString();
+  const now = Date.parse(checkedAt);
+  const day = 86_400_000;
+  value.projects.push({
+    id: 'fleet-social',
+    name: 'Fleet Social',
+    audience: 'internal',
+    kind: 'product',
+  });
+  const feed = {
+    ...value.feeds[1],
+    id: 'usage:fleet-social',
+    familyId: 'usage',
+    projectIds: ['fleet-social'],
+    name: 'Fleet Social · automatic usage',
+    producer: 'fleet-social.aggregate-ledger',
+    observedAt: checkedAt,
+    health: 'unknown' as const,
+    freshness: 'missing' as const,
+    qualifiedEmptyUsage: true as const,
+    summary: 'Current workflow ledger contains no retained evidence; usage remains unknown.',
+  };
+  value.feeds.push(feed);
+  const finding = {
+    ...value.observations[0],
+    id: 'usage:fleet-social:finding',
+    feedId: feed.id,
+    projectId: 'fleet-social',
+    scope: 'collector',
+    severity: 'info' as const,
+    status: 'unknown' as const,
+    title: 'Fleet Social: no retained usage evidence in the current ledger window',
+    detail: feed.summary,
+    observedAt: checkedAt,
+  };
+  value.observations.push(finding);
+  const parsed = readOperationsSnapshot(value);
+  const current = currentOperationsSnapshot(parsed, now + day);
+  expect(current.feeds.at(-1)).toEqual(feed);
+  expect(current.observations.at(-1)).toEqual(finding);
+  const expired = currentOperationsSnapshot(parsed, now + day + 1);
+  expect(expired.feeds.at(-1)).toMatchObject({
+    health: 'unknown',
+    freshness: 'missing',
+    summary: 'Usage reading unavailable; this is not zero use.',
+  });
+  expect(expired.feeds.at(-1)).not.toHaveProperty('qualifiedEmptyUsage');
+  expect(expired.observations.at(-1)).toMatchObject({
+    severity: 'warning',
+    status: 'open',
+    title: 'Fleet Social: missing usage evidence',
+    detail: 'Usage reading unavailable; this is not zero use.',
+  });
+  expect(currentOperationsSnapshot(parsed, now - 300_001).observations.at(-1)?.severity).toBe(
+    'warning',
+  );
+  expect(currentOperationsSnapshot(expired, now + 2 * day)).toEqual(expired);
+  for (const invalid of [
+    { ...feed, qualifiedEmptyUsage: false },
+    { ...feed, familyId: 'github-ci' },
+    { ...feed, id: 'usage:one' },
+    { ...feed, producer: 'other' },
+    { ...feed, projectIds: ['one'] },
+    { ...feed, projectIds: ['fleet-social', 'one'] },
+    { ...feed, observedAt: null },
+    { ...feed, observedAt: 'invalid' },
+    { ...feed, freshness: 'current' },
+    { ...feed, health: 'healthy' },
+  ])
+    expect(() =>
+      readOperationsSnapshot({ ...value, feeds: [...value.feeds.slice(0, -1), invalid] }),
+    ).toThrow();
+  const noFinding = { ...parsed, observations: parsed.observations.slice(0, -1) };
+  expect(currentOperationsSnapshot(noFinding, now + day + 1).feeds.at(-1)).not.toHaveProperty(
+    'qualifiedEmptyUsage',
+  );
+});

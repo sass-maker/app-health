@@ -754,3 +754,21 @@ test('Tavily v3 rejects an unbounded identity manifest before network access and
   assert.equal(batch.observations.filter(row => row.class === 'B').length, 11);
   assert.equal(batch.observations.filter(row => row.class === 'A').length, 33);
 });
+
+test('selected GEO panel expires with the oldest qualified query while retaining the latest observation', async () => {
+  const store=storeFixture(), manifest=admit(store), batch=batchFor(manifest);
+  const later=now+120_000, laterAt=new Date(later).toISOString();
+  for(const observation of batch.observations.slice(1)) observation.observedAt=laterAt;
+  const claim=reserve(store,batch,later);
+  completeGeoProvider(store,claim.batch,claim.digest,projects,later);
+  const read=clock=>{
+    const asOf=new Date(clock).toISOString(), projection=overlayGeoProvider(store,{generatedAt:at,outcomes:{}},asOf,policyDigest,projects);
+    return outcomeProjection(projection,'geo-awareness',{receipt:readRefreshReceipt(store,'geo-freeserp'),now:asOf}).source;
+  };
+  const current=read(now+7*86400000);
+  assert.equal(current.state,'fresh');assert.equal(current.rootBatch.state,'fresh');
+  assert.equal(current.observedAt,laterAt);assert.equal(current.coverageObservedAt,at);
+  const expired=read(now+7*86400000+60_000);
+  assert.equal(expired.state,'stale');assert.equal(expired.rootBatch.state,'stale');
+  assert.equal(expired.rootBatch.observedAt,laterAt);assert.equal(expired.resultCount,44);
+});

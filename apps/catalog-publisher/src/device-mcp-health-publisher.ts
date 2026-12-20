@@ -14,7 +14,7 @@ type DeviceHealthReservation = {
   scope: string;
   epoch: string;
   catalogHash: string;
-  approvalFingerprint: string;
+  approvalFingerprint: string | null;
   startedAt: number;
   lastAttemptAt: number;
 };
@@ -47,26 +47,39 @@ const timestamp = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 function validReservation(
   value: Record<string, unknown>,
-): value is Record<string, unknown> & DeviceHealthReservation {
+): value is Record<string, unknown> & Omit<DeviceHealthReservation, 'approvalFingerprint'> {
   return (
     hash(value.scope) &&
     hash(value.catalogHash) &&
-    hash(value.approvalFingerprint) &&
     typeof value.epoch === 'string' &&
     timestamp(value.startedAt) &&
     timestamp(value.lastAttemptAt)
   );
 }
+function legacyCompleted(value: Record<string, unknown>) {
+  return (
+    Object.keys(value).sort().join(',') ===
+      'accepted,attempts,catalogHash,epoch,lastAttemptAt,report,scope,startedAt' &&
+    (value.attempts === 1 || value.attempts === 2) &&
+    typeof value.accepted === 'boolean' &&
+    DeviceMcpHealthReportV1.safeParse(value.report).success
+  );
+}
 export function parseDeviceHealthAttempt(value: unknown): DeviceHealthAttempt {
   if (!record(value) || !validReservation(value)) throw new Error('Invalid device health attempt');
-  const reservation = {
+  const core = {
     scope: value.scope,
     epoch: value.epoch,
     catalogHash: value.catalogHash,
-    approvalFingerprint: value.approvalFingerprint,
     startedAt: value.startedAt,
     lastAttemptAt: value.lastAttemptAt,
   };
+  // Pre-fingerprint attempts still reserve the original daily budget. Their
+  // reports cannot be retried because the approved command is unbound.
+  if (legacyCompleted(value))
+    return { ...core, approvalFingerprint: null, attempts: 0, report: null, accepted: false };
+  if (!hash(value.approvalFingerprint)) throw new Error('Invalid device health attempt');
+  const reservation = { ...core, approvalFingerprint: value.approvalFingerprint };
   if (value.attempts === 0 && value.report === null && value.accepted === false)
     return { ...reservation, attempts: 0, report: null, accepted: false };
   const report = DeviceMcpHealthReportV1.safeParse(value.report);

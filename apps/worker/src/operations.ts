@@ -8,6 +8,7 @@ import {
   type OperationsFeed,
   localMcpSummary,
   localMcpLimitations,
+  expireQualifiedEmptyUsage,
   DEVICE_MCP_HEALTH_MAX_AGE_MS,
   runtimeObservationCurrent,
   type DeviceMcpHealthReport,
@@ -407,11 +408,15 @@ export async function handleFleetOperations(
     )
       throw Error('Operations catalog mismatch');
     stripUpstreamDeviceRuntime(snapshot, now);
-    if (request.headers.get('x-app-health-device-mcp-health') === 'v1') {
+    if (request.headers.get('x-app-health-operations-aging') === 'v1') {
       const deviceReport = await readDeviceMcpHealth(db, owner.workspaceId, owner.id).catch(
         () => null,
       );
       appendLocalRuntime(snapshot, deviceReport, now);
+    } else {
+      snapshot.feeds = snapshot.feeds.map((feed) =>
+        feed.qualifiedEmptyUsage ? expireQualifiedEmptyUsage(feed, snapshot.observations) : feed,
+      );
     }
     await assertFleetMembershipUnchanged(db, owner, members);
     return withFleetMembership(

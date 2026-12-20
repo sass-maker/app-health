@@ -92,6 +92,7 @@ export interface OperationsFeed {
   maximumAgeMs?: number;
   localQualification?: LocalCiQualification;
   localRuntime?: LocalRuntimeObservation;
+  qualifiedEmptyUsage?: true;
 }
 export interface OperationsObservation {
   id: string;
@@ -194,6 +195,25 @@ function validLocalRuntimeFeed(value: Record<string, unknown>): boolean {
     validLocalCi(value.localRuntime)
   );
 }
+function validQualifiedEmptyUsage(value: Record<string, unknown>): boolean {
+  if (value.qualifiedEmptyUsage === undefined) return true;
+  return (
+    value.qualifiedEmptyUsage === true &&
+    value.familyId === 'usage' &&
+    value.id === 'usage:fleet-social' &&
+    value.producer === 'fleet-social.aggregate-ledger' &&
+    Array.isArray(value.projectIds) &&
+    value.projectIds.length === 1 &&
+    value.projectIds[0] === 'fleet-social' &&
+    typeof value.observedAt === 'string' &&
+    date(value.observedAt) &&
+    value.freshness === 'missing' &&
+    value.health === 'unknown'
+  );
+}
+function validFeedQualifications(value: Record<string, unknown>): boolean {
+  return validLocalCiFeed(value) && validLocalRuntimeFeed(value) && validQualifiedEmptyUsage(value);
+}
 function validFeed(value: unknown): value is OperationsFeed {
   return (
     record(value) &&
@@ -213,8 +233,7 @@ function validFeed(value: unknown): value is OperationsFeed {
     health.includes(String(value.health)) &&
     freshness.includes(String(value.freshness)) &&
     safeUrl(value.evidenceUrl) &&
-    validLocalCiFeed(value) &&
-    validLocalRuntimeFeed(value) &&
+    validFeedQualifications(value) &&
     (value.maximumAgeMs === undefined ||
       (typeof value.maximumAgeMs === 'number' &&
         value.maximumAgeMs >= 60_000 &&
@@ -288,6 +307,7 @@ function publicFeed(feed: OperationsFeed): OperationsFeed {
     maximumAgeMs,
     localQualification,
     localRuntime,
+    qualifiedEmptyUsage,
   } = feed;
   return {
     id,
@@ -304,6 +324,7 @@ function publicFeed(feed: OperationsFeed): OperationsFeed {
     limitations,
     ...(evidenceUrl ? { evidenceUrl } : {}),
     ...(maximumAgeMs ? { maximumAgeMs } : {}),
+    ...(qualifiedEmptyUsage ? { qualifiedEmptyUsage } : {}),
     ...(localRuntime
       ? { localRuntime: { checkedAt: localRuntime.checkedAt, status: localRuntime.status } }
       : {}),
@@ -394,6 +415,32 @@ function ageLocalMcp(
   };
 }
 
+export function expireQualifiedEmptyUsage(
+  feed: OperationsFeed,
+  observations: OperationsSnapshot['observations'],
+): OperationsFeed {
+  const { qualifiedEmptyUsage: _qualification, ...expired } = feed;
+  const summary = 'Usage reading unavailable; this is not zero use.';
+  const index = observations.findIndex(
+    (row) => row.id === `${feed.id}:finding` && row.feedId === feed.id && row.scope === 'collector',
+  );
+  if (index !== -1)
+    observations[index] = {
+      ...observations[index],
+      severity: 'warning',
+      status: 'open',
+      title: 'Fleet Social: missing usage evidence',
+      detail: summary,
+    };
+  return { ...expired, summary };
+}
+
+function qualifiedEmptyUsageExpired(feed: OperationsFeed, now: number): boolean {
+  if (!feed.qualifiedEmptyUsage || !feed.observedAt) return false;
+  const checked = Date.parse(feed.observedAt);
+  return now - checked > 86_400_000 || checked > now + 300_000;
+}
+
 export function currentOperationsSnapshot(
   snapshot: OperationsSnapshot,
   now = Date.now(),
@@ -415,6 +462,8 @@ export function currentOperationsSnapshot(
         feed.maximumAgeMs ??
         (['usage', 'deployments', 'runners'].includes(feed.familyId) ? 86_400_000 : 3_600_000);
       const freshness = sourceFreshness(feed, timestamp, maximum, now);
+      if (qualifiedEmptyUsageExpired(feed, now))
+        return expireQualifiedEmptyUsage(feed, observations);
       if (feed.localQualification ?? feed.localRuntime)
         return ageLocalMcp(feed, now, maximum, observations);
       if (feed.familyId === 'mcp-health' && freshness === 'stale') {

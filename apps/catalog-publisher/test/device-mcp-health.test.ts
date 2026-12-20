@@ -1,5 +1,14 @@
 import { expect, it, vi } from 'vitest';
-import { mkdtemp, writeFile, chmod, realpath, mkdir, access, symlink } from 'node:fs/promises';
+import {
+  mkdtemp,
+  writeFile,
+  chmod,
+  realpath,
+  mkdir,
+  access,
+  symlink,
+  unlink,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -11,6 +20,7 @@ import {
   collectDeviceMcpHealth,
   parseDeviceProbeApproval,
   deviceProbeApprovalFingerprint,
+  verifyDeviceProbeApproval,
 } from '../src/device-mcp-probe.js';
 import type { DeviceMcpHealthReport } from '@app-health/contracts';
 
@@ -99,14 +109,17 @@ it('checks exactly the approved DaddyRad adapter and rejects unsafe native bridg
     await writeFile(file, 'fixture');
     await chmod(file, 0o700);
   }
-  const entries = [{ adapter: 'daddyrad', executable: daddy }];
+  const entries = [{ adapter: 'daddyrad', executable: daddy, executableTarget: daddy }];
   expect(() =>
     parseDeviceProbeApproval(
-      { version: 1, entries: [{ adapter: 'storagedaddy', executable: storage }] },
+      {
+        version: 2,
+        entries: [{ adapter: 'storagedaddy', executable: storage, executableTarget: storage }],
+      },
       home,
     ),
   ).toThrow();
-  const approval = parseDeviceProbeApproval({ version: 1, entries }, home);
+  const approval = parseDeviceProbeApproval({ version: 2, entries }, home);
   const probe = vi.fn(async (_command: unknown, adapter: string) =>
     adapter === 'daddyrad' ? ('passed' as const) : ('failed' as const),
   );
@@ -116,18 +129,18 @@ it('checks exactly the approved DaddyRad adapter and rejects unsafe native bridg
   expect((await collectDeviceMcpHealth(approval, home, home, new Set(), probe)).rows).toEqual([]);
   expect(() =>
     parseDeviceProbeApproval(
-      { version: 1, entries: [{ ...entries[0], args: ['-c', 'unsafe'] }] },
+      { version: 2, entries: [{ ...entries[0], args: ['-c', 'unsafe'] }] },
       home,
     ),
   ).toThrow();
   expect(() =>
     parseDeviceProbeApproval(
-      { version: 1, entries: [{ ...entries[0], env: { token: 'unsafe' } }] },
+      { version: 2, entries: [{ ...entries[0], env: { token: 'unsafe' } }] },
       home,
     ),
   ).toThrow();
   expect(() =>
-    parseDeviceProbeApproval({ version: 1, entries: [entries[0], entries[0]] }, home),
+    parseDeviceProbeApproval({ version: 2, entries: [entries[0], entries[0]] }, home),
   ).toThrow();
 });
 
@@ -137,7 +150,7 @@ it('requires a valid initialize, listed read capability and MCP tool result befo
   const fixture = (result: unknown, version: string) => `#!${process.execPath}
 const rl=require('node:readline').createInterface({input:process.stdin}); rl.on('line',line=>{const req=JSON.parse(line);if(!req.id)return;const result=req.id===1?{protocolVersion:'2025-11-25',serverInfo:{name:'fixture',version:'1'}}:req.id===2?{tools:[{name:'daddy_capabilities'}]}:${JSON.stringify(result)};console.log(JSON.stringify({jsonrpc:${JSON.stringify(version)},id:req.id,result}));});`;
   const approval = parseDeviceProbeApproval(
-    { version: 1, entries: [{ adapter: 'daddyrad', executable }] },
+    { version: 2, entries: [{ adapter: 'daddyrad', executable, executableTarget: executable }] },
     home,
   );
   const valid = {
@@ -197,11 +210,23 @@ it('uses validated installed command templates, isolated scratch state and minim
   await writeFile(join(pluginRoot, 'scripts/agent-plugin/mcp.py'), 'fixture');
   await writeFile(join(repo, 'scripts/mcp/server.py'), 'fixture');
   const entries = [
-    { adapter: 'codevetter', executable: python, pluginRoot, pluginData },
-    { adapter: 'posttrainllm', executable: python, script: join(repo, 'scripts/mcp/server.py') },
-    { adapter: 'mashup-media', executable: python, stateRoot, skillsRoot, inputRoot },
+    { adapter: 'codevetter', executable: python, executableTarget: python, pluginRoot, pluginData },
+    {
+      adapter: 'posttrainllm',
+      executable: python,
+      executableTarget: python,
+      script: join(repo, 'scripts/mcp/server.py'),
+    },
+    {
+      adapter: 'mashup-media',
+      executable: python,
+      executableTarget: python,
+      stateRoot,
+      skillsRoot,
+      inputRoot,
+    },
   ];
-  const approval = parseDeviceProbeApproval({ version: 1, entries }, home);
+  const approval = parseDeviceProbeApproval({ version: 2, entries }, home);
   const calls: { args: string[]; scratch?: string; env: Record<string, string> }[] = [];
   const probe = vi.fn(async (command: (typeof calls)[number]) => {
     calls.push(command);
@@ -229,11 +254,12 @@ it('uses validated installed command templates, isolated scratch state and minim
     await expect(access(call.scratch!)).rejects.toMatchObject({ code: 'ENOENT' });
   const missing = parseDeviceProbeApproval(
     {
-      version: 1,
+      version: 2,
       entries: [
         {
           adapter: 'posttrainllm',
           executable: join(home, 'missing/python3'),
+          executableTarget: join(home, 'missing/python3'),
           script: join(repo, 'scripts/mcp/server.py'),
         },
       ],
@@ -254,8 +280,8 @@ it('binds a PostTrainLLM approval to its canonical script and rejects a differen
   await writeFile(script, 'fixture');
   await writeFile(python, 'fixture');
   await chmod(python, 0o700);
-  const entry = { adapter: 'posttrainllm', executable: python, script };
-  const approval = parseDeviceProbeApproval({ version: 1, entries: [entry] }, home);
+  const entry = { adapter: 'posttrainllm', executable: python, executableTarget: python, script };
+  const approval = parseDeviceProbeApproval({ version: 2, entries: [entry] }, home);
   const probe = vi.fn(async () => 'passed' as const);
   expect(
     (await collectDeviceMcpHealth(approval, home, home, new Set(['posttrainllm']), probe)).rows[0]
@@ -270,7 +296,7 @@ it('binds a PostTrainLLM approval to its canonical script and rejects a differen
   ).toBe('unverified');
   const forged = parseDeviceProbeApproval(
     {
-      version: 1,
+      version: 2,
       entries: [{ ...entry, script: join(alternate, 'posttrainllm/scripts/mcp/server.py') }],
     },
     home,
@@ -281,7 +307,10 @@ it('binds a PostTrainLLM approval to its canonical script and rejects a differen
   ).toBe('unverified');
   expect(probe).toHaveBeenCalledTimes(1);
   const reordered = parseDeviceProbeApproval(
-    { version: 1, entries: [{ script, executable: python, adapter: 'posttrainllm' }] },
+    {
+      version: 2,
+      entries: [{ script, executable: python, executableTarget: python, adapter: 'posttrainllm' }],
+    },
     home,
   );
   expect(deviceProbeApprovalFingerprint(approval)).toBe(deviceProbeApprovalFingerprint(reordered));
@@ -332,4 +361,94 @@ it('persists a daily reservation before any probe and refuses interrupted or cha
     parseDeviceHealthAttempt(Object.assign({}, previous, { report: { invalid: true } })),
   ).toThrow();
   expect(() => parseDeviceHealthAttempt({})).toThrow();
+});
+
+it('retains the old daily cooldown but never retries a pre-fingerprint accepted or pending report', async () => {
+  const day = 24 * 3_600_000;
+  for (const accepted of [false, true]) {
+    const old = {
+      scope: 'c'.repeat(64),
+      epoch,
+      catalogHash: catalog.hash,
+      startedAt: now - day + 1000,
+      lastAttemptAt: now - day + 1000,
+      attempts: 1,
+      report: { ...report, checked_at: now - day + 1000 },
+      accepted,
+    };
+    let previous: DeviceHealthAttempt | null = parseDeviceHealthAttempt(old);
+    expect(previous).toMatchObject({
+      approvalFingerprint: null,
+      attempts: 0,
+      report: null,
+      accepted: false,
+      startedAt: old.startedAt,
+    });
+    const collect = vi.fn(async () => report),
+      request = vi.fn(async () => ({ checked_at: now }));
+    const persist = async (value: DeviceHealthAttempt) => {
+      previous = value;
+    };
+    const call = (clock: number) =>
+      publishDeviceHealth({
+        connection: config,
+        secret: 'fixture',
+        consent,
+        catalog,
+        scope: 'c'.repeat(64),
+        approvalFingerprint: 'd'.repeat(64),
+        previous,
+        collect,
+        persist,
+        request,
+        now: clock,
+      });
+    await call(now);
+    expect(request).not.toHaveBeenCalled();
+    expect(collect).not.toHaveBeenCalled();
+    await call(now + 1001);
+    expect(collect).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+  }
+});
+
+it('requires renewed approval when an already approved executable alias is retargeted', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'device-executable-target-')));
+  const first = join(home, 'first/daddyrad-mcp'),
+    second = join(home, 'second/daddyrad-mcp'),
+    alias = join(home, 'daddyrad-mcp');
+  for (const file of [first, second]) {
+    await mkdir(join(file, '..'));
+    await writeFile(file, 'fixture');
+    await chmod(file, 0o700);
+  }
+  await symlink(first, alias);
+  const entry = { adapter: 'daddyrad', executable: alias, executableTarget: first };
+  const original = parseDeviceProbeApproval({ version: 2, entries: [entry] }, home);
+  await verifyDeviceProbeApproval(original, home);
+  const probe = vi.fn(async () => 'passed' as const);
+  expect(
+    (await collectDeviceMcpHealth(original, home, home, new Set(['daddyrad']), probe)).rows[0]
+      .status,
+  ).toBe('passed');
+  await unlink(alias);
+  await symlink(second, alias);
+  await expect(verifyDeviceProbeApproval(original, home)).rejects.toThrow('reapproval required');
+  expect(
+    (await collectDeviceMcpHealth(original, home, home, new Set(['daddyrad']), probe)).rows[0]
+      .status,
+  ).toBe('unverified');
+  expect(probe).toHaveBeenCalledTimes(1);
+  const revised = parseDeviceProbeApproval(
+    { version: 2, entries: [{ ...entry, executableTarget: second }] },
+    home,
+  );
+  await verifyDeviceProbeApproval(revised, home);
+  expect(deviceProbeApprovalFingerprint(revised)).not.toBe(
+    deviceProbeApprovalFingerprint(original),
+  );
+  expect(
+    (await collectDeviceMcpHealth(revised, home, home, new Set(['daddyrad']), probe)).rows[0]
+      .status,
+  ).toBe('passed');
 });

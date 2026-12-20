@@ -472,7 +472,10 @@ const rl=require('node:readline').createInterface({input:process.stdin});rl.on('
   const manifest = join(home, 'approved.json');
   await writeFile(
     manifest,
-    JSON.stringify({ version: 1, entries: [{ adapter: 'daddyrad', executable }] }),
+    JSON.stringify({
+      version: 2,
+      entries: [{ adapter: 'daddyrad', executable, executableTarget: executable }],
+    }),
   );
   await expect(
     runCatalogPublisher(['approve-device-health', '--manifest', 'relative.json'], host),
@@ -493,4 +496,31 @@ const rl=require('node:readline').createInterface({input:process.stdin});rl.on('
   await runCatalogPublisher(['run'], host);
   expect(f.deviceReports).toHaveLength(1);
   expect(JSON.stringify(f.deviceReports)).not.toMatch(/PRIVATE_CANARY|ahcp_/);
+});
+
+it('reports explicit local reapproval for a legacy mixed manifest and does not probe it', async () => {
+  const f = await fixture();
+  await runCatalogPublisher(['pair', '--catalog', f.catalog], f.host);
+  await runCatalogPublisher(['run'], f.host);
+  const scope = createHash('sha256')
+    .update(JSON.stringify(['https://health.sassmaker.com', id, f.catalog]))
+    .digest('hex');
+  await writeFile(
+    join(f.directory, 'device-mcp-approval.json'),
+    JSON.stringify({
+      scope,
+      approval: {
+        version: 1,
+        entries: [
+          { adapter: 'daddyrad', executable: join(f.home, 'daddyrad-mcp') },
+          { adapter: 'posttrainllm', executable: join(f.home, 'python3') },
+        ],
+      },
+    }),
+  );
+  await runCatalogPublisher(['status'], f.host);
+  expect(f.output.at(-1)).toMatchObject({ device_mcp_health: { state: 'reapproval_required' } });
+  f.setDeviceGrant({ consent_epoch: id, last_received_at: null });
+  await runCatalogPublisher(['run'], f.host);
+  expect(f.deviceReports).toEqual([]);
 });

@@ -27,6 +27,7 @@ import {
   parseDeviceProbeApproval,
   collectDeviceMcpHealth,
   deviceProbeApprovalFingerprint,
+  verifyDeviceProbeApproval,
 } from './device-mcp-probe.js';
 import { publishDeviceHealth, parseDeviceHealthAttempt } from './device-mcp-health-publisher.js';
 import type { DeviceMcpHealthConsent } from '@app-health/contracts';
@@ -214,6 +215,7 @@ class LocalPublisher {
       JSON.parse(await readFile(args[1], 'utf8')),
       this.host.home,
     );
+    await verifyDeviceProbeApproval(approval, this.host.home);
     await atomicJson(join(this.directory, 'device-mcp-approval.json'), {
       scope: metricsScope(connection),
       approval,
@@ -233,16 +235,39 @@ class LocalPublisher {
       .catch(() => null);
   }
 
+  private async readDeviceApproval(connection: PublisherConfig) {
+    const raw = await readFile(join(this.directory, 'device-mcp-approval.json'), 'utf8').catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      },
+    );
+    if (raw === null) return null;
+    const stored = JSON.parse(raw) as { scope?: unknown; approval?: unknown };
+    if (stored.scope !== metricsScope(connection)) return null;
+    return parseDeviceProbeApproval(stored.approval, this.host.home);
+  }
+  private async deviceApprovalStatus(connection: PublisherConfig) {
+    try {
+      const approval = await this.readDeviceApproval(connection);
+      if (!approval) return null;
+      await verifyDeviceProbeApproval(approval, this.host.home);
+      return { state: 'approved' };
+    } catch {
+      return { state: 'reapproval_required' };
+    }
+  }
   private async status() {
     const status = JSON.parse(await readFile(join(this.directory, 'status.json'), 'utf8'));
     const connection = await this.config().catch(() => null);
     const metrics = connection && (await this.metricsStatus(connection));
-    if (metrics) {
-      const { scope: _scope, ...publicStatus } = metrics;
-      this.host.output({ ...status, fleet_metrics: publicStatus });
-    } else {
-      this.host.output(status);
-    }
+    const device = connection && (await this.deviceApprovalStatus(connection));
+    const { scope: _scope, ...publicMetrics } = metrics ?? {};
+    this.host.output({
+      ...status,
+      ...(metrics ? { fleet_metrics: publicMetrics } : {}),
+      ...(device ? { device_mcp_health: device } : {}),
+    });
   }
 
   private async requireInstalled() {
@@ -405,11 +430,8 @@ class LocalPublisher {
   ) {
     if (!consent) return;
     const scope = metricsScope(connection);
-    const approved = JSON.parse(
-      await readFile(join(this.directory, 'device-mcp-approval.json'), 'utf8'),
-    ) as { scope?: unknown; approval?: unknown };
-    if (approved.scope !== scope) return;
-    const approval = parseDeviceProbeApproval(approved.approval, this.host.home);
+    const approval = await this.readDeviceApproval(connection);
+    if (!approval) return;
     const statusPath = join(this.directory, 'device-mcp-health-status.json');
     const previous = await readFile(statusPath, 'utf8')
       .then((raw) => parseDeviceHealthAttempt(JSON.parse(raw)))

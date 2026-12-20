@@ -216,7 +216,9 @@ function overlaySource(store, payload, now, policyDigest, projects, source) {
     return { ...projected, retainedGeo: { ...earlier, status: 'retained', coverage: earlier.coverage ? { ...earlier.coverage, scope: 'historical-panel' } : null,
       ...(earlier.hostedImport ? { hostedImport: earlier.hostedImport } : {}) } };
   });
-  const fresh = observationFreshness(latest.observedAt, now, EVIDENCE_POLICIES.geo.maximumAgeMs) === 'current';
+  const oldestQualifiedAt = projections.flatMap(row => row.observations)
+    .filter(row => row.class !== null).map(row => row.observedAt).sort()[0] ?? null;
+  const fresh = observationFreshness(oldestQualifiedAt, now, EVIDENCE_POLICIES.geo.maximumAgeMs) === 'current';
   return { ...payload, generatedAt: Date.parse(latest.acceptedAt) > Date.parse(payload.generatedAt) ? latest.acceptedAt : payload.generatedAt,
     hostedGeo: { ...publicReceipt(latest), scope: 'current-root-policy', coverage: { expected: geoProviderQueryCount, observed: latest.observations, complete: latest.observations === geoProviderQueryCount },
       state: !latest.observations ? 'unavailable' : fresh ? latest.observations === geoProviderQueryCount ? 'fresh' : 'partial' : 'stale',

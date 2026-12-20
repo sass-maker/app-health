@@ -16,6 +16,7 @@ type Adapter = keyof typeof adapters;
 type Entry = {
   adapter: Adapter;
   executable: string;
+  executableTarget: string;
   pluginRoot?: string;
   pluginData?: string;
   stateRoot?: string;
@@ -23,7 +24,7 @@ type Entry = {
   skillsRoot?: string;
   script?: string;
 };
-export type DeviceProbeApproval = { version: 1; entries: Entry[] };
+export type DeviceProbeApproval = { version: 2; entries: Entry[] };
 const record = (x: unknown): x is Record<string, unknown> =>
   Boolean(x && typeof x === 'object' && !Array.isArray(x));
 const pathValue = (x: unknown): x is string =>
@@ -38,7 +39,7 @@ function python(path: string) {
 function validPlugin(entry: Record<string, unknown>, home: string, keys: string) {
   const root = join(home, '.codex/plugins');
   return (
-    keys === 'adapter,executable,pluginData,pluginRoot' &&
+    keys === 'adapter,executable,executableTarget,pluginData,pluginRoot' &&
     pathValue(entry.pluginRoot) &&
     pathValue(entry.pluginData) &&
     inside(entry.pluginRoot, root) &&
@@ -47,7 +48,7 @@ function validPlugin(entry: Record<string, unknown>, home: string, keys: string)
 }
 function validMashup(entry: Record<string, unknown>, keys: string) {
   return (
-    keys === 'adapter,executable,inputRoot,skillsRoot,stateRoot' &&
+    keys === 'adapter,executable,executableTarget,inputRoot,skillsRoot,stateRoot' &&
     [entry.stateRoot, entry.inputRoot, entry.skillsRoot].every(pathValue)
   );
 }
@@ -56,17 +57,21 @@ function entryValid(entry: unknown, home: string): entry is Entry {
     !record(entry) ||
     typeof entry.adapter !== 'string' ||
     !Object.hasOwn(adapters, entry.adapter) ||
-    !pathValue(entry.executable)
+    !pathValue(entry.executable) ||
+    !pathValue(entry.executableTarget)
   )
     return false;
   const keys = Object.keys(entry).sort().join(',');
   if (entry.adapter === 'daddyrad')
-    return keys === 'adapter,executable' && basename(entry.executable) === 'daddyrad-mcp';
+    return (
+      keys === 'adapter,executable,executableTarget' &&
+      basename(entry.executable) === 'daddyrad-mcp'
+    );
   if (!python(entry.executable)) return false;
   if (entry.adapter === 'codevetter') return validPlugin(entry, home, keys);
   if (entry.adapter === 'mashup-media') return validMashup(entry, keys);
   return (
-    keys === 'adapter,executable,script' &&
+    keys === 'adapter,executable,executableTarget,script' &&
     pathValue(entry.script) &&
     basename(entry.script) === 'server.py'
   );
@@ -75,7 +80,7 @@ export function parseDeviceProbeApproval(value: unknown, home: string): DevicePr
   if (
     !record(value) ||
     Object.keys(value).sort().join(',') !== 'entries,version' ||
-    value.version !== 1 ||
+    value.version !== 2 ||
     !Array.isArray(value.entries) ||
     value.entries.length > Object.keys(adapters).length ||
     !value.entries.length ||
@@ -83,7 +88,7 @@ export function parseDeviceProbeApproval(value: unknown, home: string): DevicePr
     new Set(value.entries.map((entry) => entry.adapter)).size !== value.entries.length
   )
     throw new Error('Invalid device probe approval');
-  return { version: 1, entries: value.entries };
+  return { version: 2, entries: value.entries };
 }
 export function deviceProbeApprovalFingerprint(approval: DeviceProbeApproval) {
   const canonical = [...approval.entries]
@@ -100,6 +105,7 @@ type Command = {
 };
 async function trustedExecutable(entry: Entry, home: string) {
   const executable = await realpath(entry.executable);
+  if (executable !== entry.executableTarget) return false;
   await access(executable, constants.X_OK);
   if (
     ![home, '/opt/homebrew', '/usr/local', '/usr/bin', '/Applications', '/Library/Frameworks'].some(
@@ -110,6 +116,12 @@ async function trustedExecutable(entry: Entry, home: string) {
   return entry.adapter === 'daddyrad'
     ? basename(executable) === 'daddyrad-mcp'
     : python(executable);
+}
+export async function verifyDeviceProbeApproval(approval: DeviceProbeApproval, home: string) {
+  const valid = await Promise.all(
+    approval.entries.map((entry) => trustedExecutable(entry, home).catch(() => false)),
+  );
+  if (valid.some((value) => !value)) throw new Error('Device MCP health reapproval required');
 }
 async function configureCodevetter(entry: Entry, home: string, config: Command) {
   const pluginBase = join(home, '.codex/plugins');

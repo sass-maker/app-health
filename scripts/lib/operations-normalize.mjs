@@ -521,6 +521,7 @@ function normalizeSiteHealth(builder, siteHealth) {
       observedAt: iso(row.observedAt),
       freshness: state === 'current' ? 'current' : state === 'stale' ? 'stale' : 'missing',
       health: state === 'current' ? 'healthy' : 'unknown',
+      ...(qualifiedEmpty ? { qualifiedEmptyUsage: true } : {}),
       summary: qualifiedEmpty
         ? 'Current workflow ledger contains no retained evidence; usage remains unknown.'
         : row.value === null

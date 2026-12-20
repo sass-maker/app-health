@@ -347,6 +347,7 @@ test('a fresh qualified empty Fleet Social ledger is informational coverage, whi
   const current = make();
   assert.equal(current.feeds[0].health, 'unknown');
   assert.equal(current.feeds[0].freshness, 'missing');
+  assert.equal(current.feeds[0].qualifiedEmptyUsage, true);
   assert.match(current.feeds[0].summary, /no retained evidence; usage remains unknown/);
   assert.equal(current.observations[0].severity, 'info');
   assert.equal(current.observations[0].status, 'unknown');
@@ -359,6 +360,7 @@ test('a fresh qualified empty Fleet Social ledger is informational coverage, whi
     { providerSource: 'other provider' },
   ]) {
     const result = make(patch);
+    assert.equal(result.feeds[0].qualifiedEmptyUsage, undefined);
     assert.equal(result.observations[0].severity, 'warning');
     assert.equal(result.observations[0].status, 'open');
   }

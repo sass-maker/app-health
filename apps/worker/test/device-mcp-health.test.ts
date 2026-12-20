@@ -169,8 +169,11 @@ function remoteOperations(clock: number): OperationsSnapshot {
   return {
     schemaVersion: 'operations.v1',
     generatedAt,
-    projects: projects.map((project) => ({ ...project })),
-    families: ['mcp-health', 'runtime-telemetry', 'probes'].map((id) => ({
+    projects: [
+      ...projects.map((project) => ({ ...project })),
+      { id: 'fleet-social', name: 'Fleet Social', audience: 'internal', kind: 'product' },
+    ],
+    families: ['mcp-health', 'runtime-telemetry', 'probes', 'usage'].map((id) => ({
       id,
       name: id,
       producer: 'Cloud source',
@@ -178,33 +181,67 @@ function remoteOperations(clock: number): OperationsSnapshot {
       connected: true,
       limitations: 'Cloud evidence',
     })),
-    feeds: projects.map(({ id, name }) => ({
-      id: `mcp:local:${id}`,
-      name,
-      projectIds: [id],
-      producer: 'Fleet MCP',
-      collector: 'Monitor',
-      familyId: 'mcp-health',
-      collectedAt: generatedAt,
-      observedAt: null,
-      freshness: 'missing',
-      health: 'unavailable',
-      localQualification: { checkedAt, status: 'passed' },
-      localRuntime: { checkedAt, status: 'failed' },
-      summary: 'Untrusted device summary',
-      limitations: 'Untrusted device limitations',
-    })),
-    observations: ['device-mcp', 'collector'].map((scope) => ({
-      id: scope === 'device-mcp' ? 'untrusted-runtime' : 'mcp:local:codevetter:device-runtime',
-      feedId: 'mcp:local:codevetter',
-      projectId: 'codevetter',
-      scope,
-      severity: 'warning',
-      status: 'open',
-      title: 'Untrusted device warning',
-      detail: 'Untrusted',
-      observedAt: checkedAt,
-    })),
+    feeds: [
+      ...projects.map<OperationsSnapshot['feeds'][number]>(({ id, name }) => ({
+        id: `mcp:local:${id}`,
+        name,
+        projectIds: [id],
+        producer: 'Fleet MCP',
+        collector: 'Monitor',
+        familyId: 'mcp-health',
+        collectedAt: generatedAt,
+        observedAt: null,
+        freshness: 'missing',
+        health: 'unavailable',
+        localQualification: { checkedAt, status: 'passed' },
+        localRuntime: { checkedAt, status: 'failed' },
+        summary: 'Untrusted device summary',
+        limitations: 'Untrusted device limitations',
+      })),
+      {
+        id: 'usage:fleet-social',
+        name: 'Fleet Social · automatic usage',
+        familyId: 'usage',
+        producer: 'fleet-social.aggregate-ledger',
+        collector: 'Monitor',
+        projectIds: ['fleet-social'],
+        collectedAt: generatedAt,
+        observedAt: generatedAt,
+        freshness: 'missing',
+        health: 'unknown',
+        qualifiedEmptyUsage: true,
+        summary: 'Current workflow ledger contains no retained evidence; usage remains unknown.',
+        limitations: 'Current ledger window',
+      },
+    ],
+    observations: [
+      ...['device-mcp', 'collector'].map(
+        (scope) =>
+          ({
+            id:
+              scope === 'device-mcp' ? 'untrusted-runtime' : 'mcp:local:codevetter:device-runtime',
+            feedId: 'mcp:local:codevetter',
+            projectId: 'codevetter',
+            scope,
+            severity: 'warning',
+            status: 'open',
+            title: 'Untrusted device warning',
+            detail: 'Untrusted',
+            observedAt: checkedAt,
+          }) as const,
+      ),
+      {
+        id: 'usage:fleet-social:finding',
+        feedId: 'usage:fleet-social',
+        projectId: 'fleet-social',
+        scope: 'collector',
+        severity: 'info',
+        status: 'unknown',
+        title: 'Fleet Social: no retained usage evidence in the current ledger window',
+        detail: 'Current workflow ledger contains no retained evidence; usage remains unknown.',
+        observedAt: generatedAt,
+      },
+    ],
   };
 }
 
@@ -212,10 +249,15 @@ test('Operations attaches only consented D1 runtime to capable clients and degra
   await db.prepare('DELETE FROM workspace_device_mcp_health').run();
   await db.prepare('UPDATE catalog_publishers SET revoked_at=NULL').run();
   await db.prepare("INSERT INTO workspace_apps VALUES ('fleet','b')").run();
+  await db.prepare("INSERT INTO apps VALUES ('c',NULL)").run();
+  await db.prepare("INSERT INTO workspace_apps VALUES ('fleet','c')").run();
+  await db
+    .prepare("INSERT INTO current_workspace_catalog VALUES ('fleet','fleet-social','c','product')")
+    .run();
   const read = async (clock = now, capable = true, storage = db) => {
     const response = await handleFleetOperations(
       new Request('https://app.example.com/v1/workspace/operations', {
-        headers: capable ? { 'x-app-health-device-mcp-health': 'v1' } : {},
+        headers: capable ? { 'x-app-health-operations-aging': 'v1' } : {},
       }),
       storage,
       owner,
@@ -245,7 +287,23 @@ test('Operations attaches only consented D1 runtime to capable clients and degra
       false,
     );
   };
-  expectUnmeasured(await read());
+  const capable = await read();
+  expectUnmeasured(capable);
+  expect(capable.feeds.find((row) => row.id === 'usage:fleet-social')?.qualifiedEmptyUsage).toBe(
+    true,
+  );
+  expect(
+    capable.observations.find((row) => row.id === 'usage:fleet-social:finding')?.severity,
+  ).toBe('info');
+  const legacy = await read(now, false);
+  expectUnmeasured(legacy);
+  expect(legacy.feeds.find((row) => row.id === 'usage:fleet-social')).not.toHaveProperty(
+    'qualifiedEmptyUsage',
+  );
+  expect(legacy.observations.find((row) => row.id === 'usage:fleet-social:finding')).toMatchObject({
+    severity: 'warning',
+    status: 'open',
+  });
   expect((await change(true))?.status).toBe(200);
   expectUnmeasured(await read());
   const grant = (
