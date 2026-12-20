@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import {
-  geoProvider, geoProviderDefinition, geoProviderEndpoint, geoProviderSettings, geoProviderResponseLimit, geoProviderObservationLimit, tavilyTransferProvider, isEnrichedTavilyProvider, isTavilyProvider, tavilyRichResponseLimit, tavilyProviderEndpoint, tavilyProviderSettings,
+  geoProvider, geoProviderDefinition, geoProviderEndpoint, geoProviderSettings, geoProviderResponseLimit, geoProviderObservationLimit, geoRepositoryIdentityRequestLimit, tavilyTransferProvider, isEnrichedTavilyProvider, isTavilyProvider, tavilyRichResponseLimit, tavilyProviderEndpoint, tavilyProviderSettings,
   geoResultUrl, tavilyWebResult, geoProviderPlausible, geoProviderClass, repositoryTransferCandidate, validateGeoProviderManifest, qualifyGeoProviderBatch,
 } from '../apps/backend/cloudflare/geo-provider-contract.mjs';
 
@@ -83,18 +83,20 @@ function providerResults(document, target, now) {
 // The public GitHub REST API uses permanent repository-ID redirects for moved
 // repositories. Compare that ID against the current canonical public repository.
 // Never follow arbitrary redirects or send the search-provider token to GitHub.
-async function verifyRepositoryTransfer(target, observation, fetcher) {
+async function verifyRepositoryTransfer(target, observation, fetcher, budget) {
   if (observation.class !== null || !['insufficient-results', 'insufficient-plausible-results'].includes(observation.reason)) return observation;
   const candidate = repositoryTransferCandidate(target, observation.results);
-  if (!candidate) return observation;
+  if (!candidate || budget.remaining < 2) return observation;
   const api = value => 'https://api.github.com/repos' + new URL(value).pathname.replace(/\/$/u, '');
   const options = redirect => ({ redirect, signal: AbortSignal.timeout(10_000), headers: { accept: 'application/vnd.github+json', 'user-agent': 'AppHealth-GEO/1.0 (+https://health.sassmaker.com)' } });
   let checked = { ...observation, repositoryIdentityRequests: 1 };
   try {
+    budget.remaining--;
     const moved = await fetcher(api(candidate.url), options('manual'));
     await moved.body?.cancel().catch(()=>{});
     const location = moved.headers.get('location')?.match(/^https:\/\/api\.github\.com\/repositories\/([1-9][0-9]{0,15})$/u);
     if (moved.status !== 301 || !location) return checked;
+    budget.remaining--;
     checked = { ...checked, repositoryIdentityRequests: 2 };
     const response = await fetcher(api(target.repositoryUrl), options('error'));
     const { document, responseDigest } = await readProviderResponse(response);
@@ -102,7 +104,7 @@ async function verifyRepositoryTransfer(target, observation, fetcher) {
     if (!Number.isSafeInteger(repositoryId) || document.id !== repositoryId || document.private !== false ||
       document.html_url?.toLowerCase() !== target.repositoryUrl.toLowerCase() ||
       document.full_name?.toLowerCase() !== new URL(target.repositoryUrl).pathname.slice(1).toLowerCase()) return checked;
-    const qualified = { ...candidate, repositoryTransfer: { canonicalUrl: target.repositoryUrl, repositoryId, redirectStatus: 301, canonicalResponseDigest: responseDigest } };
+    const qualified = { ...candidate, repositoryTransfer: { historicalUrl: candidate.url, canonicalUrl: target.repositoryUrl, repositoryId, redirectStatus: 301, redirectLocation: location[0], canonicalResponseDigest: responseDigest } };
     const results = observation.results.map(result => result === candidate ? qualified : result);
     const updated = { ...checked, class: 'B', reason: null, results };
     return Buffer.byteLength(JSON.stringify({ ...updated, attempts: 2 })) <= geoProviderObservationLimit ? updated : checked;
@@ -158,6 +160,7 @@ export async function collectGeoProvider(manifest, { fetcher = fetch, now = () =
   const provider = manifest.source;
   if(isTavilyProvider(provider)&&(typeof apiKey!=='string'||!apiKey.trim()))throw Error('Tavily authorization missing');
   const observations = [];
+  const identityBudget = { remaining: geoRepositoryIdentityRequestLimit };
   const outage = reason => reason==='provider-unavailable'||provider===geoProvider&&reason==='invalid-response';
   let providerPaused = false;
   let consecutiveOutages = 0;
@@ -181,7 +184,7 @@ export async function collectGeoProvider(manifest, { fetcher = fetch, now = () =
       await pause(retryIntervalMs);
       const rich = isEnrichedTavilyProvider(provider) && ['category','problem'].includes(target.kind) && first.reason === 'insufficient-plausible-results';
       let second = track(await observe(target, fetcher, now, provider, apiKey, rich));
-      if (provider === tavilyTransferProvider) second = await verifyRepositoryTransfer(target, second, fetcher);
+      if (provider === tavilyTransferProvider) second = await verifyRepositoryTransfer(target, second, fetcher, identityBudget);
       providerPaused = stops(second);
       observations.push({ ...second, attempts: 2 });
     }

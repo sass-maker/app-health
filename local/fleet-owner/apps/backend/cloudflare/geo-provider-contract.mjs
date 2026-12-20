@@ -1,5 +1,6 @@
 import { publicHostname } from './brand-http.mjs';
 import { validDigest } from '../lib/hosted-owner-identity.mjs';
+import { snapshotDigest } from '../lib/store-snapshot.mjs';
 
 export const geoProvider = 'freeserp-global';
 export const geoProviderTargetFormat = 'app-health.geo-freeserp-targets.v1';
@@ -11,6 +12,7 @@ export const isEnrichedTavilyProvider = source => source === tavilyRichProvider 
 export const isTavilyProvider = source => source === tavilyProvider || isEnrichedTavilyProvider(source);
 export const invalidGeoProvider = 'provider-config-unavailable';
 export const geoProviderQueryCount = 44;
+export const geoRepositoryIdentityRequestLimit = 22;
 const providerDefinitions = Object.freeze({
   [geoProvider]: Object.freeze({ source: geoProvider, targetFormat: geoProviderTargetFormat, batchFormat: geoProviderBatchFormat, label: 'FreeSerp Global', metadataKey: 'cloud:geo-freeserp', receiptFamily: 'geo-freeserp' }),
   [tavilyProvider]: Object.freeze({ source: tavilyProvider, targetFormat: 'app-health.geo-tavily-targets.v1', batchFormat: 'app-health.geo-tavily-batch.v1', label: 'Tavily Search', metadataKey: 'cloud:geo-tavily', receiptFamily: 'geo-tavily' }),
@@ -166,9 +168,11 @@ export function repositoryTransferCandidate(target, results) {
 }
 function validRepositoryTransfer(target, result) {
   const proof = result.repositoryTransfer;
-  return exactKeys(proof, 'canonicalResponseDigest,canonicalUrl,redirectStatus,repositoryId') &&
-    proof.canonicalUrl === target.repositoryUrl && proof.redirectStatus === 301 &&
-    Number.isSafeInteger(proof.repositoryId) && proof.repositoryId > 0 && validDigest(proof.canonicalResponseDigest);
+  return exactKeys(proof, 'canonicalResponseDigest,canonicalUrl,historicalUrl,redirectLocation,redirectStatus,repositoryId') &&
+    proof.historicalUrl === result.url && proof.canonicalUrl === target.repositoryUrl && proof.redirectStatus === 301 &&
+    Number.isSafeInteger(proof.repositoryId) && proof.repositoryId > 0 &&
+    proof.redirectLocation === 'https://api.github.com/repositories/' + proof.repositoryId &&
+    validDigest(proof.canonicalResponseDigest);
 }
 export function geoProviderClass(target, results, provider = geoProvider) {
   const sufficient = results.filter(result => result.plausible).length >= 2;
@@ -200,6 +204,18 @@ function validTarget(target) {
   if (!Array.isArray(target.brandNames) || target.brandNames.length > 2 || !target.brandNames.every(value => typeof value === 'string' && /^[a-z0-9]{5,100}$/u.test(value))) return false;
   return target.repositoryUrl === null || (typeof target.repositoryUrl === 'string' && publicRepository({ repositoryVisibility: 'public', repositoryUrl: target.repositoryUrl }) === target.repositoryUrl);
 }
+function validTransferPanel(targets) {
+  const groups = new Map();
+  for (const target of targets) {
+    if (!groups.has(target.product)) groups.set(target.product, []);
+    groups.get(target.product).push(target);
+  }
+  return groups.size === 11 &&
+    new Set(targets.map(target => target.rootDomain)).size === 11 &&
+    [...groups.values()].every(group => group.length === kinds.length &&
+      new Set(group.map(target => target.kind)).size === kinds.length &&
+      group.every(target => target.rootDomain === group[0].rootDomain && target.repositoryUrl === group[0].repositoryUrl));
+}
 export function validateGeoProviderManifest(manifest) {
   if (!manifest || !Object.hasOwn(providerDefinitions, manifest.source) || manifest.format !== geoProviderDefinition(manifest.source).targetFormat || typeof manifest.admitted !== 'boolean') fail('GEO collector targets unavailable');
   if (!manifest.admitted) {
@@ -207,7 +223,22 @@ export function validateGeoProviderManifest(manifest) {
     return manifest;
   }
   if (!exactKeys(manifest, 'admitted,admittedAt,date,format,ownerStoreId,policyDigest,runId,seedDigest,source,targets') || !/^production-[a-z0-9-]{1,100}$/u.test(manifest.ownerStoreId) || !validDigest(manifest.seedDigest) || !validDigest(manifest.policyDigest) || !date(manifest.date) || !runId(manifest.runId) || !iso(manifest.admittedAt) || !Array.isArray(manifest.targets) || manifest.targets.length !== geoProviderQueryCount || !manifest.targets.every(validTarget) || new Set(manifest.targets.map(target => target.qid)).size !== geoProviderQueryCount) fail('Invalid GEO collector target panel');
+  if (manifest.source === tavilyTransferProvider && !validTransferPanel(manifest.targets)) fail('Invalid repository identity GEO target panel');
   return manifest;
+}
+
+export function validateGeoPublicationReceipt(requested, receipt) {
+  if (!knownGeoProvider(requested?.source) || !Array.isArray(requested.observations) || requested.observations.length !== geoProviderQueryCount ||
+      !receipt || receipt.source !== requested.source || receipt.digest !== snapshotDigest(requested) ||
+      ['runId','ownerStoreId','seedDigest','policyDigest','date'].some(key => receipt[key] !== requested[key]) ||
+      receipt.expected !== geoProviderQueryCount ||
+      receipt.observations !== requested.observations.filter(row=>row.class !== null).length ||
+      receipt.requests !== requested.observations.reduce((total,row)=>total+row.attempts,0) ||
+      receipt.roots !== new Set(requested.observations.map(row=>row.product)).size) fail('Invalid GEO publication receipt');
+  if (receipt.source === tavilyTransferProvider && (!Number.isSafeInteger(receipt.repositoryIdentityRequests) ||
+      receipt.repositoryIdentityRequests < 0 || receipt.repositoryIdentityRequests > geoRepositoryIdentityRequestLimit ||
+      receipt.repositoryIdentityRequests !== requested.observations.reduce((total,row)=>total+row.repositoryIdentityRequests,0))) fail('Invalid GEO repository identity receipt');
+  return receipt;
 }
 
 function validateResult(result, target, index, now, provider) {
@@ -262,7 +293,7 @@ export function qualifyGeoProviderBatch(input, manifest, now) {
     previousReason = row.reason;
   }
   const result = { ...input, observations: manifest.targets.map(target => observations.get(target.qid)) };
-  if (manifest.source === tavilyTransferProvider && result.observations.reduce((total, row) => total + row.repositoryIdentityRequests, 0) > 22) fail('GEO repository identity request budget exceeded');
+  if (manifest.source === tavilyTransferProvider && result.observations.reduce((total, row) => total + row.repositoryIdentityRequests, 0) > geoRepositoryIdentityRequestLimit) fail('GEO repository identity request budget exceeded');
   if (new TextEncoder().encode(JSON.stringify(result)).length > geoProviderBatchLimit) fail('GEO provider batch exceeds the byte limit');
   return result;
 }

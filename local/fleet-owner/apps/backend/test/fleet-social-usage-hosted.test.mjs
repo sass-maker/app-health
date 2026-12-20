@@ -64,6 +64,18 @@ test('a qualified empty workflow ledger remains unknown usage without failing a 
  const observed=await httpReadinessObservations(store,bucket,[social],usageObservations([social],{records:{[social.id]:old}}));
  assert.ok(observed.every(item=>item.status==='empty'&&item.value===null&&item.observedAt===today));
 });
+test('measured ledger history survives one or several empty windows and later genuine failure',async()=>{
+ const measured={schemaVersion:1,observedAt:old.observedAt,records:{[social.id]:old}};
+ const empty=await collect([social],async()=>missing),first=mergeUsageSnapshots(empty.snapshot,measured);
+ assert.equal(first.records[social.id].status,'empty');assert.equal(first.records[social.id].count,null);
+ assert.equal(first.records[social.id].lastMeasured.count,7);
+ const twice=mergeUsageSnapshots(empty.snapshot,first);
+ assert.equal(twice.records[social.id].lastMeasured.observedAt,old.observedAt);
+ const failed=mergeUsageSnapshots((await collect([social],async()=>failedSource)).snapshot,twice);
+ assert.equal(failed.records[social.id].status,'retained');assert.equal(failed.records[social.id].count,7);
+ assert.equal(failed.records[social.id].observedAt,old.observedAt);
+ assert.ok(usageObservations([social],failed).every(item=>item.value===null&&item.status==='retained'));
+});
 test('unavailable, disabled, invalid, missing and stale aggregates remain same-source failed evidence, not measured zero',async()=>{
  const badRows=[failedSource,{...missing,reason:'disabled',actionEvents:null},{...missing,reason:'scan-limit-exceeded',actionEvents:null},
   {...available,count:0,actionEvents:0},{...available,actionEvents:2},{...available,unit:'devices'},{...available,sampled:true},

@@ -487,6 +487,13 @@ the hosted MCP becomes available to the owner.
 seed-qualified owner-approved campaign receipt manifest in `COLLECTOR_TARGETS`.
 Only exact previously approved public artifact URLs are fetched (60 maximum,
 four concurrent, six seconds and 256 KB each, no redirects or publication).
+An exact approved Hugging Face public collection blocked by HTML authentication
+or rate limits may receive one additional anonymous request to its official
+collection metadata endpoint, with the same six-second and 256 KB bounds and
+no redirects. At most 120 requests per 60-target campaign cycle, and at most
+four concurrent requests. Successful metadata must match the public collection
+slug and remains distinct from its original blocked HTML status; it supplies
+no canonical URL, backlink or indexability proof.
 The private evidence-status route shows the latest receipt outcomes and retains
 last verified evidence on provider failure. Owner prefill queues a refresh,
 with a fifteen-minute minimum interval; interrupted cycles allow one retry.

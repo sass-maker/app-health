@@ -576,7 +576,8 @@ export class DashboardState extends StoreState {
     const ui=runtime.uiLibrary?(await this.uiSourceProjection(runtime,selected,store)).hostedSource:null;
     if(ui)sources['ui-source']={state:ui.resultCount===ui.targetCount&&ui.pageAudit?(Date.parse(at)-Date.parse(ui.finishedAt)<=7*86400000?'fresh':'stale'):'failed',cadence:'weekly',observedAt:ui.finishedAt,resultCount:ui.resultCount};
     const campaign=store.getMetadata('campaign-reconciliation:portfolio')?.value??payload.campaigns;
-    if(campaign)sources.campaigns=campaignOperationsEvidence(campaign,store.getMetadata('cloud:campaign-attempt')?.value,at);
+    const campaignAttempt=store.getMetadata('cloud:campaign-attempt')?.value;
+    if(campaign||campaignAttempt)sources.campaigns=campaignOperationsEvidence(campaign,campaignAttempt,at);
     const weekly=store.getMetadata('cloud:weekly-review-latest')?.value;if(weekly)sources['weekly-review']={state:Date.parse(at)-Date.parse(weekly.generatedAt)<=3_600_000?'fresh':'stale',cadence:'hourly',observedAt:weekly.generatedAt,resultCount:current.length};
     if(!productionWriterActive(this.env,store.getMetadata('cloud:runtime')?.value))unavailable('Fleet production operations unavailable');
     for(const source of Object.values(sources)){if(source.failure)source.failure={message:typeof source.failure.code==='string'&&/^[A-Z0-9_-]{1,80}$/u.test(source.failure.code)?source.failure.code:'Collector evidence unavailable'};}

@@ -38,6 +38,14 @@ test('campaign source exposes recent completed partial readings, unavailable cov
  const running={state:'running',lastAttemptAt:'2026-12-20T09:55:00.000Z'};
  assert.equal(campaignOperationsEvidence(campaign,running,now).refreshState,'running');
  assert.equal(campaignOperationsEvidence(campaign,running,'2026-12-20T10:15:00Z').refreshState,'failed');
+ const first=campaignOperationsEvidence(null,running,now);
+ assert.deepEqual([first.state,first.refreshState,first.observedAt],['unavailable','running',null]);
+ assert.equal(campaignOperationsEvidence(null,running,'2026-12-20T10:15:00Z').refreshState,'failed');
+ const allUnavailable={...campaign,counts:{candidates:1,verified:0,unavailable:1,notVerified:0}};
+ const retry=campaignOperationsEvidence(allUnavailable,running,now);
+ assert.equal(retry.state,'unavailable');assert.deepEqual(retry.campaignCounts,allUnavailable.counts);
+ const oldRetry=campaignOperationsEvidence(campaign,running,'2026-12-20T10:15:00Z');
+ assert.deepEqual(oldRetry.campaignCounts,campaign.counts);
 });
 test('actual Workerd weekly baselines and campaign receipts keep qualified history and bound refresh',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'app-health-derived-')),bundle=join(directory,'worker.mjs');
@@ -112,13 +120,14 @@ test('blocked public Hugging Face collection can be verified by exact public API
  const proof=map.get('campaign-reconciliation:portfolio').items[0];
  assert.deepEqual(requests,[collection.resultUrl,'https://huggingface.co/api/collections/owner/fixture-123']);
  assert.equal(proof.state,'externally-verified');assert.equal(proof.provenance,'provider-metadata');assert.equal(proof.metadataSource,'huggingface-collection-api');
+ assert.equal(proof.httpStatus,429);assert.equal(proof.metadataHttpStatus,200);assert.equal(proof.metadataUrl,'https://huggingface.co/api/collections/owner/fixture-123');assert.equal(Object.hasOwn(proof,'finalUrl'),false);
  for(const key of ['canonical','indexable','followState'])assert.equal(Object.hasOwn(proof,key),false);
  for(const [index,bad] of [{...metadata,slug:'owner/other'},{...metadata,private:true},{...metadata,items:null}].entries()){
    result=bad;await refresh(`2026-12-${19+index}T00:00:00Z`);
    const failed=map.get('campaign-reconciliation:portfolio').items[0];
    assert.equal(failed.state,'unavailable');assert.equal(failed.httpStatus,429);
    assert.equal(failed.lastVerified.provenance,'provider-metadata');
-   assert.equal(failed.lastVerified.metadataSource,'huggingface-collection-api');
+   assert.equal(failed.lastVerified.metadataSource,'huggingface-collection-api');assert.equal(failed.lastVerified.httpStatus,429);assert.equal(failed.lastVerified.metadataHttpStatus,200);assert.equal(failed.lastVerified.metadataUrl,proof.metadataUrl);
  }
 });
 test('approved Reddit campaign proof stays unavailable without any unauthenticated outbound call',async()=>{
