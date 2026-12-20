@@ -107,6 +107,7 @@ export interface FleetCatalogMember {
   catalog_id: string;
   app_id: string;
   kind: string | null;
+  browser_visitors?: 'applicable' | 'not_applicable' | 'unknown' | null;
 }
 
 function fleetMembershipKey(rows: FleetCatalogMember[]) {
@@ -118,10 +119,10 @@ export async function readFleetWorkspaceMembership(db: D1DatabaseLike, owner: Ow
   const { results } = await db
     .prepare(
       `
-    SELECT w.owner_id, active.catalog_id, active.app_id, active.kind
+    SELECT w.owner_id, active.catalog_id, active.app_id, active.kind, active.browser_visitors
     FROM workspaces w
     LEFT JOIN (
-      SELECT catalog.catalog_id, catalog.app_id, catalog.kind
+      SELECT catalog.catalog_id, catalog.app_id, catalog.kind, catalog.browser_visitors
       FROM current_workspace_catalog catalog
       JOIN workspace_apps membership ON membership.workspace_id=catalog.workspace_id AND membership.app_id=catalog.app_id
       JOIN apps ON apps.id=catalog.app_id AND apps.archived_at IS NULL
@@ -146,7 +147,12 @@ export async function readFleetWorkspaceMembership(db: D1DatabaseLike, owner: Ow
     )
   )
     throw Error('Invalid active Fleet catalog');
-  return members.map(({ catalog_id, app_id, kind }) => ({ catalog_id, app_id, kind }));
+  return members.map(({ catalog_id, app_id, kind, browser_visitors }) => ({
+    catalog_id,
+    app_id,
+    kind,
+    ...(browser_visitors ? { browser_visitors } : {}),
+  }));
 }
 
 const membershipHeader = 'x-app-health-fleet-membership';
@@ -174,10 +180,14 @@ export async function assertFleetMembershipUnchanged(
   owner: OwnerIdentity,
   before: FleetCatalogMember[],
 ) {
+  const current = await readFleetWorkspaceMembership(db, owner);
   if (
-    fleetMembershipKey(await readFleetWorkspaceMembership(db, owner)) !== fleetMembershipKey(before)
+    fleetMembershipKey(current) !== fleetMembershipKey(before) ||
+    current.some(
+      (row, index) => (row.browser_visitors ?? null) !== (before[index]?.browser_visitors ?? null),
+    )
   )
-    throw new FleetWorkspaceOwnerChanged('Fleet workspace membership changed');
+    throw new FleetWorkspaceOwnerChanged('Fleet workspace membership or applicability changed');
 }
 
 async function readCloudFleetMetrics(

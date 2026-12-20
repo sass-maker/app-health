@@ -1,3 +1,4 @@
+import { readOperationsSnapshot } from '@app-health/contracts';
 import { handleFleetOperations } from '../src/operations.js';
 import { URL } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -31,7 +32,7 @@ beforeAll(async () => {
     'CREATE TABLE workspaces (id TEXT PRIMARY KEY, owner_id TEXT)',
     'CREATE TABLE apps (id TEXT PRIMARY KEY, archived_at INTEGER)',
     'CREATE TABLE workspace_apps (workspace_id TEXT, app_id TEXT)',
-    'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT,kind TEXT)',
+    'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT,kind TEXT,browser_visitors TEXT)',
     'CREATE TABLE catalog_publishers (id TEXT PRIMARY KEY, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER,label TEXT,last_attempt_at INTEGER,last_success_at INTEGER,last_error TEXT)',
     await readFile(
       new URL('../migrations/0050_catalog_publisher_fleet_metrics.sql', import.meta.url),
@@ -43,7 +44,7 @@ beforeAll(async () => {
     "INSERT INTO workspaces VALUES ('fleet','account'), ('other','other-account')",
     "INSERT INTO apps VALUES ('a', NULL), ('b', NULL)",
     "INSERT INTO workspace_apps VALUES ('fleet', 'a'), ('other', 'b')",
-    "INSERT INTO current_workspace_catalog VALUES ('fleet', 'one', 'a','product'), ('other', 'two', 'b','product')",
+    "INSERT INTO current_workspace_catalog (workspace_id,catalog_id,app_id,kind) VALUES ('fleet', 'one', 'a','product'), ('other', 'two', 'b','product')",
     await readFile(
       new URL('../migrations/0049_fleet_metric_summaries.sql', import.meta.url),
       'utf8',
@@ -484,4 +485,243 @@ test('production Operations includes scoped runtime and latest actual journey re
   await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
   failedRead = false;
   expect((await get())?.status).toBe(403);
+});
+
+test('explicit catalog browser telemetry exemption is informational and never hides a different producer', async () => {
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  await db
+    .prepare(
+      "UPDATE current_workspace_catalog SET browser_visitors='not_applicable' WHERE catalog_id='one'",
+    )
+    .run();
+  const generatedAt = new Date(now).toISOString();
+  const base = {
+    schemaVersion: 'operations.v1',
+    generatedAt,
+    projects: [{ id: 'one', name: 'One', audience: 'public', kind: 'product' }],
+    families: ['probes', 'runtime-telemetry', 'collectors', 'usage'].map((id) => ({
+      id,
+      name: id,
+      producer: 'fixture',
+      collector: 'fixture',
+      connected: false,
+      limitations: 'Fixture',
+    })),
+    feeds: [
+      {
+        id: 'usage:one',
+        familyId: 'usage',
+        name: 'One · automatic usage',
+        projectIds: ['one'],
+        producer: 'app-health.browser-report',
+        collector: 'fixture',
+        collectedAt: generatedAt,
+        observedAt: null,
+        freshness: 'missing',
+        health: 'unknown',
+        summary: 'Missing usage',
+        limitations: 'Fixture',
+      },
+    ],
+    observations: [
+      {
+        id: 'usage:one:finding',
+        feedId: 'usage:one',
+        projectId: 'one',
+        scope: 'collector',
+        severity: 'warning',
+        status: 'open',
+        title: 'One: missing usage evidence',
+        detail: 'Missing usage',
+        observedAt: null,
+      },
+    ],
+  };
+  let race = false;
+  const get = async () =>
+    handleFleetOperations(
+      new Request('https://app.example.com/v1/workspace/operations', {
+        headers: { 'x-app-health-operations-usage-policy': 'v1' },
+      }),
+      db,
+      owner,
+      {
+        FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
+        FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
+        FLEET_PRODUCTION_READ: {
+          fleetMetricSummary: async () => Response.json({}),
+          fleetOperations: async () => {
+            if (race)
+              await db
+                .prepare(
+                  "UPDATE current_workspace_catalog SET browser_visitors='applicable' WHERE catalog_id='one'",
+                )
+                .run();
+            return Response.json(base);
+          },
+        },
+      },
+      { runtime: async () => null, monitoring: async () => null },
+      now,
+    );
+  try {
+    const result = await get();
+    expect(result?.status).toBe(200);
+    const first = readOperationsSnapshot(await result!.json());
+    expect(first.feeds.find((row: { id: string }) => row.id === 'usage:one')).toMatchObject({
+      usageNotApplicable: true,
+      health: 'unknown',
+      observedAt: null,
+    });
+    expect(
+      first.observations.find((row: { feedId: string }) => row.feedId === 'usage:one'),
+    ).toMatchObject({
+      severity: 'info',
+      status: 'unknown',
+      title: 'One: browser usage not applicable',
+    });
+    base.feeds[0].producer = 'owner.workflows';
+    const other = readOperationsSnapshot(await (await get())!.json());
+    expect(
+      other.observations.find((row: { feedId: string }) => row.feedId === 'usage:one')?.severity,
+    ).toBe('warning');
+    race = true;
+    expect((await get())?.status).toBe(403);
+  } finally {
+    await db
+      .prepare("UPDATE current_workspace_catalog SET browser_visitors=NULL WHERE catalog_id='one'")
+      .run();
+  }
+});
+
+test('older aging clients receive compatible warning feeds for newly qualified empty producers', async () => {
+  await db.prepare("UPDATE apps SET archived_at=NULL WHERE id='a'").run();
+  const generatedAt = new Date(now).toISOString();
+  try {
+    for (const [id, producer] of [
+      ['daddyrad', 'daddyrad.native-sessions'],
+      ['domain-inbox', 'domain-inbox.owner-workflows'],
+    ]) {
+      await db
+        .prepare("UPDATE current_workspace_catalog SET catalog_id=? WHERE workspace_id='fleet'")
+        .bind(id)
+        .run();
+      const base = {
+        schemaVersion: 'operations.v1',
+        generatedAt,
+        projects: [{ id, name: id, audience: 'internal', kind: 'product' }],
+        families: ['usage', 'probes', 'runtime-telemetry', 'collectors'].map((key) => ({
+          id: key,
+          name: key,
+          producer: 'fixture',
+          collector: 'fixture',
+          connected: false,
+          limitations: 'fixture',
+        })),
+        feeds: [
+          {
+            id: `usage:${id}`,
+            familyId: 'usage',
+            name: `${id} · automatic usage`,
+            projectIds: [id],
+            producer,
+            collector: 'fixture',
+            collectedAt: generatedAt,
+            observedAt: generatedAt,
+            freshness: 'missing',
+            health: 'unknown',
+            summary: 'No retained usage evidence',
+            limitations: 'Current window',
+            qualifiedEmptyUsage: true,
+          },
+        ],
+        observations: [
+          {
+            id: `usage:${id}:finding`,
+            feedId: `usage:${id}`,
+            projectId: id,
+            scope: 'collector',
+            severity: 'info',
+            status: 'unknown',
+            title: 'Empty usage evidence',
+            detail: 'Unknown',
+            observedAt: generatedAt,
+          },
+        ],
+      };
+      const get = (capable: boolean, clock: number | (() => number) = now, onRead?: () => void) =>
+        handleFleetOperations(
+          new Request('https://app.example.com/v1/workspace/operations', {
+            headers: {
+              'x-app-health-operations-aging': 'v1',
+              ...(capable ? { 'x-app-health-operations-usage-policy': 'v1' } : {}),
+            },
+          }),
+          db,
+          owner,
+          {
+            FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
+            FLEET_PRODUCTION_WORKSPACE_ID: 'fleet',
+            FLEET_PRODUCTION_READ: {
+              fleetMetricSummary: async () => Response.json({}),
+              fleetOperations: async () => {
+                onRead?.();
+                return Response.json(base);
+              },
+            },
+          },
+          { runtime: async () => null, monitoring: async () => null },
+          clock,
+        );
+      const legacy = readOperationsSnapshot(await (await get(false))!.json());
+      expect(
+        legacy.feeds.find((feed) => feed.id === `usage:${id}`)?.qualifiedEmptyUsage,
+      ).toBeUndefined();
+      expect(legacy.feeds.find((feed) => feed.id === `usage:${id}`)?.limitations).toContain(
+        'no numeric usage reading',
+      );
+      expect(legacy.feeds.find((feed) => feed.id === `usage:${id}`)?.limitations).not.toContain(
+        'expired',
+      );
+      expect(legacy.observations.find((row) => row.feedId === `usage:${id}`)?.severity).toBe(
+        'warning',
+      );
+      const capable = readOperationsSnapshot(await (await get(true))!.json());
+      expect(capable.feeds.find((feed) => feed.id === `usage:${id}`)?.qualifiedEmptyUsage).toBe(
+        true,
+      );
+      expect(capable.observations.find((row) => row.feedId === `usage:${id}`)?.severity).toBe(
+        'info',
+      );
+      base.generatedAt = new Date(now - 20_000).toISOString();
+      base.feeds[0].observedAt = new Date(now - 86_400_000 - 10_000).toISOString();
+      base.observations[0].observedAt = base.feeds[0].observedAt;
+      const crossed = readOperationsSnapshot(await (await get(false))!.json());
+      expect(crossed.feeds.find((feed) => feed.id === `usage:${id}`)?.limitations).toContain(
+        'has expired',
+      );
+      expect(
+        crossed.feeds.find((feed) => feed.id === `usage:${id}`)?.qualifiedEmptyUsage,
+      ).toBeUndefined();
+      base.feeds[0].observedAt = new Date(now - 86_400_000 + 1000).toISOString();
+      base.observations[0].observedAt = base.feeds[0].observedAt;
+      let delivered = now;
+      const delayed = readOperationsSnapshot(
+        await (await get(
+          false,
+          () => delivered,
+          () => {
+            delivered += 2000;
+          },
+        ))!.json(),
+      );
+      expect(delayed.feeds.find((feed) => feed.id === `usage:${id}`)?.limitations).toContain(
+        'has expired',
+      );
+    }
+  } finally {
+    await db
+      .prepare("UPDATE current_workspace_catalog SET catalog_id='one' WHERE workspace_id='fleet'")
+      .run();
+  }
 });

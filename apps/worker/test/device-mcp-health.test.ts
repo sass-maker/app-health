@@ -77,14 +77,14 @@ beforeAll(async () => {
     'CREATE TABLE workspaces(id TEXT PRIMARY KEY,owner_id TEXT)',
     'CREATE TABLE apps(id TEXT PRIMARY KEY,archived_at INTEGER)',
     'CREATE TABLE workspace_apps(workspace_id TEXT,app_id TEXT)',
-    'CREATE TABLE current_workspace_catalog(workspace_id TEXT,catalog_id TEXT,app_id TEXT,kind TEXT)',
+    'CREATE TABLE current_workspace_catalog(workspace_id TEXT,catalog_id TEXT,app_id TEXT,kind TEXT,browser_visitors TEXT)',
     'CREATE TABLE catalog_publishers(id TEXT PRIMARY KEY,verifier_hash TEXT,workspace_id TEXT,approved_at INTEGER,revoked_at INTEGER,label TEXT,expires_at INTEGER,last_attempt_at INTEGER,last_success_at INTEGER,last_error TEXT,fleet_metrics_enabled INTEGER)',
     'CREATE TABLE workspace_portfolio_snapshots(workspace_id TEXT,projection_hash TEXT,updated_at INTEGER,projects_json TEXT)',
     await readFile(new URL('../migrations/0051_device_mcp_health.sql', import.meta.url), 'utf8'),
     "INSERT INTO workspaces VALUES ('fleet','account'),('other','elsewhere')",
     "INSERT INTO apps VALUES ('a',NULL),('b',NULL)",
     "INSERT INTO workspace_apps VALUES ('fleet','a'),('fleet','b')",
-    "INSERT INTO current_workspace_catalog VALUES ('fleet','daddyrad','a','product'),('fleet','codevetter','b','product')",
+    "INSERT INTO current_workspace_catalog (workspace_id,catalog_id,app_id,kind) VALUES ('fleet','daddyrad','a','product'),('fleet','codevetter','b','product')",
     `INSERT INTO workspace_portfolio_snapshots VALUES ('fleet','${hash}',${now},'[]')`,
     `INSERT INTO catalog_publishers VALUES ('${id}','${verifier}','fleet',${now - 1},NULL,'Fixture',${now + day},NULL,NULL,NULL,0)`,
   ])
@@ -252,7 +252,9 @@ test('Operations attaches only consented D1 runtime to capable clients and degra
   await db.prepare("INSERT INTO apps VALUES ('c',NULL)").run();
   await db.prepare("INSERT INTO workspace_apps VALUES ('fleet','c')").run();
   await db
-    .prepare("INSERT INTO current_workspace_catalog VALUES ('fleet','fleet-social','c','product')")
+    .prepare(
+      "INSERT INTO current_workspace_catalog (workspace_id,catalog_id,app_id,kind) VALUES ('fleet','fleet-social','c','product')",
+    )
     .run();
   const read = async (
     clock = now,

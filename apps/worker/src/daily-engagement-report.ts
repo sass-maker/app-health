@@ -1246,10 +1246,19 @@ async function readDailyEngagementBrowser(
   };
 }
 
+function nativeAggregateInteger(value: unknown, minimum: number): number {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim()))
+    throw new Error('invalid native session aggregate');
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < minimum)
+    throw new Error('invalid native session aggregate');
+  return parsed;
+}
+
 /** Count only observed, unsampled native-session projection rows. */
-async function readDailyEngagementNativeSessions(
+export async function readDailyEngagementNativeSessions(
   workspace: string,
-  catalog: readonly CatalogProductRow[],
+  catalog: readonly Pick<CatalogProductRow, 'app_id' | 'environment_id'>[],
   from: number,
   to: number,
   query: AnalyticsEngineQuery,
@@ -1275,12 +1284,10 @@ async function readDailyEngagementNativeSessions(
       rows: rows.map((row) => {
         if (typeof row.app_id !== 'string' || !allowedApps.has(row.app_id) || seen.has(row.app_id))
           throw new Error('invalid native session app');
+        const sessions = nativeAggregateInteger(row.sessions, 0);
+        const sample = nativeAggregateInteger(row.sample_interval, 1);
         seen.add(row.app_id);
-        return {
-          app_id: row.app_id,
-          sessions: Math.max(0, Math.round(num(row.sessions))),
-          sample_interval: Math.max(1, Math.round(num(row.sample_interval))),
-        };
+        return { app_id: row.app_id, sessions, sample_interval: sample };
       }),
       measured: true,
     };

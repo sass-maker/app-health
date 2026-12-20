@@ -9,6 +9,7 @@ import {
   localMcpSummary,
   localMcpLimitations,
   expireQualifiedEmptyUsage,
+  qualifiedEmptyUsageExpired,
   DEVICE_MCP_HEALTH_MAX_AGE_MS,
   runtimeObservationCurrent,
   type DeviceMcpHealthReport,
@@ -86,6 +87,41 @@ function unavailableFeed(
       limitations: 'No current source observation could be verified.',
     },
     'collector',
+  );
+}
+function qualifyBrowserUsageApplicability(snapshot: OperationsSnapshot, members: CatalogMember[]) {
+  const exempt = new Set(
+    members.filter((row) => row.browser_visitors === 'not_applicable').map((row) => row.catalog_id),
+  );
+  const summary =
+    'Browser usage telemetry is explicitly out of scope for this project. Usage remains unknown.';
+  const excluded = new Set<string>();
+  snapshot.feeds = snapshot.feeds.map((feed) => {
+    delete feed.usageNotApplicable;
+    if (
+      feed.familyId !== 'usage' ||
+      feed.producer !== 'app-health.browser-report' ||
+      feed.projectIds.length !== 1 ||
+      !exempt.has(feed.projectIds[0]) ||
+      feed.id !== `usage:${feed.projectIds[0]}` ||
+      feed.observedAt !== null ||
+      feed.freshness !== 'missing' ||
+      feed.health !== 'unknown'
+    )
+      return feed;
+    excluded.add(feed.id);
+    return { ...feed, summary, usageNotApplicable: true };
+  });
+  snapshot.observations = snapshot.observations.map((row) =>
+    excluded.has(row.feedId) && row.id === `${row.feedId}:finding` && row.scope === 'collector'
+      ? {
+          ...row,
+          severity: 'info',
+          status: 'unknown',
+          title: `${snapshot.projects.find((project) => project.id === row.projectId)?.name ?? 'Project'}: browser usage not applicable`,
+          detail: summary,
+        }
+      : row,
   );
 }
 function appendOperationsSources(
@@ -343,8 +379,9 @@ export async function handleFleetOperations(
   owner: OwnerIdentity,
   env: FleetProductionMetricBindings,
   reads: { runtime: () => Promise<unknown>; monitoring: () => Promise<unknown> },
-  now = Date.now(),
+  clock: number | (() => number) = Date.now,
 ): Promise<Response | null> {
+  const now = typeof clock === 'number' ? clock : clock();
   const url = new URL(request.url);
   if (url.pathname !== '/v1/workspace/operations') return null;
   if (
@@ -408,6 +445,7 @@ export async function handleFleetOperations(
     )
       throw Error('Operations catalog mismatch');
     stripUpstreamDeviceRuntime(snapshot, now);
+    qualifyBrowserUsageApplicability(snapshot, members);
     const supportsAging = request.headers.get('x-app-health-operations-aging') === 'v1';
     if (supportsAging || request.headers.get('x-app-health-device-mcp-health') === 'v1') {
       const deviceReport = await readDeviceMcpHealth(db, owner.workspaceId, owner.id).catch(
@@ -415,14 +453,23 @@ export async function handleFleetOperations(
       );
       appendLocalRuntime(snapshot, deviceReport, now);
     }
-    if (!supportsAging) {
-      snapshot.feeds = snapshot.feeds.map((feed) =>
-        feed.qualifiedEmptyUsage ? expireQualifiedEmptyUsage(feed, snapshot.observations) : feed,
-      );
-    }
     await assertFleetMembershipUnchanged(db, owner, members);
+    const deliveryAt = typeof clock === 'number' ? clock : clock();
+    const supportsUsagePolicy =
+      request.headers.get('x-app-health-operations-usage-policy') === 'v1';
+    snapshot.feeds = snapshot.feeds.map((feed) => {
+      if (qualifiedEmptyUsageExpired(feed, deliveryAt))
+        return expireQualifiedEmptyUsage(feed, snapshot.observations);
+      if (
+        feed.qualifiedEmptyUsage &&
+        (!supportsAging || (!supportsUsagePolicy && feed.id !== 'usage:fleet-social'))
+      )
+        return expireQualifiedEmptyUsage(feed, snapshot.observations, 'unsupported');
+      if (!supportsUsagePolicy) delete feed.usageNotApplicable;
+      return feed;
+    });
     return withFleetMembership(
-      json(200, appendOperationsSources(snapshot, members, runtime, monitoring, now)),
+      json(200, appendOperationsSources(snapshot, members, runtime, monitoring, deliveryAt)),
       revision,
     );
   } catch (error) {

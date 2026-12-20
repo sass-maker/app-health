@@ -93,6 +93,7 @@ export interface OperationsFeed {
   localQualification?: LocalCiQualification;
   localRuntime?: LocalRuntimeObservation;
   qualifiedEmptyUsage?: true;
+  usageNotApplicable?: true;
 }
 export interface OperationsObservation {
   id: string;
@@ -195,16 +196,22 @@ function validLocalRuntimeFeed(value: Record<string, unknown>): boolean {
     validLocalCi(value.localRuntime)
   );
 }
+const qualifiedUsageSources: Readonly<Record<string, string>> = {
+  'fleet-social': 'fleet-social.aggregate-ledger',
+  'domain-inbox': 'domain-inbox.owner-workflows',
+  daddyrad: 'daddyrad.native-sessions',
+};
 function validQualifiedEmptyUsage(value: Record<string, unknown>): boolean {
   if (value.qualifiedEmptyUsage === undefined) return true;
+  if (!Array.isArray(value.projectIds) || value.projectIds.length !== 1) return false;
+  const id = value.projectIds[0];
   return (
     value.qualifiedEmptyUsage === true &&
     value.familyId === 'usage' &&
-    value.id === 'usage:fleet-social' &&
-    value.producer === 'fleet-social.aggregate-ledger' &&
-    Array.isArray(value.projectIds) &&
-    value.projectIds.length === 1 &&
-    value.projectIds[0] === 'fleet-social' &&
+    typeof id === 'string' &&
+    Object.hasOwn(qualifiedUsageSources, id) &&
+    value.id === `usage:${id}` &&
+    value.producer === qualifiedUsageSources[id] &&
     typeof value.observedAt === 'string' &&
     date(value.observedAt) &&
     value.freshness === 'missing' &&
@@ -212,7 +219,22 @@ function validQualifiedEmptyUsage(value: Record<string, unknown>): boolean {
   );
 }
 function validFeedQualifications(value: Record<string, unknown>): boolean {
-  return validLocalCiFeed(value) && validLocalRuntimeFeed(value) && validQualifiedEmptyUsage(value);
+  return (
+    validLocalCiFeed(value) &&
+    validLocalRuntimeFeed(value) &&
+    validQualifiedEmptyUsage(value) &&
+    (value.usageNotApplicable === undefined ||
+      (value.usageNotApplicable === true &&
+        value.familyId === 'usage' &&
+        value.producer === 'app-health.browser-report' &&
+        Array.isArray(value.projectIds) &&
+        value.projectIds.length === 1 &&
+        value.id === `usage:${value.projectIds[0]}` &&
+        value.observedAt === null &&
+        value.freshness === 'missing' &&
+        value.health === 'unknown' &&
+        value.qualifiedEmptyUsage === undefined))
+  );
 }
 function validFeed(value: unknown): value is OperationsFeed {
   return (
@@ -308,6 +330,7 @@ function publicFeed(feed: OperationsFeed): OperationsFeed {
     localQualification,
     localRuntime,
     qualifiedEmptyUsage,
+    usageNotApplicable,
   } = feed;
   return {
     id,
@@ -325,6 +348,7 @@ function publicFeed(feed: OperationsFeed): OperationsFeed {
     ...(evidenceUrl ? { evidenceUrl } : {}),
     ...(maximumAgeMs ? { maximumAgeMs } : {}),
     ...(qualifiedEmptyUsage ? { qualifiedEmptyUsage } : {}),
+    ...(usageNotApplicable ? { usageNotApplicable } : {}),
     ...(localRuntime
       ? { localRuntime: { checkedAt: localRuntime.checkedAt, status: localRuntime.status } }
       : {}),
@@ -418,6 +442,7 @@ function ageLocalMcp(
 export function expireQualifiedEmptyUsage(
   feed: OperationsFeed,
   observations: OperationsSnapshot['observations'],
+  reason: 'expired' | 'unsupported' = 'expired',
 ): OperationsFeed {
   const { qualifiedEmptyUsage: _qualification, ...expired } = feed;
   const summary = 'Usage reading unavailable; this is not zero use.';
@@ -429,13 +454,20 @@ export function expireQualifiedEmptyUsage(
       ...observations[index],
       severity: 'warning',
       status: 'open',
-      title: 'Fleet Social: missing usage evidence',
+      title: `${feed.name.replace(/ · automatic usage$/, '')}: missing usage evidence`,
       detail: summary,
     };
-  return { ...expired, summary };
+  return {
+    ...expired,
+    summary,
+    limitations:
+      reason === 'expired'
+        ? `Last qualified check at ${feed.observedAt} has expired; a fresh production observation is required.`
+        : `Production source checked at ${feed.observedAt}; no numeric usage reading was retained.`,
+  };
 }
 
-function qualifiedEmptyUsageExpired(feed: OperationsFeed, now: number): boolean {
+export function qualifiedEmptyUsageExpired(feed: OperationsFeed, now: number): boolean {
   if (!feed.qualifiedEmptyUsage || !feed.observedAt) return false;
   const checked = Date.parse(feed.observedAt);
   return now - checked > 86_400_000 || checked > now + 300_000;

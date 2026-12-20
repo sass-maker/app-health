@@ -621,6 +621,23 @@ An absent binding, unavailable source, missing retained evidence or invalid resp
 history and does not synthesize a zero count. The measurement remains a workflow-account proxy,
 not qualified human adoption. There is no public route or new external provider request.
 
+### Approved native and private workflow usage
+
+Bind `APP_HEALTH_NATIVE_USAGE` to the App Health core Worker's named
+`FleetNativeUsageAggregate` entrypoint, and `FLEET_MAIL_USAGE` to Fleet Mail's
+named `FleetMailUsageAggregate` entrypoint in the active production owner Worker.
+Each configured current product uses one no-argument aggregate read per existing
+usage collection with a ten-second deadline. The native provider checks the
+fixed production owner, DaddyRad's catalog membership and native applicability
+before and after one grouped 30-day native-session query. It returns unknown
+when the source is sampled, unavailable or contains no retained sessions. Fleet
+Mail reports selected commands in 30 UTC dates, including the current partial
+day, and distinguishes web and MCP commands on its single owner account. Mail
+contents, recipients and identities are excluded. Neither source treats
+commands or sessions as human adoption. These private service bindings require
+no credentials or new resources and replace the corresponding browser proxy
+only after a production aggregate collection is attempted.
+
 ### Scheduled independent-index GEO
 
 The weekly `fleet-production-geo.yml` lane searches the exact 44 queries in the

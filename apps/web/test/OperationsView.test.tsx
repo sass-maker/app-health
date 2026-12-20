@@ -620,6 +620,9 @@ it('negotiates device runtime and describes current versus expired device observ
   expect(new Headers(fetch.mock.calls[0][1]?.headers).get('x-app-health-device-mcp-health')).toBe(
     'v1',
   );
+  expect(
+    new Headers(fetch.mock.calls[0][1]?.headers).get('x-app-health-operations-usage-policy'),
+  ).toBe('v1');
   expect(screen.queryByText('public owner device check failed')).toBeNull();
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'Observation status' }), {
     key: 'ArrowDown',
@@ -631,4 +634,44 @@ it('negotiates device runtime and describes current versus expired device observ
       'Owner device check expired. Current runtime needs rechecking.',
     ),
   ).toBeTruthy();
+});
+
+it('keeps catalog-exempt browser usage informational and out of coverage gaps', async () => {
+  const fixture = operationsFixture();
+  fixture.feeds[1] = {
+    ...fixture.feeds[1],
+    id: 'usage:internal',
+    producer: 'app-health.browser-report',
+    observedAt: null,
+    freshness: 'missing',
+    usageNotApplicable: true,
+    summary: 'Browser usage is out of scope.',
+  };
+  fixture.observations[1] = {
+    ...fixture.observations[1],
+    feedId: 'usage:internal',
+    severity: 'info',
+    status: 'unknown',
+    title: 'Browser usage not applicable',
+    detail: 'Browser usage is out of scope.',
+    observedAt: null,
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => previewResponse(fixture)),
+  );
+  render(<OperationsView ownerToken="owner" />);
+  await screen.findByText('Current build failed');
+  expect(screen.getByText('3 feeds checked · 1 with readable data')).toBeTruthy();
+  expect(screen.getByText('1 informational observations kept separate')).toBeTruthy();
+  expect(
+    within(screen.getByLabelText('Operations totals')).getByText('Collection coverage gaps')
+      .parentElement,
+  ).toHaveTextContent('1');
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'sources 1' }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(screen.getByText('1 not applicable')).toBeTruthy();
+  expect(screen.getByText('catalog policy')).toBeTruthy();
 });

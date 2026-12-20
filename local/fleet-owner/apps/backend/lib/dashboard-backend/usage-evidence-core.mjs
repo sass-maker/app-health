@@ -1,4 +1,4 @@
-import { FLEET_SOCIAL_USAGE_PROVIDER, INTERNAL_USAGE_SOURCES as INTERNAL_SOURCES } from './measurement-contract.mjs';
+import { FLEET_SOCIAL_USAGE_PROVIDER, FLEET_MAIL_USAGE_PROVIDER, DADDYRAD_USAGE_PROVIDER, CLOUD_USAGE_SOURCES, INTERNAL_USAGE_SOURCES as INTERNAL_SOURCES } from './measurement-contract.mjs';
 import { isCurrentPortfolioProject } from './domain-scope.mjs';
 
 const ORIGIN = 'https://health.sassmaker.com';
@@ -19,7 +19,8 @@ const eventCount = events => {
   return number(events.reduce((sum, event) => sum + event.count, 0));
 };
 const usageUnit = value => ['sessions', 'browsers', 'devices', 'users'].includes(value) ? value : null;
-const internalRow = (id, row) => row?.source === INTERNAL_SOURCES[id] && Boolean(INTERNAL_SOURCES[id]);
+const cloudRow = (id, row) => Boolean(CLOUD_USAGE_SOURCES[id]) && row?.source === CLOUD_USAGE_SOURCES[id];
+const internalRow = (id, row) => cloudRow(id,row) || Boolean(INTERNAL_SOURCES[id]) && row?.source === INTERNAL_SOURCES[id];
 const iso = (value) => ['number', 'string'].includes(typeof value) && Number.isFinite(new Date(value).getTime()) ? new Date(value).toISOString() : null;
 
 function timingPercentile(sorted, percentile) {
@@ -91,6 +92,10 @@ export function mergeUsageSnapshots(snapshot, previous) {
   const previousDay = iso(previous?.observedAt)?.slice(0, 10);
   const records = Object.fromEntries(Object.entries(snapshot.records).map(([id, row]) => {
     const old = previous?.records?.[id];
+    // The production aggregate owns its source from the first attempted collection.
+    // Retain historical local evidence separately; never substitute it for the cloud source.
+    if (cloudRow(id, old) && !cloudRow(id, row)) return [id,old];
+    if (cloudRow(id, row) && !cloudRow(id, old)) return [id,row];
     // A daily browser refresh cannot erase a tool's explicit local/workflow counter.
     if (internalRow(id, old) && (!internalRow(id, row) || Date.parse(row.observedAt) < Date.parse(old.observedAt))) return [id, old];
     if (internalRow(id, row) && !internalRow(id, old)) return [id, row];
@@ -99,9 +104,9 @@ export function mergeUsageSnapshots(snapshot, previous) {
     // An authoritative empty ledger is a valid current observation of no
     // retained evidence. Keep the last measured snapshot separately so a later
     // fetch failure can display historical evidence without inventing current use.
-    const measured=id==='fleet-social'&&old?.status==='empty'?old.lastMeasured:old;
-    const retainedCount=number(measured?.count),retainedEvents=id==='fleet-social'&&internalRow(id,measured)?number(measured?.actionEvents):null;
-    if(id==='fleet-social'&&internalRow(id,row)&&row.status==='empty'&&internalRow(id,measured)&&(retainedCount!==null||retainedEvents!==null)){
+    const measured=cloudRow(id,old)&&old?.status==='empty'?old.lastMeasured:old;
+    const retainedCount=number(measured?.count),retainedEvents=cloudRow(id,measured)?number(measured?.actionEvents):null;
+    if(cloudRow(id,row)&&row.status==='empty'&&cloudRow(id,measured)&&(retainedCount!==null||retainedEvents!==null)){
       const lastMeasured=Object.fromEntries(['source','providerSource','count','unit','actionEvents','observedAt','window','sampled'].filter(key=>measured[key]!==undefined).map(key=>[key,measured[key]]));
       return [id,{...row,lastMeasured}];
     }
@@ -126,18 +131,23 @@ export function usageObservations(projects, snapshot) {
     const row = snapshot?.records?.[project.id];
     const retained = row?.status === 'retained';
     const bounds = String(row?.window ?? '').split(' to ').map(value => Date.parse(value));
-    const validWindow = bounds.length === 2 && bounds.every(Number.isFinite) && Math.abs(bounds[1] - bounds[0] - 30 * 86_400_000) <= 60_000 && bounds[1] <= Date.parse(row.observedAt) + 300_000 && Date.parse(row.observedAt) - bounds[1] <= 86_400_000;
+    const mailCloud=project.id==='domain-inbox'&&row?.source===CLOUD_USAGE_SOURCES['domain-inbox'];
+    const windowValid=mailCloud?bounds[0]===Math.floor(bounds[1]/86_400_000)*86_400_000-29*86_400_000:Math.abs(bounds[1]-bounds[0]-30*86_400_000)<=60_000;
+    const validWindow = bounds.length === 2 && bounds.every(Number.isFinite) && windowValid && bounds[1] <= Date.parse(row.observedAt) + 300_000 && Date.parse(row.observedAt) - bounds[1] <= 86_400_000;
     const invalidWindow = row && !['failed', 'unmapped', 'retained'].includes(row.status) && !validWindow;
     const status = invalidWindow ? 'invalid' : row?.status;
     const local = internalRow(project.id, row);
     const socialCloud=local&&project.id==='fleet-social'&&row.providerSource===FLEET_SOCIAL_USAGE_PROVIDER;
+    const mailWorkflow=mailCloud&&row.providerSource===FLEET_MAIL_USAGE_PROVIDER;
+    const nativeCloud=project.id==='daddyrad'&&cloudRow(project.id,row)&&row.providerSource===DADDYRAD_USAGE_PROVIDER;
+    const cloud=socialCloud||mailWorkflow||nativeCloud;
     return [
-      { id: local ? 'monthly-local-proxy' : 'monthly-browser-proxy', label: socialCloud?'30-day cloud workflow account proxy':local ? '30-day local / workflow activity proxy' : '30-day browser / session proxy', value: retained || !usageUnit(row?.unit) ? null : number(row?.count),
+      { id: local ? 'monthly-local-proxy' : 'monthly-browser-proxy', label: nativeCloud?'30-day native foreground sessions':mailWorkflow?'30 UTC-date owner workflow account proxy':socialCloud?'30-day cloud workflow account proxy':local ? '30-day local / workflow activity proxy' : '30-day browser / session proxy', value: retained || !usageUnit(row?.unit) ? null : number(row?.count),
         unit: usageUnit(row?.unit) ?? '', observedAt: row?.observedAt ?? null,
         window: row?.window ?? 'rolling 30 days', qualification: retained || !usageUnit(row?.unit) || number(row?.count) === null ? 'unknown' : 'proxy',
         status: status ?? (number(row?.count) === null ? 'unknown' : 'available'),
         gap: [invalidWindow ? 'Missing or invalid 30-day evaluation window.' : null, row?.gap ?? 'Browser identifiers are not people; QA and automation may remain. No qualified core-action or churn cohort.'].filter(Boolean).join(' ') },
-      { id: 'high-intent-events', metricId: 'high-intent', label: socialCloud?'Workflow ledger events (unqualified)':'Named action events (unqualified)', value: retained ? null : number(row?.actionEvents),
+      { id: 'high-intent-events', metricId: 'high-intent', label: nativeCloud?'Action events (not collected)':(socialCloud||mailWorkflow)?'Workflow ledger events (unqualified)':'Named action events (unqualified)', value: retained ? null : number(row?.actionEvents),
         unit: 'events', observedAt: row?.observedAt ?? null, window: row?.window ?? 'rolling 30 days',
         qualification: retained || number(row?.actionEvents) === null ? 'unknown' : 'proxy',
         status: status ?? (number(row?.actionEvents) === null ? 'unknown' : 'available'),
@@ -147,7 +157,7 @@ export function usageObservations(projects, snapshot) {
             : `Last-known ${row.actionEvents} events observed ${row.observedAt}; retained historical value, current refresh unavailable.`
           : row?.gap,
         'Event occurrences are not completed core workflows or distinct active people.'].filter(Boolean).join(' ') },
-    ].map((observation) => ({ ...observation, projectId: project.id, source: local ? row.source : 'app-health.browser-report', context: { method: socialCloud?'Automatic production workflow aggregate; not qualified human adoption':local ? 'Automatic local/workflow aggregate; not qualified human adoption' : '30-day browser aggregate; does not cover all local/native usage', scope: socialCloud?'Fleet Social production ledger':local ? 'Local counter / retained workflow metadata' : 'Production browser tracking', sampled: row?.sampled ?? null, detail: row?.providerSource ? `Provider source: ${row.providerSource}` : 'Sampling status unavailable in retained source' } }));
+    ].map((observation) => ({ ...observation, projectId: project.id, source: local ? row.source : 'app-health.browser-report', context: { method: cloud?'Automatic production aggregate; not qualified human adoption':local ? 'Automatic local/workflow aggregate; not qualified human adoption' : '30-day browser aggregate; does not cover all local/native usage', scope: nativeCloud?'DaddyRad production native foreground sessions':mailWorkflow?'Fleet Mail production owner workflows':socialCloud?'Fleet Social production ledger':local ? 'Local counter / retained workflow metadata' : 'Production browser tracking', sampled: row?.sampled ?? null, detail: row?.providerSource ? `Provider source: ${row.providerSource}` : 'Sampling status unavailable in retained source' } }));
   });
 }
 

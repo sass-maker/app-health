@@ -1,5 +1,5 @@
 import { expect, it, vi, afterEach } from 'vitest';
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 import entry from '../src/analytics-entry.js';
 import { providerFixture } from './payment-provider-fixture.js';
 import { pumpProviderJobs, dispatchProviderJob } from '../src/payment-provider-wake.js';

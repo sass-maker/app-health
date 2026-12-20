@@ -460,6 +460,7 @@ it('expires explicitly qualified empty usage in an already loaded snapshot witho
     summary: 'Usage reading unavailable; this is not zero use.',
   });
   expect(expired.feeds.at(-1)).not.toHaveProperty('qualifiedEmptyUsage');
+  expect(expired.feeds.at(-1)?.limitations).toContain('has expired');
   expect(expired.observations.at(-1)).toMatchObject({
     severity: 'warning',
     status: 'open',

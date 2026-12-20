@@ -523,7 +523,9 @@ function normalizeSiteHealth(builder, siteHealth) {
       health: state === 'current' ? 'healthy' : 'unknown',
       ...(qualifiedEmpty ? { qualifiedEmptyUsage: true } : {}),
       summary: qualifiedEmpty
-        ? 'Current workflow ledger contains no retained evidence; usage remains unknown.'
+        ? project.id === 'fleet-social'
+          ? 'Current workflow ledger contains no retained evidence; usage remains unknown.'
+          : 'Current production source contains no retained evidence; usage remains unknown.'
         : row.value === null
           ? 'Usage reading unavailable; this is not zero use.'
           : `${row.value} ${clean(row.unit)} in the retained source window.`,
@@ -543,18 +545,39 @@ function normalizeSiteHealth(builder, siteHealth) {
 // adoption. Null values intentionally have missing measurement state, so the
 // original validated collection timestamp and window qualify coverage instead.
 function qualifiedEmptyLedger(projectId, row, now) {
+  const allowed = {
+    'fleet-social': {
+      source: 'fleet-social.aggregate-ledger',
+      unit: 'users',
+      scope: 'Fleet Social production ledger',
+      detail: 'Provider source: Fleet Social production aggregate ledger',
+    },
+    'domain-inbox': {
+      source: 'domain-inbox.owner-workflows',
+      unit: 'users',
+      scope: 'Fleet Mail production owner workflows',
+      detail: 'Provider source: Fleet Mail production owner workflow aggregate',
+    },
+    daddyrad: {
+      source: 'daddyrad.native-sessions',
+      unit: 'sessions',
+      scope: 'DaddyRad production native foreground sessions',
+      detail: 'Provider source: App Health production native foreground sessions',
+    },
+  };
+  const policy = allowed[projectId];
   if (
-    projectId !== 'fleet-social' ||
+    !policy ||
     row.id !== 'monthly-local-proxy' ||
-    row.source !== 'fleet-social.aggregate-ledger' ||
+    row.source !== policy.source ||
     row.status !== 'empty' ||
     row.value !== null ||
     row.qualification !== 'unknown' ||
-    row.unit !== 'users' ||
+    row.unit !== policy.unit ||
     row.measurement?.state !== 'missing' ||
     row.measurement?.cadence !== 'daily' ||
-    row.context?.scope !== 'Fleet Social production ledger' ||
-    row.context?.detail !== 'Provider source: Fleet Social production aggregate ledger'
+    row.context?.scope !== policy.scope ||
+    row.context?.detail !== policy.detail
   )
     return false;
   const checked = Date.parse(row.observedAt ?? ''),
@@ -564,13 +587,17 @@ function qualifiedEmptyLedger(projectId, row, now) {
   const bounds = String(row.window ?? '')
     .split(' to ')
     .map((value) => Date.parse(value));
+  const exactWindow =
+    projectId === 'domain-inbox'
+      ? bounds[0] === Math.floor(bounds[1] / day) * day - 29 * day
+      : Math.abs(bounds[1] - bounds[0] - 30 * day) <= 60_000;
   return (
     Number.isFinite(checked) &&
     checked <= current + tolerance &&
     current - checked <= day &&
     bounds.length === 2 &&
     bounds.every(Number.isFinite) &&
-    Math.abs(bounds[1] - bounds[0] - 30 * day) <= 60_000 &&
+    exactWindow &&
     bounds[1] <= checked + tolerance &&
     checked - bounds[1] <= day
   );
