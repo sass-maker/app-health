@@ -74,7 +74,10 @@ function assertAccount(c: ConnectionRow, row: Resource, kind: 'payment' | 'refun
       object(row.customer).organization_id;
     if (account !== c.account_id) throw new ProviderError('provider_account_mismatch', 409);
   }
-  if (c.provider === 'dodo' && (row.business_id !== c.account_id || row.brand_id !== c.selector))
+  if (
+    c.provider === 'dodo' &&
+    (row.business_id !== (c.dodo_business_id ?? c.account_id) || row.brand_id !== c.selector)
+  )
     throw new ProviderError('provider_account_or_brand_mismatch', 409);
 }
 function resourceAmount(c: ConnectionRow, row: Resource, kind: 'payment' | 'refund') {

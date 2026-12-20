@@ -13,12 +13,11 @@ export const MASTER = JSON.stringify({
   active: 'test-key',
   keys: [{ id: 'test-key', key: btoa('a'.repeat(32)) }],
 });
-export function providerFixture(provider: PaymentProvider = 'stripe') {
+export function providerFixture(provider: PaymentProvider = 'stripe', brand = 'brand_test') {
   const database = analysisDatabase();
   database.sqlite.prepare('INSERT INTO workspace_apps VALUES (?,?)').run('other-app', 'ws');
   const account = provider === 'polar' ? 'org_test' : 'acct_test';
-  const selector =
-    provider === 'polar' ? 'org_test' : provider === 'dodo' ? 'brand_test' : undefined;
+  const selector = provider === 'polar' ? 'org_test' : provider === 'dodo' ? brand : undefined;
   const credentials: PaymentCredentials = {
     api_key: provider === 'stripe' ? 'sk_test_synthetic_for_tests' : 'synthetic_provider_key',
     webhook_secrets: ['whsec_synthetic_endpoint'],
