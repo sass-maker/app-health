@@ -492,12 +492,18 @@ or rate limits may receive one additional anonymous request to its official
 collection metadata endpoint. A Medium article blocked with HTTP 403 or 429
 may use its [official author RSS feed](https://help.medium.com/hc/en-us/articles/214874118-Using-RSS-feeds-of-profiles-publications-and-topics),
 shared once per approved author per attempt. The canonical serialized published permalink,
-article GUID, title, creator and complete timezone-qualified publication timestamp must qualify. A Substack
-Note blocked with HTTP 403 or 429 may use the provider's [official external Note embed](https://support.substack.com/hc/en-us/articles/25665267911572-How-do-I-embed-Substack-posts-or-notes-on-a-website)
-endpoint for its exact numeric note ID, requiring matching embed metadata and
-permalink anchors within a single provider Note container. The HTML5 identity parser
-excludes hidden, inert, template or inline-styled identity paths and does not render CSS. Each fallback retains the original blocked HTML
-status, uses the same six-second and 256 KB bounds, and follows no redirects.
+article GUID, title, creator and complete timezone-qualified publication timestamp must qualify.
+A canonical Substack Note uses one daily anonymous request to the provider's
+[official external Note embed](https://support.substack.com/hc/en-us/articles/25665267911572-How-do-I-embed-Substack-posts-or-notes-on-a-website)
+for its exact numeric note ID. The HTML5 identity parser requires matching embed
+metadata and permalink anchors in a single outer Note container and excludes
+hidden, inert, template or inline-styled identity paths. The interactive Note
+page is skipped. The result reports the actual embed HTTP status and bounded
+failure reason, with the previous qualified HTML receipt separately retained.
+Current embed evidence is reused unchanged within 24 hours; an interrupted or
+changed-manifest cycle defers uncertain Notes until a full day has elapsed.
+An embed denial ends the Note check for the day. All provider requests use the
+same six-second and 256 KB bounds and follow no redirects.
 At most 120 requests per 60-target attempt and 240 across a cycle with its
 single allowed interrupted-attempt retry; at most four concurrent requests.
 Provider metadata, RSS and embed qualification are distinct publication

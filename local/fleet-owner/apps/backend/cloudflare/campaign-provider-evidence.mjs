@@ -16,17 +16,30 @@ const unavailable = () => new Error('Unqualified public provider evidence');
 async function publicDocument(url, fetchImpl, accept, acceptedTypes) {
   const deadline = Date.now() + timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
-  const response = await fetchImpl(url, { redirect: 'manual', signal, headers: {
-    accept, 'user-agent': 'AppHealth/1.0 public campaign evidence',
-  } });
-  const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-  if (response.status !== 200 || response.redirected || (response.url && response.url !== url) || !acceptedTypes.includes(mime)) {
-    void response.body?.cancel().catch(() => {});
-    return null;
+  const timedOut = () => signal.aborted || Date.now() > deadline;
+  let status = null;
+  try {
+    const response = await fetchImpl(url, { redirect: 'manual', signal, headers: {
+      accept, 'user-agent': 'AppHealth/1.0 public campaign evidence',
+    } });
+    status = response.status;
+    const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+    let failure = null;
+    if (response.redirected || (response.url && response.url !== url) || (status >= 300 && status < 400)) failure = 'PROVIDER_REDIRECTED';
+    else if (status === 429) failure = 'PROVIDER_RATE_LIMITED';
+    else if (status !== 200) failure = 'PROVIDER_HTTP_UNAVAILABLE';
+    else if (!acceptedTypes.includes(mime)) failure = 'PROVIDER_CONTENT_TYPE';
+    if (failure) {
+      void response.body?.cancel().catch(() => {});
+      return { status, failure };
+    }
+    const body = await boundedBrandResponse(response, byteLimit, signal);
+    if (timedOut()) return { status, failure: 'PROVIDER_TIMEOUT' };
+    if (!body.byteLength) return { status, failure: 'PROVIDER_BODY_UNAVAILABLE' };
+    return { status, body, signal, deadline };
+  } catch {
+    return { status, failure: timedOut() ? 'PROVIDER_TIMEOUT' : status === null ? 'PROVIDER_FETCH_FAILED' : 'PROVIDER_BODY_UNAVAILABLE' };
   }
-  const body = await boundedBrandResponse(response, byteLimit, signal);
-  if (!body.byteLength || signal.aborted || Date.now() > deadline) return null;
-  return { body, signal, deadline };
 }
 
 function directField(tag, parent) {
@@ -128,7 +141,7 @@ async function loadMediumFeed(author, fetchImpl) {
     const metadataUrl = `https://medium.com/feed/@${author}`;
     const document = await publicDocument(metadataUrl, fetchImpl, 'application/rss+xml, application/xml;q=0.9, text/xml;q=0.8',
       ['application/rss+xml', 'application/xml', 'text/xml']);
-    if (!document) return null;
+    if (!document.body) return null;
     const feed = parseMediumAuthorFeed(new TextDecoder('utf-8', { fatal: true }).decode(document.body), document);
     if (!mediumPathMatches(feed.channel.link, `/@${author}`)) return null;
     return { metadataUrl, items: feed.items };
@@ -234,19 +247,27 @@ function noteIdentity(text, candidate, path, metadataUrl, { signal, deadline }) 
     Boolean(metadata.author[0]?.trim()) && notes.length === 1 && notes[0].titledRelative && notes[0].exactAbsolute;
 }
 
-export async function publicSubstackNote(candidate, now, fetchImpl, htmlHttpStatus) {
+export function substackNoteTarget(candidate) {
   if (candidate.provider !== 'substack') return null;
+  const match = /^https:\/\/substack\.com(\/@[A-Za-z0-9_.-]{1,96}\/note\/c-([1-9][0-9]{0,19}))$/u.exec(candidate.resultUrl);
+  if (!match) return null;
+  const [, path, noteId] = match;
+  return { path, noteId, metadataUrl: `https://substack.com/embed/c/${noteId}` };
+}
+
+export async function publicSubstackNote(candidate, target, now, fetchImpl, cache) {
+  const { path, noteId, metadataUrl } = target;
+  if (!cache.has(metadataUrl)) cache.set(metadataUrl, publicDocument(metadataUrl, fetchImpl, 'text/html', ['text/html']));
+  const document = await cache.get(metadataUrl);
+  const observation = { checkedAt: now, metadataSource: 'substack-note-embed', metadataUrl, metadataHttpStatus: document.status };
+  if (document.failure) return { ...observation, state: 'unavailable', failure: document.failure };
   try {
-    const path = new URL(candidate.resultUrl).pathname;
-    const match = path.match(/^\/@[A-Za-z0-9_.-]{1,96}\/note\/c-([1-9][0-9]{0,19})$/u);
-    if (!match) return null;
-    const noteId = match[1], metadataUrl = `https://substack.com/embed/c/${noteId}`;
-    const document = await publicDocument(metadataUrl, fetchImpl, 'text/html', ['text/html']);
-    if (!document) return null;
-    // HTML5 tree construction handles optional closing tags, decoded attribute
-    // entities and inert template content before exact Note identity matching.
     const text = new TextDecoder('utf-8', { fatal: true }).decode(document.body);
-    if (!noteIdentity(text, candidate, path, metadataUrl, document)) return null;
-    return providerProof(candidate, now, htmlHttpStatus, metadataUrl, 'provider-embed', 'substack-note-embed', noteId);
-  } catch { return null; }
+    if (noteIdentity(text, candidate, path, metadataUrl, document)) return { ...observation, state: 'externally-verified',
+      firstVerifiedAt: now, provenance: 'provider-embed', metadataId: noteId };
+    const failure = document.signal.aborted || Date.now() > document.deadline ? 'PROVIDER_TIMEOUT' : 'PROVIDER_IDENTITY_UNQUALIFIED';
+    return { ...observation, state: 'unavailable', failure };
+  } catch {
+    return { ...observation, state: 'unavailable', failure: 'PROVIDER_BODY_UNAVAILABLE' };
+  }
 }

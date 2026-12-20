@@ -3,7 +3,7 @@ import { isCurrentPortfolioProject } from '../lib/dashboard-backend/domain-scope
 import { buildWeeklyReview, weeklyReviewWeek } from '../lib/dashboard-backend/weekly-review-core.mjs';
 import { validDigest } from '../lib/hosted-owner-identity.mjs';
 import { boundedBrandResponse } from './brand-http.mjs';
-import { publicMediumArticle, publicSubstackNote } from './campaign-provider-evidence.mjs';
+import { publicMediumArticle, publicSubstackNote, substackNoteTarget } from './campaign-provider-evidence.mjs';
 
 const day=86_400_000, hour=3_600_000, reportLimit=8*1024*1024;
 const utcHour=value=>Math.floor(Date.parse(value)/hour);
@@ -77,7 +77,7 @@ async function probe(candidate,now,fetchImpl,rssCache){
         const metadata=await publicHuggingFaceCollection(candidate,now,fetchImpl,response.status);
         if(metadata)return metadata;
         if([403,429].includes(response.status)){
-          const providerEvidence=await publicMediumArticle(candidate,now,fetchImpl,response.status,rssCache)??await publicSubstackNote(candidate,now,fetchImpl,response.status);
+          const providerEvidence=await publicMediumArticle(candidate,now,fetchImpl,response.status,rssCache);
           if(providerEvidence)return providerEvidence;
         }
       }
@@ -95,6 +95,48 @@ async function probe(candidate,now,fetchImpl,rssCache){
     return {...candidate,state:'externally-verified',checkedAt:now,firstVerifiedAt:now,httpStatus:200,finalUrl:candidate.resultUrl,canonical,indexable,followState};
   }catch{return {...candidate,state:'unavailable',checkedAt:now,failure:'PROBE_FAILED'};}
 }
+const verifiedReceiptFields=['checkedAt','firstVerifiedAt','httpStatus','finalUrl','canonical','indexable','followState','provenance','metadataSource','metadataUrl','metadataHttpStatus','metadataId','publishedAt'];
+const htmlReceiptFields=['checkedAt','firstVerifiedAt','httpStatus','finalUrl','canonical','indexable','followState'];
+const receiptFields=(row,fields)=>Object.fromEntries(fields.filter(key=>row[key]!==undefined).map(key=>[key,row[key]]));
+function matchingPrior(prior,row){
+  return prior?.resultUrl===row.resultUrl&&prior.projectId===row.projectId&&(!prior.receiptDigest||prior.receiptDigest===row.receiptDigest);
+}
+function retainCampaignHistory(row,prior){
+  const verified=prior.state==='externally-verified'?prior:prior.lastVerified;
+  if(verified){
+    if(row.state==='externally-verified')row.firstVerifiedAt=verified.firstVerifiedAt??verified.checkedAt;
+    else row.lastVerified=receiptFields(verified,verifiedReceiptFields);
+  }
+  if(!substackNoteTarget(row))return;
+  const html=[prior.lastHtmlVerified,verified].find(proof=>proof?.httpStatus===200&&proof.finalUrl===row.resultUrl&&!proof.provenance&&date(proof.checkedAt));
+  if(html)row.lastHtmlVerified=receiptFields(html,htmlReceiptFields);
+}
+function noteBudgetUntil(row){
+  if(!row)return 0;
+  return Math.max(date(row.checkedAt)?Date.parse(row.checkedAt)+day:0,date(row.providerDeferredUntil)?Date.parse(row.providerDeferredUntil):0);
+}
+function previousNoteBudgets(rows){
+  const budgets=new Map();
+  for(const row of rows){
+    const note=substackNoteTarget(row);
+    if(note)budgets.set(note.metadataUrl,Math.max(budgets.get(note.metadataUrl)??0,noteBudgetUntil(row)));
+  }
+  return budgets;
+}
+async function campaignProbe(candidate,prior,{now,at,fetchImpl,rssCache,noteCache,noteBudgets,uncertainUntil}){
+  const note=substackNoteTarget(candidate);
+  if(!note){
+    if(candidate.provider==='substack'&&/\/note\//iu.test(decodeURIComponent(new URL(candidate.resultUrl).pathname)))
+      return {...candidate,state:'unavailable',checkedAt:null,failure:'SUBSTACK_NOTE_TARGET_UNSUPPORTED'};
+    return probe(candidate,now,fetchImpl,rssCache);
+  }
+  // Reuse a completed recent receipt verbatim, including its original timestamp.
+  if(prior&&Object.entries(candidate).every(([key,value])=>prior[key]===value)&&noteBudgetUntil(prior)>at)return prior;
+  const deferredUntil=Math.max(noteBudgets.get(note.metadataUrl)??0,uncertainUntil);
+  if(deferredUntil>at)return {...candidate,state:'unavailable',checkedAt:null,metadataSource:'substack-note-embed',metadataUrl:note.metadataUrl,
+    metadataHttpStatus:null,failure:'PROVIDER_RECHECK_DEFERRED',providerDeferredUntil:new Date(deferredUntil).toISOString()};
+  return {...candidate,...await publicSubstackNote(candidate,note,now,fetchImpl,noteCache)};
+}
 export async function refreshCampaigns({env,runtime,catalog,store,now,fetchImpl=fetch,authorized=()=>true}){
   const digest=env.SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST,previous=store.getMetadata(campaignKey)?.value;
   const last=store.getMetadata(attemptKey)?.value,at=Date.parse(now),same=last?.digest===digest;
@@ -107,17 +149,18 @@ export async function refreshCampaigns({env,runtime,catalog,store,now,fetchImpl=
   if(!authorized())return false;
   const attempt={digest,cycleStartedAt:retry?last.cycleStartedAt:now,lastAttemptAt:now,attempts:retry?last.attempts+1:1,state:'running'};
   store.setMetadata(attemptKey,attempt,{now});
-  const priorByKey=new Map((previous?.items??[]).map(row=>[campaignIdentity(row),row])),items=[],rssCache=new Map();
+  const previousItems=previous?.items??[],priorByKey=new Map(previousItems.map(row=>[campaignIdentity(row),row])),items=[];
+  // An interrupted cycle may have reached any Note, and a changed manifest
+  // may have removed then restored a recent Note receipt. Wait a full day
+  // for uncertain identity attempts, without additional state writes.
+  const uncertainUntil=last&&(!same||last.state==='running')&&date(last.lastAttemptAt)?Date.parse(last.lastAttemptAt)+day:0;
+  const probeContext={now,at,fetchImpl,rssCache:new Map(),noteCache:new Map(),noteBudgets:previousNoteBudgets(previousItems),uncertainUntil};
   for(let index=0;index<targets.length;index+=4){
     if(!authorized())return false;
-    const batch=await Promise.all(targets.slice(index,index+4).map(row=>probe(row,now,fetchImpl,rssCache)));
+    const batch=await Promise.all(targets.slice(index,index+4).map(row=>campaignProbe(row,priorByKey.get(campaignIdentity(row)),probeContext)));
     for(const row of batch){
       const prior=priorByKey.get(campaignIdentity(row));
-      const matches=prior?.resultUrl===row.resultUrl&&prior.projectId===row.projectId&&(!prior.receiptDigest||prior.receiptDigest===row.receiptDigest);
-      if(matches){
-        const verified=prior.state==='externally-verified'?prior:prior.lastVerified;
-        if(verified){if(row.state==='externally-verified')row.firstVerifiedAt=verified.firstVerifiedAt??verified.checkedAt;else row.lastVerified=Object.fromEntries(['checkedAt','firstVerifiedAt','httpStatus','finalUrl','canonical','indexable','followState','provenance','metadataSource','metadataUrl','metadataHttpStatus','metadataId','publishedAt'].filter(key=>verified[key]!==undefined).map(key=>[key,verified[key]]));}
-      }
+      if(row!==prior&&matchingPrior(prior,row))retainCampaignHistory(row,prior);
       items.push(row);
     }
   }
