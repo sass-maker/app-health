@@ -13,7 +13,7 @@ import brandSchema from '../lib/brand-evidence/schema.sql';
 import { SqlDashboardStore } from '../lib/dashboard-backend/store-core.mjs';
 import { HostedBrandEvidenceStore,HostedBrandCadence } from './brand-cadence.mjs';
 import { apiModelObservations } from '../lib/dashboard-backend/api-model-evidence.mjs';
-import { hostedWeeklyReport,refreshWeekly,refreshCampaigns } from './hosted-derived.mjs';
+import { hostedWeeklyReport,refreshWeekly,refreshCampaigns,campaignOperationsEvidence } from './hosted-derived.mjs';
 import { hostedSpendSnapshot,refreshHostedSpend } from './hosted-spend.mjs';
 import { SqlAppStoreStore } from '../lib/app-store/store-core.mjs';
 import { GrowthCycleStore } from '../lib/brand-evidence/growth-cycle.mjs';
@@ -562,13 +562,21 @@ export class DashboardState extends StoreState {
     const inventoryReceipt=readRefreshReceipt(store,'sitemap-inventory');sources['sitemap-inventory']={...buildEvidenceEnvelope({family:'sitemap-inventory',rows:(payload.outcomes?.indexCoverage??[]).flatMap(row=>row.indexCoverage?.hostedInventory?[{...row.indexCoverage.hostedInventory,provenance:'public-probe'}]:[]),receipt:inventoryReceipt,now:at}),refreshState:['failed','unavailable'].includes(inventoryReceipt?.state)?inventoryReceipt.state:'idle'};
     for(const family of HTTP_FAMILIES){
       const receipt=readRefreshReceipt(store,family),source=family==='clarity'?'clarity':family==='usage'?'app-health.browser-report':'app-health.provider-revenue';
-      const rows=readiness.projects.flatMap(project=>project.evidence).filter(row=>(row.source===source||(family==='usage'&&row.projectId==='fleet-social'&&row.source===fleetSocialUsageSource))&&row.value!=null&&['current','stale','retained'].includes(row.measurement.state));
-      sources[family]={...buildEvidenceEnvelope({family:family==='clarity'?'clarity':'usage',rows,receipt,now:at}),refreshState:['failed','unavailable'].includes(receipt?.state)?receipt.state:'idle'};
+      const candidates=readiness.projects.flatMap(project=>project.evidence).filter(row=>row.source===source||(family==='usage'&&row.projectId==='fleet-social'&&row.source===fleetSocialUsageSource));
+      const rows=candidates.filter(row=>row.value!=null&&['current','stale','retained'].includes(row.measurement.state));
+      const latestSuccess=Date.parse(receipt?.lastSuccessAt??''),attemptAt=Date.parse(receipt?.lastAttemptAt??''),nowMs=Date.parse(at);
+      const successfulEmptyRevenue=family==='provider-revenue'&&rows.length===0&&receipt?.state==='succeeded'
+        &&latestSuccess>=attemptAt&&latestSuccess<=nowMs&&nowMs-latestSuccess<=86400000
+        &&candidates.length===selected.length&&new Set(candidates.map(row=>row.projectId)).size===selected.length&&candidates.some(row=>row.status==='empty')
+        &&candidates.every(row=>row.value===null&&['empty','unmapped'].includes(row.status));
+      sources[family]={...buildEvidenceEnvelope({family:family==='clarity'?'clarity':'usage',rows,receipt,now:at}),
+        ...(successfulEmptyRevenue?{state:'unavailable',refreshState:'succeeded',noQualifiedSources:true}:
+          {refreshState:['failed','unavailable'].includes(receipt?.state)?receipt.state:'idle'})};
     }
     const ui=runtime.uiLibrary?(await this.uiSourceProjection(runtime,selected,store)).hostedSource:null;
     if(ui)sources['ui-source']={state:ui.resultCount===ui.targetCount&&ui.pageAudit?(Date.parse(at)-Date.parse(ui.finishedAt)<=7*86400000?'fresh':'stale'):'failed',cadence:'weekly',observedAt:ui.finishedAt,resultCount:ui.resultCount};
     const campaign=store.getMetadata('campaign-reconciliation:portfolio')?.value??payload.campaigns;
-    if(campaign)sources.campaigns={state:campaign.state==='succeeded'?(Number.isFinite(Date.parse(campaign.lastSuccessAt))&&Date.parse(campaign.lastSuccessAt)<=Date.parse(at)+300000&&Date.parse(at)-Date.parse(campaign.lastSuccessAt)<=86400000?'fresh':'stale'):campaign.state==='partial'?'failed':'unavailable',cadence:'daily',observedAt:campaign.lastSuccessAt??null,resultCount:campaign.counts?.verified??null};
+    if(campaign)sources.campaigns=campaignOperationsEvidence(campaign,store.getMetadata('cloud:campaign-attempt')?.value,at);
     const weekly=store.getMetadata('cloud:weekly-review-latest')?.value;if(weekly)sources['weekly-review']={state:Date.parse(at)-Date.parse(weekly.generatedAt)<=3_600_000?'fresh':'stale',cadence:'hourly',observedAt:weekly.generatedAt,resultCount:current.length};
     if(!productionWriterActive(this.env,store.getMetadata('cloud:runtime')?.value))unavailable('Fleet production operations unavailable');
     for(const source of Object.values(sources)){if(source.failure)source.failure={message:typeof source.failure.code==='string'&&/^[A-Z0-9_-]{1,80}$/u.test(source.failure.code)?source.failure.code:'Collector evidence unavailable'};}

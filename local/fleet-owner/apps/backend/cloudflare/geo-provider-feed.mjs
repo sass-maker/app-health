@@ -4,7 +4,7 @@ import { EVIDENCE_POLICIES, recordRefreshReceipt } from '../lib/dashboard-backen
 import { observationFreshness } from '../lib/dashboard-backend/measurement-contract.mjs';
 import { ownerEnvironment, validDigest } from '../lib/hosted-owner-identity.mjs';
 import {
-  geoProvider, tavilyProvider, tavilyRichProvider, isTavilyProvider, invalidGeoProvider, knownGeoProvider, geoProviderDefinition, geoProviderQueryCount, geoProviderBatchLimit,
+  geoProvider, tavilyProvider, tavilyRichProvider, tavilyTransferProvider, isTavilyProvider, invalidGeoProvider, knownGeoProvider, geoProviderDefinition, geoProviderQueryCount, geoProviderBatchLimit,
   geoProviderTargets, qualifyGeoProviderBatch,
 } from './geo-provider-contract.mjs';
 
@@ -139,6 +139,7 @@ export function completeGeoProvider(store, batch, digest, projects, now) {
   const receipt = { source: batch.source, provenance: 'github-hosted-independent-index', ownerStoreId: batch.ownerStoreId, seedDigest: batch.seedDigest,
     policyDigest: batch.policyDigest, date: batch.date, digest, runId: batch.runId, week: admission.week,
     observations: measured, expected: geoProviderQueryCount, requests: batch.observations.reduce((sum, row) => sum + row.attempts, 0),
+    ...(batch.source===tavilyTransferProvider?{repositoryIdentityRequests:batch.observations.reduce((sum,row)=>sum+row.repositoryIdentityRequests,0)}:{}),
     roots: projection.length, medianCaptureAgeDays: medianCaptureAge(batch.observations),
     observedAt: batch.observations.filter(row => row.class !== null).map(row => row.observedAt).sort().at(-1) ?? null,
     attemptedAt: batch.observations.filter(row => row.attempts > 0).map(row => row.observedAt).sort().at(-1) ?? null, acceptedAt };
@@ -255,16 +256,16 @@ export function overlayGeoProvider(store,payload,now,policyDigest,projects,sourc
     return current===payload?pendingProvider(store,payload,payload,now,policyDigest,projects,source):current;
   }
   if(!knownGeoProvider(source))source=invalidGeoProvider;
-  const freeserp=overlaySource(store,payload,now,policyDigest,projects,geoProvider);
-  const previousTavily=source===tavilyRichProvider?overlaySource(store,payload,now,policyDigest,projects,tavilyProvider):payload;
-  const earlier=previousTavily!==payload?previousTavily:freeserp;
+  const priorSources = source===tavilyTransferProvider ? [tavilyRichProvider,tavilyProvider,geoProvider] : source===tavilyRichProvider ? [tavilyProvider,geoProvider] : [geoProvider];
+  const retained = priorSources.map(prior=>overlaySource(store,payload,now,policyDigest,projects,prior)).filter(prior=>prior!==payload);
+  const earlier=retained[0]??payload;
   const selected=isTavilyProvider(source)?overlaySource(store,payload,now,policyDigest,projects,source):payload;
   const current=selected===payload?pendingProvider(store,payload,earlier,now,policyDigest,projects,source):selected;
   if(current===payload)return payload;
   if(earlier===payload)return current;
   const earlierByProject=new Map(earlier.outcomes.geoAwareness.map(row=>[row.projectId,row]));
   const priorIndependentBatch=earlier.hostedGeo;
-  return {...current,hostedGeo:{...current.hostedGeo,priorIndependentBatch,...(previousTavily!==payload&&freeserp!==payload?{earlierIndependentBatch:freeserp.hostedGeo}:{})},outcomes:{...current.outcomes,geoAwareness:current.outcomes.geoAwareness.map(row=>{
+  return {...current,hostedGeo:{...current.hostedGeo,priorIndependentBatch,...(retained[1]?{earlierIndependentBatch:retained[1].hostedGeo}:{}),...(retained.length>2?{olderIndependentBatches:retained.slice(2).map(prior=>prior.hostedGeo)}:{})},outcomes:{...current.outcomes,geoAwareness:current.outcomes.geoAwareness.map(row=>{
     const prior=earlierByProject.get(row.projectId);
     return prior?.hostedImport?.source===priorIndependentBatch.source&&row.hostedImport?.source===source?{...row,retainedProviderGeo:{hostedImport:prior.hostedImport,coverage:prior.coverage,observedAt:prior.observedAt}}:row;
   })}};

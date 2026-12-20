@@ -42,6 +42,8 @@ export async function collectFleetSocialUsage(binding,now) {
     if(typeof binding?.read!=='function')return failedFleetSocialUsage('source-unavailable',now());
     const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Fleet Social usage deadline')),10_000);});
     const result=qualifiedAggregate(await Promise.race([binding.read(),deadline]),now());
+    if(result.reason==='no-retained-evidence')return {source:fleetSocialUsageSource,providerSource:FLEET_SOCIAL_USAGE_PROVIDER,status:'empty',count:null,unit:'users',
+      actionEvents:null,observedAt:result.observedAt,window:result.window,sampled:false,gap:failures[result.reason]};
     if(result.status!=='available')return failedFleetSocialUsage(result.reason,now());
     return {source:fleetSocialUsageSource,providerSource:FLEET_SOCIAL_USAGE_PROVIDER,status:'available',count:result.count,unit:'users',
       actionEvents:result.actionEvents,observedAt:result.observedAt,window:result.window,sampled:false,gap:result.gap};

@@ -36,7 +36,7 @@ export function providerRevenueObservations(projects, snapshot) {
     if (!Array.isArray(row?.totals) || row.totals.length === 0) return [{
       projectId: project.id, id: 'provider-revenue', label: 'Connected provider revenue (unqualified)',
       value: null, unit: 'currency minor units', observedAt: row?.observedAt ?? null,
-      qualification: 'unknown', source: 'app-health.provider-revenue',
+      qualification: 'unknown', source: 'app-health.provider-revenue', status: row?.status ?? 'unknown',
       window: row?.window ?? 'rolling 30 days',
       gap: row?.gap ?? 'No provider totals returned; this does not establish that no sources or revenue exist.',
     }];

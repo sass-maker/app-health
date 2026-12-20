@@ -409,6 +409,19 @@ function normalizeSiteHealth(builder, siteHealth) {
   for (const [id, source] of Object.entries(siteHealth.evidence?.sources ?? {})) {
     const state = source.state;
     const refreshState = source.refreshState;
+    const noQualifiedRevenue =
+      id === 'provider-revenue' &&
+      source.noQualifiedSources === true &&
+      state === 'unavailable' &&
+      refreshState === 'succeeded' &&
+      source.resultCount === 0;
+    const consumerAiUnavailable =
+      id === 'ai' &&
+      state === 'unavailable' &&
+      refreshState === 'unavailable' &&
+      [source.failure?.code, source.failure?.message].includes('AI_PROVIDER_CONNECTION_REQUIRED');
+    const informationalUnavailable = noQualifiedRevenue || consumerAiUnavailable;
+    const campaignCounts = id === 'campaigns' ? source.campaignCounts : undefined;
     const feed = builder.add('collectors', {
       id: `collector:${id}`,
       name: `Site Health · ${id}`,
@@ -442,24 +455,48 @@ function normalizeSiteHealth(builder, siteHealth) {
             ? 'failing'
             : refreshState === 'unavailable'
               ? 'unavailable'
-              : state === 'fresh'
-                ? 'healthy'
-                : state === 'unavailable'
-                  ? 'unavailable'
-                  : state === 'failed'
-                    ? 'failing'
-                    : state === 'refreshing'
-                      ? 'running'
-                      : 'unknown',
-      summary: `${clean(state)}${refreshState && refreshState !== 'idle' ? ` · latest refresh ${clean(refreshState)}` : ''} · ${source.resultCount ?? 'unknown'} readings · ${clean(source.cadence)} cadence. ${clean(source.failure?.message ?? '')}`,
+              : refreshState === 'partial'
+                ? state === 'fresh'
+                  ? 'degraded'
+                  : 'unknown'
+                : state === 'fresh'
+                  ? 'healthy'
+                  : state === 'unavailable'
+                    ? 'unavailable'
+                    : state === 'failed'
+                      ? 'failing'
+                      : state === 'refreshing'
+                        ? 'running'
+                        : 'unknown',
+      summary: noQualifiedRevenue
+        ? 'No qualified provider revenue readings in the latest successful refresh. Revenue remains unknown.'
+        : consumerAiUnavailable
+          ? 'Legacy consumer AI assistant collector unavailable. Retained evidence is separate from current API awareness. AI_PROVIDER_CONNECTION_REQUIRED.'
+          : campaignCounts
+            ? `${clean(state)} · latest verification ${clean(refreshState === 'idle' ? 'completed' : refreshState)} · ${campaignCounts.verified} verified · ${campaignCounts.unavailable} unavailable · ${campaignCounts.notVerified} not verified · ${clean(source.cadence)} cadence.`
+            : `${clean(state)}${refreshState && refreshState !== 'idle' ? ` · latest refresh ${clean(refreshState)}` : ''} · ${source.resultCount ?? 'unknown'} readings · ${clean(source.cadence)} cadence. ${clean(source.failure?.message ?? '')}`,
       limitations: `${definitions.find(([key]) => key === 'collectors')[4]} ${source.period ? `Source window: ${clean(JSON.stringify(source.period), 200)}` : ''}`,
     });
     if (feed.health !== 'healthy')
       builder.observe(feed, {
         scope: 'collector',
-        severity: feed.health === 'failing' ? 'error' : 'warning',
-        status: feed.health === 'running' ? 'running' : 'open',
-        title: `${id}: ${state} collector evidence`,
+        severity: informationalUnavailable
+          ? 'info'
+          : feed.health === 'failing'
+            ? 'error'
+            : 'warning',
+        status: informationalUnavailable
+          ? 'unknown'
+          : feed.health === 'running'
+            ? 'running'
+            : 'open',
+        title: noQualifiedRevenue
+          ? 'Provider revenue: no qualified sources'
+          : consumerAiUnavailable
+            ? 'Consumer AI awareness: provider connection required'
+            : id === 'campaigns' && refreshState === 'partial'
+              ? 'Campaign evidence: partial verification'
+              : `${id}: ${state} collector evidence`,
       });
   }
   for (const project of siteHealth.readiness?.projects ?? []) {

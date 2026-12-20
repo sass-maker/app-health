@@ -6,13 +6,16 @@ export const geoProviderTargetFormat = 'app-health.geo-freeserp-targets.v1';
 export const geoProviderBatchFormat = 'app-health.geo-freeserp-batch.v1';
 export const tavilyProvider = 'tavily-search';
 export const tavilyRichProvider = 'tavily-search-v2';
-export const isTavilyProvider = source => source === tavilyProvider || source === tavilyRichProvider;
+export const tavilyTransferProvider = 'tavily-search-v3';
+export const isEnrichedTavilyProvider = source => source === tavilyRichProvider || source === tavilyTransferProvider;
+export const isTavilyProvider = source => source === tavilyProvider || isEnrichedTavilyProvider(source);
 export const invalidGeoProvider = 'provider-config-unavailable';
 export const geoProviderQueryCount = 44;
 const providerDefinitions = Object.freeze({
   [geoProvider]: Object.freeze({ source: geoProvider, targetFormat: geoProviderTargetFormat, batchFormat: geoProviderBatchFormat, label: 'FreeSerp Global', metadataKey: 'cloud:geo-freeserp', receiptFamily: 'geo-freeserp' }),
   [tavilyProvider]: Object.freeze({ source: tavilyProvider, targetFormat: 'app-health.geo-tavily-targets.v1', batchFormat: 'app-health.geo-tavily-batch.v1', label: 'Tavily Search', metadataKey: 'cloud:geo-tavily', receiptFamily: 'geo-tavily' }),
   [tavilyRichProvider]: Object.freeze({ source: tavilyRichProvider, targetFormat: 'app-health.geo-tavily-targets.v2', batchFormat: 'app-health.geo-tavily-batch.v2', label: 'Tavily Search (v2)', metadataKey: 'cloud:geo-tavily-v2', receiptFamily: 'geo-tavily-v2' }),
+  [tavilyTransferProvider]: Object.freeze({ source: tavilyTransferProvider, targetFormat: 'app-health.geo-tavily-targets.v3', batchFormat: 'app-health.geo-tavily-batch.v3', label: 'Tavily Search (v3)', metadataKey: 'cloud:geo-tavily-v3', receiptFamily: 'geo-tavily-v3' }),
 });
 export function geoProviderDefinition(source = geoProvider) {
   if (!Object.hasOwn(providerDefinitions, source)) fail('Unknown GEO search provider');
@@ -112,7 +115,7 @@ function boundedMetadata(value, limit, enriched, character) {
 export function geoProviderPlausible(target, hit, provider = geoProvider) {
   const url = new URL(geoResultUrl(hit.url));
   if (ownsRoot(url, target) || isProductListing(url, target)) return true;
-  const enriched = provider === tavilyRichProvider;
+  const enriched = isEnrichedTavilyProvider(provider);
   const character = target.kind === 'exact-domain' ? domainCharacter : wordCharacter;
   const fields = [url.hostname, url.pathname, boundedMetadata(hit.title, 300, enriched, character), boundedMetadata(hit.snippet, 1800, enriched, character)];
   const text = fields.join(' ');
@@ -147,21 +150,40 @@ export function geoProviderPlausible(target, hit, provider = geoProvider) {
   }
   return false;
 }
+function exactPublicRepository(value) {
+  try {
+    const url = new URL(value);
+    if (url.origin === 'https://github.com' && /^\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+\/?$/u.test(url.pathname) && !url.search && !url.hash && !url.username && !url.password) return url.origin + url.pathname.replace(/\/$/u, '');
+  } catch { /* No qualified public repository. */ }
+  return null;
+}
+export function repositoryTransferCandidate(target, results) {
+  if (target.kind !== 'exact-domain' || !target.repositoryUrl) return null;
+  const plausible = results.filter(result => result.plausible);
+  if (plausible.length !== 1 || plausible[0].queryRedacted) return null;
+  const url = exactPublicRepository(plausible[0].url);
+  return url && url.toLowerCase() !== target.repositoryUrl.toLowerCase() ? plausible[0] : null;
+}
+function validRepositoryTransfer(target, result) {
+  const proof = result.repositoryTransfer;
+  return exactKeys(proof, 'canonicalResponseDigest,canonicalUrl,redirectStatus,repositoryId') &&
+    proof.canonicalUrl === target.repositoryUrl && proof.redirectStatus === 301 &&
+    Number.isSafeInteger(proof.repositoryId) && proof.repositoryId > 0 && validDigest(proof.canonicalResponseDigest);
+}
 export function geoProviderClass(target, results, provider = geoProvider) {
   const sufficient = results.filter(result => result.plausible).length >= 2;
-  if (!sufficient && provider !== tavilyRichProvider) return null;
+  if (!sufficient && !isEnrichedTavilyProvider(provider)) return null;
   if (results.slice(0, 3).some(result => ownsRoot(new URL(result.url), target))) return 'A';
   if (results.some(result => ownsRoot(new URL(result.url), target) || (result.plausible && isProductListing(new URL(result.url), target, !sufficient)))) return 'B';
+  if (provider === tavilyTransferProvider) {
+    const candidate = repositoryTransferCandidate(target, results);
+    if (candidate && validRepositoryTransfer(target, candidate)) return 'B';
+  }
   return sufficient ? 'C' : null;
 }
 
 function publicRepository(project) {
-  if (project.repositoryVisibility !== 'public') return null;
-  try {
-    const url = new URL(project.repositoryUrl);
-    if (url.origin === 'https://github.com' && /^\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+\/?$/u.test(url.pathname) && !url.search && !url.hash && !url.username && !url.password) return url.origin + url.pathname.replace(/\/$/u, '');
-  } catch { /* No qualified public repository. */ }
-  return null;
+  return project.repositoryVisibility === 'public' ? exactPublicRepository(project.repositoryUrl) : null;
 }
 export function geoProviderTargets(policy, projects) {
   const targets = policy.roots.flatMap(root => {
@@ -192,19 +214,25 @@ function validateResult(result, target, index, now, provider) {
   const common = result && result.rank === index + 1 && typeof result.plausible === 'boolean' && typeof result.queryRedacted === 'boolean' && geoResultUrl(result.url) === result.url;
   if (!common) fail('Invalid GEO result evidence');
   if (isTavilyProvider(provider)) {
-    if (!exactKeys(result, 'plausible,queryRedacted,rank,score,url') || !Number.isFinite(result.score) || result.score < 0 || result.score > 1 || !tavilyWebResult(result.url)) fail('Invalid Tavily result evidence');
+    const keys = provider === tavilyTransferProvider && Object.hasOwn(result, 'repositoryTransfer') ? 'plausible,queryRedacted,rank,repositoryTransfer,score,url' : 'plausible,queryRedacted,rank,score,url';
+    if (!exactKeys(result, keys) || !Number.isFinite(result.score) || result.score < 0 || result.score > 1 || !tavilyWebResult(result.url)) fail('Invalid Tavily result evidence');
   } else if (!exactKeys(result, 'captureAt,captureDigest,plausible,queryRedacted,rank,url') || !iso(result.captureAt) || Date.parse(result.captureAt) > now + 300_000 || typeof result.captureDigest !== 'string' || !/^(?:sha1:[A-Z2-7]{32}|sha256:[a-f0-9]{64})$/u.test(result.captureDigest)) fail('Invalid GEO result evidence');
   const url = new URL(result.url);
   if ((ownsRoot(url, target) || isProductListing(url, target)) && !result.plausible) fail('Qualified GEO result must be plausible');
 }
 const stopReasons = ['provider-rate-limited','provider-outage','provider-auth-unavailable','provider-quota-exhausted','provider-credit-unverified'];
 function validateObservation(row, target, admittedAt, now, provider) {
-  const keys=provider===tavilyRichProvider?'attempts,class,observedAt,product,qid,query,reason,responseDigest,results,retrieval':isTavilyProvider(provider)?'attempts,class,observedAt,product,qid,query,reason,responseDigest,results':'attempts,class,observedAt,product,qid,query,reason,results';
+  const keys=provider===tavilyTransferProvider?'attempts,class,observedAt,product,qid,query,reason,repositoryIdentityRequests,responseDigest,results,retrieval':isEnrichedTavilyProvider(provider)?'attempts,class,observedAt,product,qid,query,reason,responseDigest,results,retrieval':isTavilyProvider(provider)?'attempts,class,observedAt,product,qid,query,reason,responseDigest,results':'attempts,class,observedAt,product,qid,query,reason,results';
   if (!exactKeys(row, keys) || row.product !== target.product || row.qid !== target.qid || row.query !== target.query || ![0, 1, 2].includes(row.attempts) || !iso(row.observedAt) || Date.parse(row.observedAt) < Date.parse(admittedAt) - 60_000 || Date.parse(row.observedAt) > now + 300_000 || !Array.isArray(row.results) || row.results.length > geoProviderSettings.size) fail('Invalid GEO observation');
   if (new TextEncoder().encode(JSON.stringify(row)).length > geoProviderObservationLimit) fail('GEO observation exceeds the evidence limit');
   if (isTavilyProvider(provider) && (row.responseDigest !== null && !validDigest(row.responseDigest) || row.results.length && !validDigest(row.responseDigest) || ['insufficient-results','insufficient-plausible-results'].includes(row.reason)&&!validDigest(row.responseDigest))) fail('Invalid Tavily response digest');
-  if (provider === tavilyRichProvider && (row.attempts === 0 ? row.retrieval !== null : !['snippet', 'raw-content-requested'].includes(row.retrieval) || (row.retrieval === 'raw-content-requested' && (row.attempts !== 2 || !['category','problem'].includes(target.kind))))) fail('Invalid Tavily retrieval mode');
+  if (isEnrichedTavilyProvider(provider) && (row.attempts === 0 ? row.retrieval !== null : !['snippet', 'raw-content-requested'].includes(row.retrieval) || (row.retrieval === 'raw-content-requested' && (row.attempts !== 2 || !['category','problem'].includes(target.kind))))) fail('Invalid Tavily retrieval mode');
   row.results.forEach((result, index) => validateResult(result, target, index, now, provider));
+  const transfers = row.results.filter(result => Object.hasOwn(result, 'repositoryTransfer'));
+  if (provider === tavilyTransferProvider && (![0, 1, 2].includes(row.repositoryIdentityRequests) ||
+    (row.repositoryIdentityRequests > 0 && (row.attempts !== 2 || !repositoryTransferCandidate(target, row.results))) ||
+    (transfers.length && row.repositoryIdentityRequests !== 2))) fail('Invalid verified repository transfer evidence');
+  if (transfers.length && (provider !== tavilyTransferProvider || transfers.length !== 1 || row.attempts !== 2 || transfers[0] !== repositoryTransferCandidate(target, row.results) || !validRepositoryTransfer(target, transfers[0]))) fail('Invalid verified repository transfer evidence');
   const unredacted = row.results.filter(result => !result.queryRedacted);
   if (new Set(unredacted.map(result => result.url)).size !== unredacted.length) fail('Duplicate unredacted GEO result URL');
   const qualified = geoProviderClass(target, row.results, provider);
@@ -234,6 +262,7 @@ export function qualifyGeoProviderBatch(input, manifest, now) {
     previousReason = row.reason;
   }
   const result = { ...input, observations: manifest.targets.map(target => observations.get(target.qid)) };
+  if (manifest.source === tavilyTransferProvider && result.observations.reduce((total, row) => total + row.repositoryIdentityRequests, 0) > 22) fail('GEO repository identity request budget exceeded');
   if (new TextEncoder().encode(JSON.stringify(result)).length > geoProviderBatchLimit) fail('GEO provider batch exceeds the byte limit');
   return result;
 }

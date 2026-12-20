@@ -53,7 +53,8 @@ if(mode==='artifacts'){const receipt=await response.json();if(!/^[a-f0-9]{64}$/.
 if(mode==='observations'&&family==='geo'){
   const receipt=await response.json();
   const requested=JSON.parse(body.toString('utf8'));
-  if(!['freeserp-global','tavily-search','tavily-search-v2'].includes(receipt?.source)||receipt.source!==requested.source||!(/^[a-f0-9]{64}$/u.test(receipt.digest))||receipt.expected!==44||!Number.isSafeInteger(receipt.observations)||receipt.observations<0||receipt.observations>44)throw Error('Invalid GEO publication receipt');
+  if(!['freeserp-global','tavily-search','tavily-search-v2','tavily-search-v3'].includes(receipt?.source)||receipt.source!==requested.source||!(/^[a-f0-9]{64}$/u.test(receipt.digest))||receipt.expected!==44||!Number.isSafeInteger(receipt.observations)||receipt.observations<0||receipt.observations>44)throw Error('Invalid GEO publication receipt');
+  if(receipt.source==='tavily-search-v3'&&(!Number.isSafeInteger(receipt.repositoryIdentityRequests)||receipt.repositoryIdentityRequests<0||receipt.repositoryIdentityRequests>22||receipt.repositoryIdentityRequests!==requested.observations.reduce((total,row)=>total+row.repositoryIdentityRequests,0)))throw Error('Invalid GEO repository identity receipt');
   console.log(`GEO provider publication accepted: ${receipt.observations}/${receipt.expected} qualified queries`);
   if(receipt.observations===0)process.exitCode=2;
 }
