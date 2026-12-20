@@ -142,8 +142,9 @@ export async function refreshCampaigns({env,runtime,catalog,store,now,fetchImpl=
   const last=store.getMetadata(attemptKey)?.value,at=Date.parse(now),same=last?.digest===digest;
   const requested=store.getMetadata('cloud:campaign-request')?.value;
   if(same&&at-Date.parse(last.lastAttemptAt)<15*60_000)return false;
-  const retry=same&&last.state==='running'&&last.attempts<2&&at-Date.parse(last.lastAttemptAt)>=15*60_000;
   const forced=same&&date(requested)&&Date.parse(requested)>Date.parse(last.lastAttemptAt)&&at-Date.parse(last.lastAttemptAt)>=15*60_000;
+  // An explicit full prefill must not be consumed by an interrupted Note-only pass.
+  const retry=same&&last.state==='running'&&last.attempts<2&&at-Date.parse(last.lastAttemptAt)>=15*60_000&&!(forced&&last.noteOnly===true);
   const previousItems=previous?.items??[],priorByKey=new Map(previousItems.map(row=>[campaignIdentity(row),row])),items=[];
   const noteBudgets=previousNoteBudgets(previousItems);
   const dailyDue=!same||!date(last.cycleStartedAt)||at-Date.parse(last.cycleStartedAt)>=day;

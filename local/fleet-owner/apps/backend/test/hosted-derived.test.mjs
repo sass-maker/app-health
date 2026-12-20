@@ -274,6 +274,17 @@ test('hour-23 prefill preserves the hour-24 Note due time and reports freshness 
    const fresh=campaignOperationsEvidence(read(),attempt(),'2026-12-19T00:01:00Z');assert.equal(fresh.state,'fresh');assert.equal(fresh.observedAt,'2026-12-18T23:00:00Z');
  }
 });
+test('queued full prefill takes precedence over interrupted Note-only retry',async()=>{
+ const note={...candidate,provider:'substack',resultUrl:'https://substack.com/@fixture/note/c-123'},article={...note,itemKey:'article',itemIdentity:'article',resultUrl:'https://substack.com/@fixture/p/note/'},doc={...campaign,targets:[note,article]},encoded=new TextEncoder().encode(JSON.stringify(doc)),embedUrl='https://substack.com/embed/c/123';
+ const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
+ const map=new Map(),store={getMetadata:key=>map.has(key)?{value:map.get(key)}:null,setMetadata:(key,value)=>map.set(key,value)},requests=[];
+ const fetchImpl=async url=>{requests.push(url);assert.ok([article.resultUrl,embedUrl].includes(url));return new Response('',{status:url===embedUrl?429:404});};
+ const refresh=(now,authorized)=>refreshCampaigns({env,runtime:{productionSeedDigest:seedDigest},catalog,store,now,fetchImpl,authorized}),read=()=>map.get('campaign-reconciliation:portfolio'),attempt=()=>map.get('cloud:campaign-attempt');
+ await refresh('2026-12-18T00:00:00Z');requests.length=0;map.set('cloud:campaign-request','2026-12-18T23:00:00Z');await refresh('2026-12-18T23:00:00Z');assert.deepEqual(requests,[article.resultUrl]);
+ requests.length=0;assert.equal(await refresh('2026-12-19T00:00:00Z',()=>requests.length===0),false);assert.deepEqual(requests,[embedUrl]);assert.equal(attempt().state,'running');assert.equal(attempt().noteOnly,true);
+ requests.length=0;map.set('cloud:campaign-request','2026-12-19T00:16:00Z');assert.equal(await refresh('2026-12-19T00:17:00Z'),true);assert.deepEqual(requests,[article.resultUrl]);assert.equal(attempt().state,'completed');assert.equal(attempt().cycleStartedAt,'2026-12-19T00:17:00Z');assert.equal(attempt().noteOnly,undefined);assert.equal(attempt().attempts,1);assert.equal(read().items[1].checkedAt,'2026-12-19T00:17:00Z');assert.equal(read().items[0].failure,'PROVIDER_RECHECK_DEFERRED');assert.equal(read().items[0].checkedAt,null);assert.equal(read().items[0].providerDeferredUntil,'2026-12-20T00:00:00.000Z');
+});
+
 test('later duplicate Notes share completed identity evidence beyond the original network deadline',async()=>{
  const note={...candidate,provider:'substack',resultUrl:'https://substack.com/@fixture/note/c-123'},duplicate={...note,itemKey:'duplicate',itemIdentity:'duplicate'},alias={...note,itemKey:'alias',itemIdentity:'alias',resultUrl:'https://substack.com/@other/note/c-123'},articles=Array.from({length:7},(_,index)=>({...note,itemKey:'article-'+index,itemIdentity:'article-'+index,resultUrl:'https://substack.com/@fixture/p/article-'+index})),doc={...campaign,targets:[note,...articles,duplicate,alias]},encoded=new TextEncoder().encode(JSON.stringify(doc)),embedUrl='https://substack.com/embed/c/123';
  const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
