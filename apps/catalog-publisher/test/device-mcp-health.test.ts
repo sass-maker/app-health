@@ -1,12 +1,17 @@
 import { expect, it, vi } from 'vitest';
-import { mkdtemp, writeFile, chmod, realpath, mkdir, access } from 'node:fs/promises';
+import { mkdtemp, writeFile, chmod, realpath, mkdir, access, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   publishDeviceHealth,
+  parseDeviceHealthAttempt,
   type DeviceHealthAttempt,
 } from '../src/device-mcp-health-publisher.js';
-import { collectDeviceMcpHealth, parseDeviceProbeApproval } from '../src/device-mcp-probe.js';
+import {
+  collectDeviceMcpHealth,
+  parseDeviceProbeApproval,
+  deviceProbeApprovalFingerprint,
+} from '../src/device-mcp-probe.js';
 import type { DeviceMcpHealthReport } from '@app-health/contracts';
 
 const epoch = '11111111-1111-4111-8111-111111111111';
@@ -17,7 +22,13 @@ const config = {
   publisherId: epoch,
   code: 'AAAA',
 };
-const catalog = { hash: 'a'.repeat(64), identity: 'catalog', revision: 'one', ids: ['daddyrad'] };
+const catalog = {
+  hash: 'a'.repeat(64),
+  identity: 'catalog',
+  sourcePath: '/fleet/app-health/local/fleet-owner/catalog/projects.json',
+  revision: 'one',
+  ids: ['daddyrad'],
+};
 const consent = { consent_epoch: epoch, last_received_at: null };
 const report: DeviceMcpHealthReport = {
   checked_at: now,
@@ -36,7 +47,8 @@ it('one daily status-only report and one exact retry without additional probes o
     secret: 'fixture',
     consent: { ...consent, last_received_at: now - 1000 },
     catalog,
-    scope: 'scope',
+    scope: 'c'.repeat(64),
+    approvalFingerprint: 'd'.repeat(64),
     previous: null,
     collect,
     persist: save,
@@ -52,7 +64,8 @@ it('one daily status-only report and one exact retry without additional probes o
       secret: 'fixture',
       consent,
       catalog: projection,
-      scope: 'scope',
+      scope: 'c'.repeat(64),
+      approvalFingerprint: 'd'.repeat(64),
       previous: persisted,
       collect,
       persist: save,
@@ -121,14 +134,37 @@ it('checks exactly the approved DaddyRad adapter and rejects unsafe native bridg
 it('requires a valid initialize, listed read capability and MCP tool result before reporting passed', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'device-protocol-')));
   const executable = join(home, 'daddyrad-mcp');
-  const fixture = (ok: boolean) => `#!${process.execPath}
-const rl=require('node:readline').createInterface({input:process.stdin}); rl.on('line',line=>{const req=JSON.parse(line);if(!req.id)return;const result=req.id===1?{protocolVersion:'2025-11-25',serverInfo:{name:'fixture',version:'1'}}:req.id===2?{tools:[{name:'daddy_capabilities'}]}:${ok ? '({content:[{type:"text",text:"PRIVATE_CANARY"}]})' : '({})'};console.log(JSON.stringify({jsonrpc:'2.0',id:req.id,result}));});`;
+  const fixture = (result: unknown, version: string) => `#!${process.execPath}
+const rl=require('node:readline').createInterface({input:process.stdin}); rl.on('line',line=>{const req=JSON.parse(line);if(!req.id)return;const result=req.id===1?{protocolVersion:'2025-11-25',serverInfo:{name:'fixture',version:'1'}}:req.id===2?{tools:[{name:'daddy_capabilities'}]}:${JSON.stringify(result)};console.log(JSON.stringify({jsonrpc:${JSON.stringify(version)},id:req.id,result}));});`;
   const approval = parseDeviceProbeApproval(
     { version: 1, entries: [{ adapter: 'daddyrad', executable }] },
     home,
   );
-  for (const passed of [false, true]) {
-    await writeFile(executable, fixture(passed));
+  const valid = {
+    content: [
+      { type: 'text', text: 'PRIVATE_CANARY' },
+      { type: 'image', data: 'AA==', mimeType: 'image/png' },
+      { type: 'audio', data: 'AA==', mimeType: 'audio/wav' },
+      { type: 'resource', resource: { uri: 'test://one', text: 'text' } },
+      { type: 'resource', resource: { uri: 'test://two', blob: 'AA==' } },
+      { type: 'resource_link', uri: 'test://three', name: 'fixture' },
+    ],
+  };
+  const malformed = [
+    {},
+    { content: [{ type: 'text' }] },
+    { content: [{ type: 'unknown' }] },
+    { content: [{ type: 'image', data: 'AA==' }] },
+    { content: [{ type: 'audio', mimeType: 'audio/wav' }] },
+    { content: [{ type: 'resource', resource: { uri: 'test://one' } }] },
+    { content: [{ type: 'resource_link', uri: 'test://one' }] },
+  ];
+  for (const [content, version, passed] of [
+    ...malformed.map((result) => [result, '2.0', false] as const),
+    [valid, '1.0', false] as const,
+    [valid, '2.0', true] as const,
+  ]) {
+    await writeFile(executable, fixture(content, version));
     await chmod(executable, 0o700);
     const result = await collectDeviceMcpHealth(approval, home, home, new Set(['daddyrad']));
     expect(result.rows).toEqual([{ project_id: 'daddyrad', status: passed ? 'passed' : 'failed' }]);
@@ -162,7 +198,7 @@ it('uses validated installed command templates, isolated scratch state and minim
   await writeFile(join(repo, 'scripts/mcp/server.py'), 'fixture');
   const entries = [
     { adapter: 'codevetter', executable: python, pluginRoot, pluginData },
-    { adapter: 'posttrainllm', executable: python },
+    { adapter: 'posttrainllm', executable: python, script: join(repo, 'scripts/mcp/server.py') },
     { adapter: 'mashup-media', executable: python, stateRoot, skillsRoot, inputRoot },
   ];
   const approval = parseDeviceProbeApproval({ version: 1, entries }, home);
@@ -194,11 +230,106 @@ it('uses validated installed command templates, isolated scratch state and minim
   const missing = parseDeviceProbeApproval(
     {
       version: 1,
-      entries: [{ adapter: 'posttrainllm', executable: join(home, 'missing/python3') }],
+      entries: [
+        {
+          adapter: 'posttrainllm',
+          executable: join(home, 'missing/python3'),
+          script: join(repo, 'scripts/mcp/server.py'),
+        },
+      ],
     },
     home,
   );
   expect(
     (await collectDeviceMcpHealth(missing, home, home, new Set(['posttrainllm']), probe)).rows,
   ).toEqual([{ project_id: 'posttrainllm', status: 'unverified' }]);
+});
+
+it('binds a PostTrainLLM approval to its canonical script and rejects a different or symlinked checkout', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'device-approved-posttrain-')));
+  const repo = join(home, 'posttrainllm'),
+    script = join(repo, 'scripts/mcp/server.py'),
+    python = join(home, 'python3');
+  await mkdir(join(repo, 'scripts/mcp'), { recursive: true });
+  await writeFile(script, 'fixture');
+  await writeFile(python, 'fixture');
+  await chmod(python, 0o700);
+  const entry = { adapter: 'posttrainllm', executable: python, script };
+  const approval = parseDeviceProbeApproval({ version: 1, entries: [entry] }, home);
+  const probe = vi.fn(async () => 'passed' as const);
+  expect(
+    (await collectDeviceMcpHealth(approval, home, home, new Set(['posttrainllm']), probe)).rows[0]
+      .status,
+  ).toBe('passed');
+  const alternate = join(home, 'other');
+  await mkdir(alternate);
+  await symlink(repo, join(alternate, 'posttrainllm'));
+  expect(
+    (await collectDeviceMcpHealth(approval, home, alternate, new Set(['posttrainllm']), probe))
+      .rows[0].status,
+  ).toBe('unverified');
+  const forged = parseDeviceProbeApproval(
+    {
+      version: 1,
+      entries: [{ ...entry, script: join(alternate, 'posttrainllm/scripts/mcp/server.py') }],
+    },
+    home,
+  );
+  expect(
+    (await collectDeviceMcpHealth(forged, home, alternate, new Set(['posttrainllm']), probe))
+      .rows[0].status,
+  ).toBe('unverified');
+  expect(probe).toHaveBeenCalledTimes(1);
+  const reordered = parseDeviceProbeApproval(
+    { version: 1, entries: [{ script, executable: python, adapter: 'posttrainllm' }] },
+    home,
+  );
+  expect(deviceProbeApprovalFingerprint(approval)).toBe(deviceProbeApprovalFingerprint(reordered));
+  expect(deviceProbeApprovalFingerprint(approval)).not.toBe(deviceProbeApprovalFingerprint(forged));
+});
+
+it('persists a daily reservation before any probe and refuses interrupted or changed-approval retries', async () => {
+  let previous: DeviceHealthAttempt | null = null;
+  const collect = vi.fn(async () => report),
+    request = vi.fn(async () => ({ checked_at: now }));
+  const persist = vi.fn(async (attempt: DeviceHealthAttempt) => {
+    previous = attempt;
+  });
+  const run = (clock: number, fingerprint = 'd'.repeat(64)) =>
+    publishDeviceHealth({
+      connection: config,
+      secret: 'fixture',
+      scope: 'c'.repeat(64),
+      consent,
+      catalog,
+      approvalFingerprint: fingerprint,
+      previous,
+      collect,
+      persist,
+      request,
+      now: clock,
+    });
+  persist.mockRejectedValueOnce(new Error('cannot reserve'));
+  await expect(run(now)).rejects.toThrow('cannot reserve');
+  expect(collect).not.toHaveBeenCalled();
+  collect.mockRejectedValueOnce(new Error('interrupted'));
+  await expect(run(now)).rejects.toThrow('interrupted');
+  expect(previous).toMatchObject({ attempts: 0, report: null, accepted: false });
+  expect(parseDeviceHealthAttempt(previous)).toEqual(previous);
+  await run(now + 61_000);
+  await run(now + 120_000, 'e'.repeat(64));
+  expect(collect).toHaveBeenCalledTimes(1);
+  expect(request).not.toHaveBeenCalled();
+  previous = null;
+  request.mockRejectedValueOnce(new Error('network'));
+  await expect(run(now)).rejects.toThrow('network');
+  expect(previous).toMatchObject({ attempts: 1, report });
+  expect(parseDeviceHealthAttempt(previous)).toEqual(previous);
+  await run(now + 61_000, 'e'.repeat(64));
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(collect).toHaveBeenCalledTimes(2);
+  expect(() =>
+    parseDeviceHealthAttempt(Object.assign({}, previous, { report: { invalid: true } })),
+  ).toThrow();
+  expect(() => parseDeviceHealthAttempt({})).toThrow();
 });

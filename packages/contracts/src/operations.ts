@@ -43,6 +43,24 @@ export function localMcpSummary(
   }[status];
   return `${prefix} CI fixture qualification: ${verdict}. Checked ${qualification.checkedAt}.`;
 }
+export function localMcpLimitations(feedId: string, runtime?: LocalRuntimeObservation): string {
+  const ci = 'CI qualifies the adapter source and fixture execution.';
+  if (!runtime) return `${ci} Actual device-local runtime is unmeasured.`;
+  const status = {
+    passed: 'A bounded read-only owner device MCP check passed.',
+    failed: 'A bounded read-only owner device MCP check failed.',
+    stale: 'The owner device check expired. Current runtime is unmeasured.',
+    unverified: 'The owner device check could not verify runtime.',
+  }[runtime.status];
+  const scopes: Record<string, string> = {
+    'mcp:local:codevetter':
+      ' The check exercises the installed CodeVetter protocol with an empty test ledger.',
+    'mcp:local:fleet-social':
+      ' The check exercises the installed Mashup protocol with empty test state.',
+    'mcp:local:daddyrad': ' The check exercises the read-only DaddyRad adapter.',
+  };
+  return `${ci} ${status}${scopes[feedId] ?? ''} Other device runtime remains unmeasured.`;
+}
 interface OperationsProject {
   id: string;
   name: string;
@@ -369,7 +387,9 @@ function ageLocalMcp(
   }
   return {
     ...feed,
-    ...(localRuntime ? { localRuntime } : {}),
+    ...(localRuntime
+      ? { localRuntime, limitations: localMcpLimitations(feed.id, localRuntime) }
+      : {}),
     summary: localMcpSummary(feed.localQualification, now, maximum, localRuntime),
   };
 }

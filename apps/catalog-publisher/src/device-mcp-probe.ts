@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { access, realpath, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { constants } from 'node:fs';
@@ -20,6 +21,7 @@ type Entry = {
   stateRoot?: string;
   inputRoot?: string;
   skillsRoot?: string;
+  script?: string;
 };
 export type DeviceProbeApproval = { version: 1; entries: Entry[] };
 const record = (x: unknown): x is Record<string, unknown> =>
@@ -63,7 +65,11 @@ function entryValid(entry: unknown, home: string): entry is Entry {
   if (!python(entry.executable)) return false;
   if (entry.adapter === 'codevetter') return validPlugin(entry, home, keys);
   if (entry.adapter === 'mashup-media') return validMashup(entry, keys);
-  return keys === 'adapter,executable';
+  return (
+    keys === 'adapter,executable,script' &&
+    pathValue(entry.script) &&
+    basename(entry.script) === 'server.py'
+  );
 }
 export function parseDeviceProbeApproval(value: unknown, home: string): DeviceProbeApproval {
   if (
@@ -78,6 +84,12 @@ export function parseDeviceProbeApproval(value: unknown, home: string): DevicePr
   )
     throw new Error('Invalid device probe approval');
   return { version: 1, entries: value.entries };
+}
+export function deviceProbeApprovalFingerprint(approval: DeviceProbeApproval) {
+  const canonical = [...approval.entries]
+    .sort((a, b) => a.adapter.localeCompare(b.adapter))
+    .map((entry) => Object.entries(entry).sort(([a], [b]) => a.localeCompare(b)));
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 type Command = {
   executable: string;
@@ -112,10 +124,17 @@ async function configureCodevetter(entry: Entry, home: string, config: Command) 
   config.env.PLUGIN_DATA = config.scratch;
   return config;
 }
-async function configurePosttrain(fleetRoot: string, config: Command) {
-  const repo = join(fleetRoot, 'posttrainllm'),
-    script = await realpath(join(repo, 'scripts/mcp/server.py'));
-  if (!inside(script, await realpath(repo))) return null;
+async function configurePosttrain(entry: Entry, fleetRoot: string, config: Command) {
+  const repo = join(fleetRoot, 'posttrainllm');
+  const script = join(repo, 'scripts/mcp/server.py');
+  // The approved canonical script must match the repository adjacent to the
+  // resolved catalog source. Never follow an alias into another checkout.
+  if (
+    entry.script !== script ||
+    (await realpath(repo)) !== repo ||
+    (await realpath(script)) !== script
+  )
+    return null;
   config.args = [script];
   config.cwd = repo;
   return config;
@@ -155,7 +174,7 @@ async function command(entry: Entry, home: string, fleetRoot: string) {
     // Keep the approved path for venv discovery after checking its real target.
     const config: Command = { executable: entry.executable, args: [], cwd: home, env };
     if (entry.adapter === 'codevetter') return await configureCodevetter(entry, home, config);
-    if (entry.adapter === 'posttrainllm') return await configurePosttrain(fleetRoot, config);
+    if (entry.adapter === 'posttrainllm') return await configurePosttrain(entry, fleetRoot, config);
     if (entry.adapter === 'mashup-media') return await configureMashup(entry, home, config);
     return config;
   } catch {
@@ -178,10 +197,33 @@ function validToolList(value: Record<string, unknown>, adapter: Adapter) {
     value.tools.some((tool) => record(tool) && tool.name === adapters[adapter].tool)
   );
 }
+function validEmbeddedResource(value: unknown) {
+  if (!record(value) || typeof value.uri !== 'string') return false;
+  return (
+    (typeof value.text === 'string' && value.blob === undefined) ||
+    (typeof value.blob === 'string' && value.text === undefined)
+  );
+}
+function validContent(item: unknown) {
+  if (!record(item)) return false;
+  switch (item.type) {
+    case 'text':
+      return typeof item.text === 'string';
+    case 'image':
+    case 'audio':
+      return typeof item.data === 'string' && typeof item.mimeType === 'string';
+    case 'resource':
+      return validEmbeddedResource(item.resource);
+    case 'resource_link':
+      return typeof item.uri === 'string' && typeof item.name === 'string';
+    default:
+      return false;
+  }
+}
 function validToolResult(value: Record<string, unknown>) {
   return (
     Array.isArray(value.content) &&
-    value.content.every((item) => record(item) && typeof item.type === 'string') &&
+    value.content.every(validContent) &&
     (value.isError === undefined || value.isError === false)
   );
 }
@@ -248,7 +290,11 @@ function boundedProbe(
         finish('failed');
         return;
       }
-      if (!record(message) || message.id !== stage) return;
+      if (!record(message) || message.jsonrpc !== '2.0') {
+        finish('failed');
+        return;
+      }
+      if (message.id !== stage) return;
       if (!record(message.result) || Object.hasOwn(message, 'error')) {
         finish('failed');
         return;

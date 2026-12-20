@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
 import { handleCatalogPublisher, handleCatalogPublisherOwner } from '../src/catalog-publishers.js';
+import type { OperationsSnapshot } from '@app-health/contracts';
+import { handleFleetOperations } from '../src/operations.js';
 import { readDeviceMcpHealth } from '../src/device-mcp-health.js';
 import type { D1DatabaseLike } from '../src/d1-adapter.js';
 import type { OwnerIdentity } from '../src/identity.js';
@@ -75,14 +77,14 @@ beforeAll(async () => {
     'CREATE TABLE workspaces(id TEXT PRIMARY KEY,owner_id TEXT)',
     'CREATE TABLE apps(id TEXT PRIMARY KEY,archived_at INTEGER)',
     'CREATE TABLE workspace_apps(workspace_id TEXT,app_id TEXT)',
-    'CREATE TABLE current_workspace_catalog(workspace_id TEXT,catalog_id TEXT,app_id TEXT)',
+    'CREATE TABLE current_workspace_catalog(workspace_id TEXT,catalog_id TEXT,app_id TEXT,kind TEXT)',
     'CREATE TABLE catalog_publishers(id TEXT PRIMARY KEY,verifier_hash TEXT,workspace_id TEXT,approved_at INTEGER,revoked_at INTEGER,label TEXT,expires_at INTEGER,last_attempt_at INTEGER,last_success_at INTEGER,last_error TEXT,fleet_metrics_enabled INTEGER)',
     'CREATE TABLE workspace_portfolio_snapshots(workspace_id TEXT,projection_hash TEXT,updated_at INTEGER,projects_json TEXT)',
     await readFile(new URL('../migrations/0051_device_mcp_health.sql', import.meta.url), 'utf8'),
     "INSERT INTO workspaces VALUES ('fleet','account'),('other','elsewhere')",
     "INSERT INTO apps VALUES ('a',NULL),('b',NULL)",
     "INSERT INTO workspace_apps VALUES ('fleet','a'),('fleet','b')",
-    "INSERT INTO current_workspace_catalog VALUES ('fleet','daddyrad','a'),('fleet','codevetter','b')",
+    "INSERT INTO current_workspace_catalog VALUES ('fleet','daddyrad','a','product'),('fleet','codevetter','b','product')",
     `INSERT INTO workspace_portfolio_snapshots VALUES ('fleet','${hash}',${now},'[]')`,
     `INSERT INTO catalog_publishers VALUES ('${id}','${verifier}','fleet',${now - 1},NULL,'Fixture',${now + day},NULL,NULL,NULL,0)`,
   ])
@@ -155,4 +157,177 @@ test('owner grant and private status-only receipts fence consent, membership, ti
   expect((await send({ ...next, consent_epoch: newGrant.consent_epoch }, now + day))?.status).toBe(
     401,
   );
+});
+
+function remoteOperations(clock: number): OperationsSnapshot {
+  const generatedAt = new Date(clock).toISOString();
+  const checkedAt = new Date(now).toISOString();
+  const projects = [
+    { id: 'daddyrad', name: 'DaddyRad', audience: 'internal', kind: 'product' },
+    { id: 'codevetter', name: 'CodeVetter', audience: 'internal', kind: 'product' },
+  ] as const;
+  return {
+    schemaVersion: 'operations.v1',
+    generatedAt,
+    projects: projects.map((project) => ({ ...project })),
+    families: ['mcp-health', 'runtime-telemetry', 'probes'].map((id) => ({
+      id,
+      name: id,
+      producer: 'Cloud source',
+      collector: 'Monitor',
+      connected: true,
+      limitations: 'Cloud evidence',
+    })),
+    feeds: projects.map(({ id, name }) => ({
+      id: `mcp:local:${id}`,
+      name,
+      projectIds: [id],
+      producer: 'Fleet MCP',
+      collector: 'Monitor',
+      familyId: 'mcp-health',
+      collectedAt: generatedAt,
+      observedAt: null,
+      freshness: 'missing',
+      health: 'unavailable',
+      localQualification: { checkedAt, status: 'passed' },
+      localRuntime: { checkedAt, status: 'failed' },
+      summary: 'Untrusted device summary',
+      limitations: 'Untrusted device limitations',
+    })),
+    observations: ['device-mcp', 'collector'].map((scope) => ({
+      id: scope === 'device-mcp' ? 'untrusted-runtime' : 'mcp:local:codevetter:device-runtime',
+      feedId: 'mcp:local:codevetter',
+      projectId: 'codevetter',
+      scope,
+      severity: 'warning',
+      status: 'open',
+      title: 'Untrusted device warning',
+      detail: 'Untrusted',
+      observedAt: checkedAt,
+    })),
+  };
+}
+
+test('Operations attaches only consented D1 runtime to capable clients and degrades independently of upstream device claims', async () => {
+  await db.prepare('DELETE FROM workspace_device_mcp_health').run();
+  await db.prepare('UPDATE catalog_publishers SET revoked_at=NULL').run();
+  await db.prepare("INSERT INTO workspace_apps VALUES ('fleet','b')").run();
+  const read = async (clock = now, capable = true, storage = db) => {
+    const response = await handleFleetOperations(
+      new Request('https://app.example.com/v1/workspace/operations', {
+        headers: capable ? { 'x-app-health-device-mcp-health': 'v1' } : {},
+      }),
+      storage,
+      owner,
+      {
+        ...env,
+        FLEET_PRODUCTION_READ: {
+          fleetMetricSummary: async () => Response.json({}),
+          fleetOperations: async () => Response.json(remoteOperations(clock)),
+        },
+      },
+      { runtime: async () => null, monitoring: async () => null },
+      clock,
+    );
+    expect(response?.status).toBe(200);
+    return (await response?.json()) as OperationsSnapshot;
+  };
+  const expectUnmeasured = (snapshot: OperationsSnapshot) => {
+    const localFeeds = snapshot.feeds.filter((feed) => feed.familyId === 'mcp-health');
+    expect(localFeeds).toHaveLength(2);
+    for (const feed of localFeeds) {
+      expect(feed).not.toHaveProperty('localRuntime');
+      expect(feed.summary).toContain('runtime unmeasured');
+      expect(feed.limitations).toContain('Actual device-local runtime is unmeasured');
+    }
+    expect(snapshot.observations.filter((row) => row.scope === 'device-mcp')).toEqual([]);
+    expect(snapshot.observations.some((row) => row.title === 'Untrusted device warning')).toBe(
+      false,
+    );
+  };
+  expectUnmeasured(await read());
+  expect((await change(true))?.status).toBe(200);
+  expectUnmeasured(await read());
+  const grant = (
+    (await (await status())?.json()) as { device_mcp_health: { consent_epoch: string } }
+  ).device_mcp_health;
+  const body = {
+    consent_epoch: grant.consent_epoch,
+    checked_at: now,
+    rows: [{ project_id: 'codevetter', status: 'failed' }],
+  };
+  expect((await send(body))?.status).toBe(200);
+  const failed = await read();
+  const codevetter = failed.feeds.find((feed) => feed.id === 'mcp:local:codevetter');
+  expect(codevetter).toMatchObject({
+    localRuntime: { status: 'failed' },
+    summary: expect.stringContaining('owner device check failed'),
+    limitations: expect.stringContaining('bounded read-only owner device MCP check failed'),
+    localQualification: { status: 'passed' },
+  });
+  expect(failed.feeds.find((feed) => feed.id === 'mcp:local:daddyrad')).not.toHaveProperty(
+    'localRuntime',
+  );
+  expect(failed.observations.filter((row) => row.scope === 'device-mcp')).toEqual([
+    expect.objectContaining({
+      id: 'mcp:local:codevetter:device-runtime',
+      status: 'open',
+      severity: 'warning',
+    }),
+  ]);
+  const unavailable = {
+    prepare(query: string) {
+      if (query.includes('FROM workspace_device_mcp_health grant'))
+        throw Error('temporary storage failure');
+      return db.prepare(query);
+    },
+    batch: db.batch.bind(db),
+  };
+  expectUnmeasured(await read(now, false, unavailable));
+  expectUnmeasured(await read(now, true, unavailable));
+  const aged = await read(now + 37 * 3_600_000);
+  expect(aged.feeds.find((feed) => feed.id === codevetter?.id)).toMatchObject({
+    localRuntime: { status: 'stale' },
+    limitations: expect.stringContaining('Current runtime is unmeasured'),
+  });
+  expect(aged.observations.some((row) => row.scope === 'device-mcp')).toBe(false);
+  const next = {
+    ...body,
+    checked_at: now + day,
+    rows: [{ project_id: 'codevetter', status: 'unverified' }],
+  };
+  expect((await send(next, now + day))?.status).toBe(200);
+  expect((await read(now + day)).feeds.find((feed) => feed.id === codevetter?.id)).toMatchObject({
+    localRuntime: { status: 'unverified' },
+    limitations: expect.stringContaining('could not verify runtime'),
+  });
+  expect((await change(false, owner, undefined, now + day))?.status).toBe(200);
+  expectUnmeasured(await read(now + day));
+  expect((await change(true, owner, undefined, now + day))?.status).toBe(200);
+  const newGrant = (
+    (await (await status(now + day))?.json()) as { device_mcp_health: { consent_epoch: string } }
+  ).device_mcp_health;
+  expect(
+    (
+      await send(
+        {
+          ...next,
+          consent_epoch: newGrant.consent_epoch,
+          rows: [{ project_id: 'daddyrad', status: 'passed' }],
+        },
+        now + day,
+      )
+    )?.status,
+  ).toBe(200);
+  expect(
+    (await read(now + day)).feeds.find((feed) => feed.id === 'mcp:local:daddyrad'),
+  ).toMatchObject({
+    localRuntime: { status: 'passed' },
+    limitations: expect.stringContaining('bounded read-only owner device MCP check passed'),
+  });
+  await db
+    .prepare('UPDATE catalog_publishers SET revoked_at=? WHERE id=?')
+    .bind(now + day, id)
+    .run();
+  expectUnmeasured(await read(now + day));
 });

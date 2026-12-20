@@ -7,6 +7,7 @@ import {
   type OperationsSnapshot,
   type OperationsFeed,
   localMcpSummary,
+  localMcpLimitations,
   DEVICE_MCP_HEALTH_MAX_AGE_MS,
   runtimeObservationCurrent,
   type DeviceMcpHealthReport,
@@ -279,6 +280,18 @@ function appendMonitoringSources(
         );
     }
 }
+function stripUpstreamDeviceRuntime(snapshot: OperationsSnapshot, now: number): void {
+  snapshot.observations = snapshot.observations.filter(
+    (row) => row.scope !== 'device-mcp' && !row.id.endsWith(':device-runtime'),
+  );
+  for (const feed of snapshot.feeds) {
+    if (feed.familyId !== 'mcp-health' || !feed.id.startsWith('mcp:local:')) continue;
+    delete feed.localRuntime;
+    feed.maximumAgeMs = DEVICE_MCP_HEALTH_MAX_AGE_MS;
+    feed.summary = localMcpSummary(feed.localQualification, now, DEVICE_MCP_HEALTH_MAX_AGE_MS);
+    feed.limitations = localMcpLimitations(feed.id);
+  }
+}
 function appendLocalRuntime(
   snapshot: OperationsSnapshot,
   report: DeviceMcpHealthReport | null,
@@ -301,14 +314,7 @@ function appendLocalRuntime(
       DEVICE_MCP_HEALTH_MAX_AGE_MS,
     );
     feed.localRuntime = runtime;
-    if (row.project_id === 'codevetter')
-      feed.limitations +=
-        ' The owner device check exercises the installed CodeVetter protocol with an empty test ledger.';
-    if (row.project_id === 'fleet-social')
-      feed.limitations +=
-        ' The owner device check exercises the installed Mashup protocol with empty test state.';
-    if (row.project_id === 'daddyrad')
-      feed.limitations += ' The owner device check exercises the read-only DaddyRad adapter.';
+    feed.limitations = localMcpLimitations(feed.id, runtime);
     feed.summary = localMcpSummary(
       feed.localQualification,
       now,
@@ -400,10 +406,13 @@ export async function handleFleetOperations(
       Date.parse(snapshot.generatedAt) < now - 60_000
     )
       throw Error('Operations catalog mismatch');
-    const deviceReport = await readDeviceMcpHealth(db, owner.workspaceId, owner.id).catch(
-      () => null,
-    );
-    appendLocalRuntime(snapshot, deviceReport, now);
+    stripUpstreamDeviceRuntime(snapshot, now);
+    if (request.headers.get('x-app-health-device-mcp-health') === 'v1') {
+      const deviceReport = await readDeviceMcpHealth(db, owner.workspaceId, owner.id).catch(
+        () => null,
+      );
+      appendLocalRuntime(snapshot, deviceReport, now);
+    }
     await assertFleetMembershipUnchanged(db, owner, members);
     return withFleetMembership(
       json(200, appendOperationsSources(snapshot, members, runtime, monitoring, now)),

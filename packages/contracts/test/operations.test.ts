@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import {
   currentOperationsSnapshot,
   localMcpSummary,
+  localMcpLimitations,
   runtimeObservationCurrent,
   readOperationsSnapshot,
   type OperationsSnapshot,
@@ -355,6 +356,7 @@ it('re-ages the separately qualified owner runtime without rewriting CI or hoste
     freshness: 'missing',
     observedAt: null,
     summary: expect.stringContaining('owner device check failed'),
+    limitations: expect.stringContaining('owner device MCP check failed'),
   });
   expect(current.observations.find((row) => row.id === 'runtime-failure')?.severity).toBe(
     'warning',
@@ -362,6 +364,7 @@ it('re-ages the separately qualified owner runtime without rewriting CI or hoste
   const aged = currentOperationsSnapshot(parsed, now + maximumAgeMs + 1);
   expect(aged.feeds.at(-1)).toMatchObject({
     localRuntime: { status: 'stale' },
+    limitations: expect.stringContaining('Current runtime is unmeasured'),
     localQualification: local.localQualification,
     health: 'unavailable',
     freshness: 'missing',
@@ -390,4 +393,20 @@ it('re-ages the separately qualified owner runtime without rewriting CI or hoste
       readOperationsSnapshot({ ...value, feeds: [...value.feeds.slice(0, -1), bad] }),
     ).toThrow();
   }
+});
+
+it('describes bounded device check outcomes without claiming wider runtime coverage', () => {
+  const checkedAt = new Date(observed).toISOString();
+  expect(localMcpLimitations('mcp:local:one')).toContain(
+    'Actual device-local runtime is unmeasured.',
+  );
+  expect(localMcpLimitations('mcp:local:codevetter', { checkedAt, status: 'passed' })).toContain(
+    'check passed. The check exercises the installed CodeVetter protocol with an empty test ledger.',
+  );
+  expect(localMcpLimitations('mcp:local:fleet-social', { checkedAt, status: 'failed' })).toContain(
+    'check failed. The check exercises the installed Mashup protocol with empty test state.',
+  );
+  expect(localMcpLimitations('mcp:local:daddyrad', { checkedAt, status: 'unverified' })).toContain(
+    'could not verify runtime. The check exercises the read-only DaddyRad adapter.',
+  );
 });

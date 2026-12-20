@@ -168,6 +168,7 @@ async function sourceProjection(path: string, stableDelay: number) {
     return {
       projection: await projectCanonicalCatalogWithRevisions(catalog, null),
       identity: source.identity,
+      sourcePath: source.path,
       revision: fleetCatalogRevision(catalog),
     };
   } catch {
@@ -183,6 +184,7 @@ export async function checkCatalogSource(path: string) {
 export type CatalogProjection = {
   hash: string;
   identity: string;
+  sourcePath: string;
   revision: string;
   ids: string[];
 };
@@ -210,13 +212,14 @@ export async function publishOnce(
     throw failure;
   }
   for (let retry = 0; retry < 2; retry += 1) {
-    const { projection, identity, revision } = source;
+    const { projection, identity, sourcePath, revision } = source;
     const projectedHash = createHash('sha256')
       .update(JSON.stringify({ projects: projection.projects, monitoring: projection.monitoring }))
       .digest('hex');
     confirmation?.projected?.({
       hash: projectedHash,
       identity,
+      sourcePath,
       revision,
       ids: projection.projects.map((project) => project.catalog_id),
     });
@@ -241,7 +244,14 @@ export async function publishOnce(
       return { state: 'current' as const, count: projection.projects.length };
     }
     try {
-      await commitProjection(config, secret, projection, status.projection_hash, projectedHash);
+      const readback = await commitProjection(
+        config,
+        secret,
+        projection,
+        status.projection_hash,
+        projectedHash,
+      );
+      confirmation?.deviceConsent?.(readback.device_mcp_health ?? null);
       confirmation?.verified(scopeHash);
       return { state: 'synchronized' as const, count: projection.projects.length };
     } catch (error) {
@@ -278,4 +288,5 @@ async function commitProjection(
     readback.project_count !== projection.projects.length
   )
     throw new PublisherFailure('conflict');
+  return readback;
 }

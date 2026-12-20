@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, symlink, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -288,6 +288,7 @@ it('keeps the confirmed source if the catalog alias changes before a metrics upl
     },
   });
   expect(confirmed.identity).toBe(fleetRegistryIdentity(f.catalog));
+  expect(confirmed.sourcePath).toBe(await realpath(f.catalog));
   expect(confirmed.identity).not.toBe(fleetRegistryIdentity(alias));
   await expect(publishFleetMetrics(config, secret, confirmed)).rejects.toThrow('different catalog');
   expect(
@@ -321,3 +322,37 @@ it('piggybacks device consent on the established status GET without another requ
   expect(f.calls).toEqual([]);
   expect(deviceConsent).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  [{ consent_epoch: id, last_received_at: null }, null],
+  [
+    { consent_epoch: id, last_received_at: null },
+    { consent_epoch: '22222222-2222-4222-8222-222222222222', last_received_at: null },
+  ],
+  [null, { consent_epoch: id, last_received_at: null }],
+])(
+  'uses the newest validated device consent after catalog synchronization',
+  async (initial, replacement) => {
+    const f = await fixture();
+    f.setDeviceConsent(initial);
+    let gets = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL | Request, options?: RequestInit) => {
+        if (
+          String(url).endsWith('/v1/catalog/publisher') &&
+          options?.method === 'GET' &&
+          ++gets === 2
+        )
+          f.setDeviceConsent(replacement);
+        return f.fetcher(url, options);
+      }),
+    );
+    const deviceConsent = vi.fn();
+    expect(
+      (await publishOnce(f.config, secret, 0, { deviceConsent, verified: vi.fn() })).state,
+    ).toBe('synchronized');
+    expect(gets).toBe(2);
+    expect(deviceConsent).toHaveBeenLastCalledWith(replacement);
+  },
+);

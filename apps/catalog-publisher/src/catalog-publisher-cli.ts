@@ -23,8 +23,12 @@ import {
   type CatalogProjection,
 } from './catalog-publisher.js';
 import { publishFleetMetrics } from './fleet-metrics-publisher.js';
-import { parseDeviceProbeApproval, collectDeviceMcpHealth } from './device-mcp-probe.js';
-import { publishDeviceHealth, type DeviceHealthAttempt } from './device-mcp-health-publisher.js';
+import {
+  parseDeviceProbeApproval,
+  collectDeviceMcpHealth,
+  deviceProbeApprovalFingerprint,
+} from './device-mcp-probe.js';
+import { publishDeviceHealth, parseDeviceHealthAttempt } from './device-mcp-health-publisher.js';
 import type { DeviceMcpHealthConsent } from '@app-health/contracts';
 
 const label = 'com.sassmaker.app-health.catalog-publisher';
@@ -408,16 +412,20 @@ class LocalPublisher {
     const approval = parseDeviceProbeApproval(approved.approval, this.host.home);
     const statusPath = join(this.directory, 'device-mcp-health-status.json');
     const previous = await readFile(statusPath, 'utf8')
-      .then((raw) => JSON.parse(raw) as DeviceHealthAttempt)
-      .catch(() => null);
+      .then((raw) => parseDeviceHealthAttempt(JSON.parse(raw)))
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
     // Canonical owner source is fleet/app-health/local/fleet-owner/catalog/projects.json.
-    const fleetRoot = resolve(dirname(connection.catalog), '../../../..');
+    const fleetRoot = resolve(dirname(catalog.sourcePath), '../../../..');
     await publishDeviceHealth({
       connection,
       secret,
       consent,
       catalog,
       scope,
+      approvalFingerprint: deviceProbeApprovalFingerprint(approval),
       previous,
       collect: () =>
         collectDeviceMcpHealth(approval, this.host.home, fleetRoot, new Set(catalog.ids)),
