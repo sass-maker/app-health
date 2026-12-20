@@ -137,3 +137,29 @@ test('approved Reddit campaign proof stays unavailable without any unauthenticat
  let requests=0;await refreshCampaigns({env,runtime:{productionSeedDigest:seedDigest},catalog,store,now:'2026-12-18T00:00:00Z',fetchImpl:()=>{requests++;throw Error('No direct Reddit acquisition');}});
  const row=map.get('campaign-reconciliation:portfolio').items[0];assert.equal(requests,0);assert.equal(row.state,'unavailable');assert.equal(row.failure,'REDDIT_OAUTH_REQUIRED');assert.equal(row.lastVerified.firstVerifiedAt,'2026-12-15T00:00:00Z');
 });
+
+
+test('60-target campaign bounds both a blocked HTML plus metadata attempt and its single interrupted retry',async()=>{
+ const targets=Array.from({length:60},(_,index)=>({...candidate,itemKey:'item-'+index,itemIdentity:'item-'+index,provider:'huggingface',resultUrl:'https://huggingface.co/collections/owner/fixture-'+index}));
+ const doc={...campaign,targets},encoded=new TextEncoder().encode(JSON.stringify(doc));
+ const env={OWNER_STORE_ID:stageId,SITE_HEALTH_PRODUCTION_CAMPAIGN_TARGETS_DIGEST:snapshotDigest(doc),COLLECTOR_TARGETS:{get:async()=>({size:encoded.byteLength,arrayBuffer:async()=>encoded.buffer})}};
+ const map=new Map(),store={getMetadata:key=>map.has(key)?{value:map.get(key)}:null,setMetadata:(key,value)=>map.set(key,value)};
+ let requests=0;
+ const fetchImpl=async(url,init)=>{
+   requests++;assert.equal(init.redirect,'manual');assert.equal(init.headers.authorization,undefined);
+   const match=url.match(/^https:\/\/huggingface\.co\/api\/collections\/(owner\/fixture-\d+)$/u);
+   if(match)return Response.json({slug:match[1],private:false,items:[]});
+   assert.ok(targets.some(target=>target.resultUrl===url));
+   return new Response('',{status:429});
+ };
+ const invoke=(now,authorized)=>refreshCampaigns({env,runtime:{productionSeedDigest:seedDigest},catalog,store,now,fetchImpl,authorized});
+ assert.equal(await invoke('2026-12-20T00:00:00Z',()=>requests<120),false);
+ assert.equal(requests,120);assert.equal(map.get('cloud:campaign-attempt').attempts,1);
+ assert.equal(await invoke('2026-12-20T00:05:00Z',()=>true),false);
+ assert.equal(requests,120);
+ assert.equal(await invoke('2026-12-20T00:16:00Z',()=>true),true);
+ assert.equal(requests,240);assert.equal(map.get('cloud:campaign-attempt').attempts,2);
+ assert.equal(map.get('campaign-reconciliation:portfolio').counts.verified,60);
+ assert.equal(await invoke('2026-12-20T00:32:00Z',()=>true),false);
+ assert.equal(requests,240);
+});
