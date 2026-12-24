@@ -146,7 +146,7 @@ async function processResource(
   const row = await providerResource(session, kind, id);
   if (
     session.connection.provider === 'dodo' &&
-    row.business_id === session.connection.account_id &&
+    row.business_id === (session.connection.dodo_business_id ?? session.connection.account_id) &&
     row.brand_id !== session.connection.selector
   )
     return { recorded: 0, unresolved: 0, filtered: 1 };

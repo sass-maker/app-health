@@ -10,6 +10,7 @@ import type { D1DatabaseLike } from './d1-adapter.js';
 export type ConnectionRow = Omit<PaymentConnection, 'rules' | 'webhook_path' | 'fixture'> & {
   workspace_id: string;
   cipher: string | null;
+  dodo_business_id: string | null;
 };
 export type JobRow = Omit<PaymentImportJob, 'from' | 'to' | 'coverage_note'> & {
   generation: number;

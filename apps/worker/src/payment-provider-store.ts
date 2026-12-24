@@ -7,8 +7,15 @@ import {
   type JobRow,
 } from './payment-provider-model.js';
 
-export function publicConnection(row: ConnectionRow, rules: PaymentConnection['rules'] = []) {
-  const { cipher: _cipher, workspace_id: _workspace, ...safe } = row;
+// The public list does not join the business reservation. Never use a list row
+// for provider verification, credential changes or transaction processing.
+type ListedConnection = Omit<ConnectionRow, 'dodo_business_id'>;
+
+export function publicConnection(
+  row: ListedConnection & Partial<Pick<ConnectionRow, 'dodo_business_id'>>,
+  rules: PaymentConnection['rules'] = [],
+) {
+  const { cipher: _cipher, dodo_business_id: _business, workspace_id: _workspace, ...safe } = row;
   return PaymentConnection.parse({
     ...safe,
     rules,
@@ -38,7 +45,11 @@ export function publicJob(row: JobRow) {
 }
 export async function connectionRow(db: D1DatabaseLike, id: string): Promise<ConnectionRow> {
   const row = await db
-    .prepare('SELECT * FROM payment_connections WHERE id=?')
+    .prepare(
+      `SELECT c.*, b.account_id AS dodo_business_id FROM payment_connections c
+      LEFT JOIN dodo_brand_connections d ON d.connection_id=c.id
+      LEFT JOIN payment_connections b ON b.id=d.business_connection_id WHERE c.id=?`,
+    )
     .bind(id)
     .first<ConnectionRow>();
   if (!row) throw new ProviderError('payment_connection_not_found', 404);
@@ -64,7 +75,7 @@ export async function listConnections(
         `SELECT * FROM payment_connections WHERE app_id=? AND environment_id=? ORDER BY created_at LIMIT 51`,
       )
       .bind(scope.app_id, scope.environment_id)
-      .all<ConnectionRow>()
+      .all<ListedConnection>()
   ).results;
   if (rows.length > 50) throw new ProviderError('payment_connection_capacity', 413);
   return Promise.all(

@@ -205,3 +205,43 @@ it('opens management with one read-only jobs request and no mutation notice or c
   ]);
   expect(screen.queryByText('Payment connection updated.')).toBeNull();
 });
+
+it('identifies the selected Dodo brand and limits exclusive routing to that brand', async () => {
+  const dodo = {
+    ...connection,
+    provider: 'dodo',
+    selector: 'brand_second',
+    account_id: 'dodo.' + connection.id,
+  };
+  const first = {
+    ...dodo,
+    id: '00000000-0000-4000-8000-000000000003',
+    account_id: 'business',
+    selector: 'brand_first',
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: RequestInfo | URL) =>
+      Response.json(
+        String(url).includes('/jobs')
+          ? { jobs: [] }
+          : { connections: [first, dodo], fixture_mode: false },
+      ),
+    ),
+  );
+  renderPanel();
+  expect(await screen.findByText('brand_second')).toBeVisible();
+  expect(screen.getByText(dodo.account_id)).toBeVisible();
+  expect(screen.getByText('brand_first')).toBeVisible();
+  const buttons = screen.getAllByRole('button', { name: 'manage dodo' });
+  expect(buttons).toHaveLength(2);
+  fireEvent.click(buttons[1]!);
+  const routing = await screen.findByLabelText('Payment routing');
+  expect(routing).toHaveTextContent('whole brand');
+  expect(screen.getByText(/New payments for this brand/)).toBeVisible();
+  fireEvent.keyDown(routing, { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('option', { name: 'by product' }));
+  expect(screen.getByText(/Every product in a cart/)).toBeVisible();
+  expect(screen.queryByText(/New payments for this brand/)).toBeNull();
+  expect(screen.getByLabelText('Provider product ID')).toBeVisible();
+});

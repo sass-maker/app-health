@@ -23,13 +23,26 @@ export async function createProviderConnection(
     throw new ProviderError('real_connection_requires_credentials');
   validateProviderKeyring(runtime.keyring);
   const account = await verifyProviderAccount(input, runtime.fetcher);
+  // The first brand retains the business reservation even after disconnect.
+  // Additional brands need independent ledger joins and credential scopes.
+  const owner =
+    input.provider === 'dodo'
+      ? await runtime.db
+          .prepare(
+            "SELECT id FROM payment_connections WHERE provider='dodo' AND account_id=? AND mode=?",
+          )
+          .bind(account, input.mode)
+          .first<{ id: string }>()
+      : null;
+  const id = crypto.randomUUID();
   const row: ConnectionRow = {
-    id: crypto.randomUUID(),
+    id,
     workspace_id: workspace,
     app_id: input.app_id,
     environment_id: input.environment_id,
     provider: input.provider,
-    account_id: account,
+    account_id: owner ? 'dodo.' + id : account,
+    dodo_business_id: owner ? account : null,
     mode: input.mode,
     selector: input.selector ?? null,
     generation: 1,
@@ -42,7 +55,7 @@ export async function createProviderConnection(
   };
   row.cipher = await sealProviderCredentials(runtime.keyring, row, input.credentials);
   try {
-    const result = await runtime.db
+    const insert = runtime.db
       .prepare(
         `INSERT INTO payment_connections(id,workspace_id,app_id,environment_id,provider,account_id,mode,selector,generation,status,routing,cipher,created_at,verified_at)
       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM payment_connections WHERE app_id=? AND environment_id=?) < 50`,
@@ -64,8 +77,20 @@ export async function createProviderConnection(
         row.verified_at,
         row.app_id,
         row.environment_id,
-      )
-      .run();
+      );
+    const result = owner
+      ? (
+          await runtime.db.batch([
+            insert,
+            runtime.db
+              .prepare(
+                `INSERT INTO dodo_brand_connections(connection_id,business_connection_id,brand_id)
+         SELECT id,?,selector FROM payment_connections WHERE id=?`,
+              )
+              .bind(owner.id, id),
+          ])
+        )[0]
+      : await insert.run();
     if (!result.meta.changes) throw new ProviderError('payment_connection_capacity', 413);
   } catch (error) {
     if (error instanceof ProviderError) throw error;
@@ -95,7 +120,8 @@ export async function replaceProviderCredentials(
   requireProviderQueue(runtime);
   validateProviderKeyring(runtime.keyring);
   const account = await verifyProviderAccount(verificationInput(c, credentials), runtime.fetcher);
-  if (account !== c.account_id) throw new ProviderError('replacement_account_mismatch', 409);
+  if (account !== (c.dodo_business_id ?? c.account_id))
+    throw new ProviderError('replacement_account_mismatch', 409);
   const updated = {
     ...c,
     generation: c.generation + 1,
@@ -138,7 +164,8 @@ export async function verifyConnection(runtime: ProviderRuntime, c: ConnectionRo
   const credentials = await openProviderCredentials(runtime.keyring, c, c.cipher);
   validateProviderKeyring(runtime.keyring);
   const account = await verifyProviderAccount(verificationInput(c, credentials), runtime.fetcher);
-  if (account !== c.account_id) throw new ProviderError('provider_account_mismatch', 409);
+  if (account !== (c.dodo_business_id ?? c.account_id))
+    throw new ProviderError('provider_account_mismatch', 409);
   const verified = await runtime.db
     .prepare(
       `UPDATE payment_connections SET verified_at=? WHERE id=? AND generation=? AND status='active'`,

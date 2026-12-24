@@ -26,6 +26,11 @@ export function PaymentConnectionCard(props: Props) {
             {c.provider} <Badge variant="secondary">{c.mode}</Badge>{' '}
             {c.fixture ? <Badge variant="outline">local fixture</Badge> : null}
           </h3>
+          {c.provider === 'dodo' && c.selector ? (
+            <p className="mt-1 break-all text-xs">
+              Brand <code>{c.selector}</code>
+            </p>
+          ) : null}
           <p className="mt-1 break-all font-mono text-xs text-muted-foreground">{c.account_id}</p>
           <p className="mt-2 text-xs">
             {c.status === 'active' ? 'credentials verified' : 'disconnected'} · {delivery}

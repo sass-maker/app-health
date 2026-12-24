@@ -83,3 +83,7 @@ Use `basis: "provider"` for connected-provider revenue, optionally filtering
 `provider: "stripe"`, `"polar"` or `"dodo"`. Specifying one of those providers
 also selects the provider basis. Conflicting basis/provider arguments reject;
 currencies, accounts and live/test modes remain separate.
+
+For Dodo, the business ID selects only the first connected brand. Each
+additional brand has its own connection UUID as its revenue `account_id`.
+Use that UUID to filter the report for the additional brand.
