@@ -1,4 +1,4 @@
-import { appendBrowserErrors, browserErrors } from './operations-browser-errors.js';
+import { appendBrowserErrors, readBrowserErrors } from './operations-browser-errors.js';
 import {
   MonitoringReportV1,
   WorkspaceHealthSummaryV1,
@@ -458,7 +458,7 @@ export async function handleFleetOperations(
           .runtime()
           .then((value) => WorkspaceHealthSummaryV1.parse(value))
           .catch(() => null),
-        browserErrors(db, members, now).catch(() => null),
+        readBrowserErrors(db, members, now),
         reads
           .monitoring()
           .then((value) => MonitoringReportV1.parse(value))

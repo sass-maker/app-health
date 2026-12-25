@@ -1,3 +1,5 @@
+import { URL } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it, vi } from 'vitest';
 import {
@@ -5,7 +7,11 @@ import {
   readOperationsSnapshot,
   type OperationsSnapshot,
 } from '@app-health/contracts';
-import { browserErrors, appendBrowserErrors } from '../src/operations-browser-errors.js';
+import {
+  browserErrors,
+  appendBrowserErrors,
+  readBrowserErrors,
+} from '../src/operations-browser-errors.js';
 import type { D1DatabaseLike } from '../src/d1-adapter.js';
 
 const now = Date.UTC(2026, 11, 25);
@@ -43,7 +49,14 @@ it('uses one indexed query and returns only aggregate production errors for acti
     db.exec(`CREATE TABLE environments(id TEXT PRIMARY KEY,app_id TEXT,name TEXT);
  INSERT INTO environments VALUES ('p','a','production'),('other','c','production'),('stage','a','staging');
  CREATE TABLE log_events(app_id TEXT,environment_id TEXT,level TEXT,source TEXT,event TEXT,timestamp INTEGER,title TEXT);
- CREATE INDEX idx_log_events_level_time ON log_events(level,timestamp);`);
+
+ INSERT INTO environments VALUES ('bp','b','production');`);
+    db.exec(
+      readFileSync(
+        new URL('../migrations/0053_browser_error_scope_time.sql', import.meta.url),
+        'utf8',
+      ),
+    );
     const add = db.prepare("INSERT INTO log_events VALUES (?,?,?,?,?,?,'private')");
     add.run('a', 'p', 'error', 'browser', 'client.error', now - 100);
     add.run('a', 'p', 'error', 'browser', 'private-name', now - 86400001);
@@ -57,7 +70,7 @@ it('uses one indexed query and returns only aggregate production errors for acti
       bind: (...args: (number | string)[]) => ({
         all: async () => {
           expect(JSON.stringify(db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...args))).toContain(
-            'SEARCH l USING INDEX idx_log_events_level_time',
+            'SEARCH l USING INDEX idx_browser_error_scope_time',
           );
           return { results: db.prepare(sql).all(...args) };
         },
@@ -68,7 +81,7 @@ it('uses one indexed query and returns only aggregate production errors for acti
     const results = await browserErrors(adapter, members, now);
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(results).toEqual([
-      { app_id: 'a', reports: 2, recent: 1, exceptions: 1, latest: now - 100 },
+      { app_id: 'a', reports: 2, recent: 1, exceptions: 1, latest: now - 100, partial: false },
     ]);
     const snapshot = fixture();
     appendBrowserErrors(snapshot, members, results, now);
@@ -79,10 +92,14 @@ it('uses one indexed query and returns only aggregate production errors for acti
     expect(currentOperationsSnapshot(snapshot, now + 3600001).feeds[1].freshness).toBe('stale');
     db.exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<2100)
  INSERT INTO log_events SELECT 'a','p','error','browser','client.error',${now},'private' FROM seq`);
+    add.run('b', 'bp', 'error', 'browser', 'client.error', now - 500);
     const capped = fixture();
+    capped.families = [];
     appendBrowserErrors(capped, members, await browserErrors(adapter, members, now), now);
     expect(capped.feeds[0].summary).toContain('Partial counts');
-    expect(capped.feeds[1].summary).toContain('unknown');
+    expect(capped.feeds[1].summary).toContain('1 report in 24h');
+    expect(capped.feeds[1].summary).not.toContain('Partial');
+    expect(readOperationsSnapshot(capped).observations).toHaveLength(2);
   } finally {
     db.close();
   }
@@ -108,4 +125,18 @@ it('surfaces failures, excludes inapplicable empty feeds and never double counts
   );
   expect(shared.feeds).toHaveLength(1);
   expect(shared.observations[0].projectId).toBeNull();
+});
+
+it('isolates a slow log store from the rest of the dashboard', async () => {
+  vi.useFakeTimers();
+  try {
+    const db = {
+      prepare: () => ({ bind: () => ({ all: () => new Promise(() => {}) }) }),
+    } as unknown as D1DatabaseLike;
+    const read = readBrowserErrors(db, members, now);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await read).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
