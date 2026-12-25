@@ -53,6 +53,16 @@ export function localMcpLimitations(feedId: string, runtime?: LocalRuntimeObserv
     unverified: 'The owner device check could not verify runtime.',
   }[runtime.status];
   const scopes: Record<string, string> = {
+    'mcp:local:knowledge-base':
+      ' Only offline projection is tested. Authenticated searches remain unverified.',
+    'mcp:local:domain-inbox':
+      ' Only initialization and tool discovery were checked. No authenticated mail operations were attempted.',
+    'mcp:local:techdata':
+      ' Only the session trace export is checked. Catalogue access remains unverified.',
+    'mcp:local:anchor':
+      ' The check uses an isolated empty store. Personal store access remains unverified.',
+    'mcp:local:rolepatch':
+      ' The local adapter checks public keyword matching with fixed synthetic text.',
     'mcp:local:codevetter':
       ' The check exercises the installed CodeVetter protocol with an empty test ledger.',
     'mcp:local:fleet-social':

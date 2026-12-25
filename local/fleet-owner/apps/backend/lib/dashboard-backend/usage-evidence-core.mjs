@@ -1,3 +1,4 @@
+import { matchAppHealthProject } from './app-health-identity.mjs';
 import { FLEET_SOCIAL_USAGE_PROVIDER, FLEET_MAIL_USAGE_PROVIDER, DADDYRAD_USAGE_PROVIDER, CLOUD_USAGE_SOURCES, INTERNAL_USAGE_SOURCES as INTERNAL_SOURCES } from './measurement-contract.mjs';
 import { isCurrentPortfolioProject } from './domain-scope.mjs';
 
@@ -282,13 +283,12 @@ export async function collectUsageEvidence({ projects, credential, fetcher = fet
   };
   const apps = (await get('/v1/apps'))?.apps;
   if (!Array.isArray(apps)) throw new Error('Invalid App Health app list');
-  const normalize = (name) => String(name).toLowerCase().replace(/[^a-z0-9]/g, '');
   const current = projects.filter(isCurrentPortfolioProject);
   const records = {}; let cursor = 0;
   await Promise.all(Array.from({ length: Math.min(4, current.length) }, async () => {
     while (cursor < current.length) {
       const project = current[cursor++];
-      const matches = apps.filter((row) => row.app?.id === project.id || normalize(row.app?.name) === normalize(project.name));
+      const matches = matchAppHealthProject(apps, project);
       const environments = matches.length === 1 && Array.isArray(matches[0].environments)
         ? matches[0].environments.filter((entry) => entry?.name === 'production')
         : [];
