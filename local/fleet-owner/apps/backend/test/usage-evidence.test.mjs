@@ -391,3 +391,20 @@ test('explicit read token takes precedence over Keychain', async () => {
   const token = await appHealthCredential({ env: { APP_HEALTH_READ_TOKEN: 'read-fixture' }, readSecret: async () => { throw new Error('not needed'); } });
   assert.equal(token, 'read-fixture');
 });
+
+test('both collectors honor catalog IDs across renames and reject conflicting mappings before fetching', async () => {
+  const { collectProviderRevenueEvidence } = await import('../lib/dashboard-backend/provider-revenue-evidence.mjs');
+  const row = { app: { id: 'uuid', name: 'Renamed' }, catalog: { catalog_id: 'one' }, environments: [{ id: 'prod', name: 'production' }] };
+  const conflict = { ...row, app: { id: 'other', name: 'One' }, catalog: { catalog_id: 'another' } };
+  for (const collect of [collectUsageEvidence, collectProviderRevenueEvidence]) {
+    for (const [apps, expected] of [[[row, conflict], ['uuid']], [[conflict], []], [[row, row], []], [[row, { ...row, app: { id: 'second' } }], []]]) {
+      const requested = [];
+      await collect({ projects, credential: 'fixture', fetcher: async url => {
+        if (url.endsWith('/v1/apps')) return Response.json({ apps });
+        requested.push(new URL(url).searchParams.get('app_id'));
+        return new Response(null, { status: 503 });
+      } });
+      assert.deepEqual(requested, expected);
+    }
+  }
+});

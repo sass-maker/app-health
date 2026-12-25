@@ -519,3 +519,49 @@ it.skipIf(process.platform !== 'darwin' || !existsSync('/opt/homebrew/bin/python
     }
   },
 );
+
+it('pins scripts to a canonical path and digest, with fixed arguments and no inherited credentials', async () => {
+  const { createHash } = await import('node:crypto');
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'device-script-')));
+  try {
+    const executable = join(home, 'node');
+    await writeFile(executable, 'fixture', { mode: 0o700 });
+    const dir = join(home, 'knowledge-base/cloudflare/worker/scripts');
+    await mkdir(dir, { recursive: true });
+    const script = join(dir, 'kb-mcp.mjs');
+    await writeFile(script, 'pinned');
+    const entry = {
+      adapter: 'knowledge-base',
+      executable,
+      executableTarget: executable,
+      script,
+      sha256: createHash('sha256').update('pinned').digest('hex'),
+    };
+    const parse = (candidate: unknown) =>
+      parseDeviceProbeApproval({ version: 2, entries: [candidate] }, home);
+    const probe = vi.fn(async (cmd: { args: string[]; env: Record<string, string> }) => {
+      expect(cmd.args).toEqual([script, '--probe']);
+      expect(cmd.env).not.toHaveProperty('RAG_SERVICE_KEY');
+      return 'passed' as const;
+    });
+    const run = async (candidate: unknown) =>
+      (
+        await collectDeviceMcpHealth(
+          parse(candidate),
+          home,
+          home,
+          new Set(['knowledge-base']),
+          probe,
+        )
+      ).rows[0].status;
+    expect(await run(entry)).toBe('passed');
+    expect(() => parse({ ...entry, args: ['--unsafe'] })).toThrow();
+    expect(() => parse({ ...entry, sha256: undefined })).toThrow();
+    expect(await run({ ...entry, script: executable })).toBe('unverified');
+    await writeFile(script, 'changed');
+    expect(await run(entry)).toBe('unverified');
+    expect(probe).toHaveBeenCalledTimes(1);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

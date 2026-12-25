@@ -1,3 +1,4 @@
+import { matchAppHealthProject } from './app-health-identity.mjs';
 import { isCurrentPortfolioProject } from './domain-scope.mjs';
 
 const ORIGIN = 'https://health.sassmaker.com';
@@ -5,7 +6,6 @@ const DAY_MS = 24 * 60 * 60_000;
 const FIELDS = ['gross_minor', 'refunds_minor', 'net_minor', 'payments', 'refunds', 'attributed_payments', 'pending_refunds', 'pending_refunds_minor'];
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 const iso = (value) => Number.isFinite(value) ? new Date(value).toISOString() : null;
-const normalize = (name) => String(name).toLowerCase().replace(/[^a-z0-9]/g, '');
 
 export function mergeProviderRevenueSnapshots(snapshot, previous) {
   const records = Object.fromEntries(Object.entries(snapshot.records).map(([id, row]) => {
@@ -88,7 +88,7 @@ export async function collectProviderRevenueEvidence({ projects, credential, fet
   await Promise.all(Array.from({ length: Math.min(4, current.length) }, async () => {
     while (cursor < current.length) {
       const project = current[cursor++];
-      const matches = apps.filter((row) => row.app?.id === project.id || normalize(row.app?.name) === normalize(project.name));
+      const matches = matchAppHealthProject(apps, project);
       const environments = matches.length === 1 ? matches[0].environments?.filter((entry) => entry.name === 'production') ?? [] : [];
       if (environments.length !== 1) {
         records[project.id] = { status: 'unmapped', totals: null, observedAt: null, lastAttemptAt: iso(now()), gap: 'No unique exact product and production-environment mapping; source remains unknown.' };

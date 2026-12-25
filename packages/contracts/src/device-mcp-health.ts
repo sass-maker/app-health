@@ -2,6 +2,16 @@ import { z } from 'zod';
 
 // Only identities with a supported, explicitly approved local probe.
 export const DeviceMcpHealthProjectV1 = z.enum([
+  'pace',
+  'nutrition-formula-engine',
+  'free-ai',
+  'meme-lab',
+  'app-health',
+  'rolepatch',
+  'techdata',
+  'domain-inbox',
+  'anchor',
+  'knowledge-base',
   'codevetter',
   'fleet-social',
   'posttrainllm',

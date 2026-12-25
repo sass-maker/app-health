@@ -1,12 +1,41 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, realpath, mkdtemp, rm } from 'node:fs/promises';
+import { access, readFile, realpath, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { constants } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import type { DeviceMcpHealthReport, DeviceMcpHealthStatus } from '@app-health/contracts';
 
+const scripts = {
+  'knowledge-base': 'knowledge-base/cloudflare/worker/scripts/kb-mcp.mjs',
+  pace: 'pace/mcp/server.py',
+  'nutrition-formula-engine': 'nutrition-formula-engine/mcp/server.py',
+  'meme-lab': 'meme-lab/mcp/index.mjs',
+  'app-health': 'app-health/local/fleet-owner/apps/backend/scripts/mcp-local.mjs',
+  rolepatch: 'rolepatch/scripts/resume-mcp.mjs',
+  techdata: 'techdata/scripts/techdata-local-mcp.ts',
+  'domain-inbox': 'domain-inbox/cli/fleet-mcp.ts',
+} as const;
 const adapters = {
+  'knowledge-base': { project: 'knowledge-base', tool: 'knowledge_base_probe', args: {} },
+  pace: { project: 'pace', tool: 'pace_list_builtin_automations', args: {} },
+  'nutrition-formula-engine': {
+    project: 'nutrition-formula-engine',
+    tool: 'formula_search_ingredients',
+    args: { query: 'rice', limit: 1 },
+  },
+  'free-ai': { project: 'free-ai', tool: 'list_free_ai_models', args: { limit: 1 } },
+  'meme-lab': { project: 'meme-lab', tool: 'meme_lab_list_filters', args: {} },
+  'app-health': { project: 'app-health', tool: 'list_project_readiness', args: { limit: 1 } },
+  rolepatch: {
+    project: 'rolepatch',
+    tool: 'rolepatch_check_keywords',
+    args: { resume_markdown: 'Software testing', jd_text: 'Software testing' },
+  },
+  techdata: { project: 'techdata', tool: 'export_product_hunt_research_trace', args: {} },
+  'domain-inbox': { project: 'domain-inbox', tool: 'list_accounts', args: {} },
+  anchor: { project: 'anchor', tool: 'focus_overview', args: {} },
+
   codevetter: { project: 'codevetter', tool: 'list_invocations', args: { limit: 1 } },
   posttrainllm: { project: 'posttrainllm', tool: 'list_learning_paths', args: {} },
   'mashup-media': { project: 'fleet-social', tool: 'media_capabilities', args: {} },
@@ -23,6 +52,7 @@ type Entry = {
   inputRoot?: string;
   skillsRoot?: string;
   script?: string;
+  sha256?: string;
 };
 export type DeviceProbeApproval = { version: 2; entries: Entry[] };
 const record = (x: unknown): x is Record<string, unknown> =>
@@ -52,6 +82,30 @@ function validMashup(entry: Record<string, unknown>, keys: string) {
     [entry.stateRoot, entry.inputRoot, entry.skillsRoot].every(pathValue)
   );
 }
+function isScript(adapter: string): adapter is keyof typeof scripts {
+  return Object.hasOwn(scripts, adapter);
+}
+function isNodeAdapter(adapter: string) {
+  return adapter === 'free-ai' || (isScript(adapter) && !scripts[adapter].endsWith('.py'));
+}
+function pinnedEntry(entry: Record<string, unknown>, keys: string, adapter: string) {
+  if (typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) return false;
+  if (adapter === 'anchor')
+    return (
+      keys === 'adapter,executable,executableTarget,sha256' &&
+      basename(String(entry.executable)) === 'anchor-mcp'
+    );
+  return (
+    keys === 'adapter,executable,executableTarget,script,sha256' &&
+    pathValue(entry.script) &&
+    (isNodeAdapter(adapter)
+      ? basename(String(entry.executable)) === 'node'
+      : python(String(entry.executable)))
+  );
+}
+function needsPin(adapter: string) {
+  return isScript(adapter) || adapter === 'free-ai' || adapter === 'anchor';
+}
 function entryValid(entry: unknown, home: string): entry is Entry {
   if (
     !record(entry) ||
@@ -62,6 +116,7 @@ function entryValid(entry: unknown, home: string): entry is Entry {
   )
     return false;
   const keys = Object.keys(entry).sort().join(',');
+  if (needsPin(entry.adapter)) return pinnedEntry(entry, keys, entry.adapter);
   if (entry.adapter === 'daddyrad')
     return (
       keys === 'adapter,executable,executableTarget' &&
@@ -114,6 +169,8 @@ async function trustedExecutable(entry: Entry, home: string) {
     )
   )
     return false;
+  if (isNodeAdapter(entry.adapter)) return basename(executable) === 'node';
+  if (entry.adapter === 'anchor') return basename(executable) === 'anchor-mcp';
   return entry.adapter === 'daddyrad'
     ? basename(executable) === 'daddyrad-mcp'
     : python(executable);
@@ -175,6 +232,47 @@ async function configureMashup(entry: Entry, home: string, config: Command) {
   ];
   return config;
 }
+// Only fixed entry points, with explicit local approval of the file content.
+// Neither the report nor the manifest accepts an arbitrary argument or environment.
+function pinnedPath(entry: Entry, home: string, root: string) {
+  if (entry.adapter === 'anchor') {
+    const path = entry.executableTarget;
+    return ['debug', 'release'].some(
+      (mode) => path === join(root, 'anchor/.build/arm64-apple-macosx', mode, 'anchor-mcp'),
+    )
+      ? path
+      : null;
+  }
+  if (entry.adapter === 'free-ai') {
+    const path = entry.script!;
+    const rel = relative(join(home, '.local/share/fleet/mcp/free-ai'), path);
+    return /^[0-9a-f]{40}\/free-ai-mcp\.mjs$/.test(rel) ? path : null;
+  }
+  return isScript(entry.adapter) ? join(root, scripts[entry.adapter]) : null;
+}
+async function configurePinned(entry: Entry, home: string, root: string, config: Command) {
+  const path = pinnedPath(entry, home, root);
+  if (!path || path !== (entry.script ?? entry.executableTarget) || (await realpath(path)) !== path)
+    return null;
+  if (
+    createHash('sha256')
+      .update(await readFile(path))
+      .digest('hex') !== entry.sha256
+  )
+    return null;
+  if (entry.adapter !== 'anchor') config.args = [path];
+  if (entry.adapter === 'domain-inbox') config.args.unshift('--experimental-transform-types');
+  if (entry.adapter === 'knowledge-base') config.args.push('--probe');
+  if (entry.adapter === 'rolepatch') config.env.ROLEPATCH_BASE_URL = 'https://rolepatch.com';
+  if (entry.adapter === 'anchor' || entry.adapter === 'techdata') {
+    config.scratch = await mkdtemp(join(tmpdir(), 'app-health-device-'));
+    if (entry.adapter === 'anchor')
+      config.env.ANCHOR_STORE_PATH = join(config.scratch, 'probe.json');
+    // Trace export reads only process memory. Never load a personal catalogue.
+    else config.args.push('--parquet', join(config.scratch, 'unused.parquet'));
+  }
+  return config;
+}
 async function command(entry: Entry, home: string, fleetRoot: string) {
   try {
     if (!(await trustedExecutable(entry, home))) return null;
@@ -186,7 +284,7 @@ async function command(entry: Entry, home: string, fleetRoot: string) {
     };
     // macOS framework Python uses PYTHONEXECUTABLE for venv discovery, even
     // under isolated mode. Supply only the locally approved invocation path.
-    if (entry.adapter !== 'daddyrad' && process.platform === 'darwin')
+    if (python(entry.executable) && process.platform === 'darwin')
       env.PYTHONEXECUTABLE = entry.executable;
     // Execute the approved target itself. Preserve the original argv[0] for
     // Python venv discovery without relying on the alias during spawn.
@@ -197,6 +295,7 @@ async function command(entry: Entry, home: string, fleetRoot: string) {
       cwd: home,
       env,
     };
+    if (entry.sha256) return await configurePinned(entry, home, fleetRoot, config);
     if (entry.adapter === 'codevetter') return await configureCodevetter(entry, home, config);
     if (entry.adapter === 'posttrainllm') return await configurePosttrain(entry, fleetRoot, config);
     if (entry.adapter === 'mashup-media') return await configureMashup(entry, home, config);
@@ -270,6 +369,17 @@ function probeRequests(adapter: Adapter): Request[] {
     },
   ];
 }
+function stageOutcome(
+  stage: number,
+  result: Record<string, unknown>,
+  adapter: Adapter,
+): DeviceMcpHealthStatus | null {
+  if (stage === 1) return validHandshake(result) ? null : 'failed';
+  if (stage === 3) return validToolResult(result) ? 'passed' : 'failed';
+  if (!validToolList(result, adapter)) return 'failed';
+  // Discovery only. Calling a mail tool would acquire credentials and read personal data.
+  return adapter === 'domain-inbox' ? 'passed' : null;
+}
 function boundedProbe(
   cmd: Command,
   adapter: Adapter,
@@ -324,15 +434,8 @@ function boundedProbe(
         finish('failed');
         return;
       }
-      const result = message.result;
-      if (stage === 3) {
-        finish(validToolResult(result) ? 'passed' : 'failed');
-        return;
-      }
-      if (!(stage === 1 ? validHandshake(result) : validToolList(result, adapter))) {
-        finish('failed');
-        return;
-      }
+      const outcome = stageOutcome(stage, message.result, adapter);
+      if (outcome) return finish(outcome);
       if (stage === 1) write({ method: 'notifications/initialized', params: {} });
       write(requests[stage++]);
     };
