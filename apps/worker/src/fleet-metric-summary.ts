@@ -107,6 +107,7 @@ export interface FleetCatalogMember {
   catalog_id: string;
   app_id: string;
   kind: string | null;
+  browser_receipts_absent?: boolean;
   browser_visitors?: 'applicable' | 'not_applicable' | 'unknown' | null;
   server_requests?: 'applicable' | 'not_applicable' | 'unknown' | null;
 }
@@ -124,11 +125,23 @@ function fleetMembershipKey(rows: FleetCatalogMember[]) {
 }
 
 // Ownership and membership are observed by the same SQL statement, including an empty catalog.
-export async function readFleetWorkspaceMembership(db: D1DatabaseLike, owner: OwnerIdentity) {
+export async function readFleetWorkspaceMembership(
+  db: D1DatabaseLike,
+  owner: OwnerIdentity,
+  checkBrowserReceipts = false,
+) {
+  // Reuse the final ownership check. One indexed existence lookup per exempt
+  // app, conservatively retaining coverage gaps if any environment has data.
+  const receiptCheck = checkBrowserReceipts
+    ? `CASE WHEN active.browser_visitors='not_applicable' THEN NOT EXISTS (
+        SELECT 1 FROM browser_visitor_batch_receipts r
+        WHERE r.workspace_id=w.id AND r.app_id=active.app_id
+      ) END`
+    : 'NULL';
   const { results } = await db
     .prepare(
       `
-    SELECT w.owner_id, active.catalog_id, active.app_id, active.kind, active.browser_visitors, active.server_requests
+    SELECT w.owner_id, active.catalog_id, active.app_id, active.kind, active.browser_visitors, active.server_requests, ${receiptCheck} AS receipts_absent
     FROM workspaces w
     LEFT JOIN (
       SELECT catalog.catalog_id, catalog.app_id, catalog.kind, catalog.browser_visitors, catalog.server_requests
@@ -141,7 +154,7 @@ export async function readFleetWorkspaceMembership(db: D1DatabaseLike, owner: Ow
   `,
     )
     .bind(owner.workspaceId, owner.workspaceId)
-    .all<FleetCatalogMember & { owner_id: string }>();
+    .all<FleetCatalogMember & { owner_id: string; receipts_absent: number | null }>();
   if (!results.length || results[0].owner_id !== owner.id)
     throw new FleetWorkspaceOwnerChanged('Fleet workspace owner changed');
   const members = results.filter((row) => row.catalog_id !== null);
@@ -156,13 +169,16 @@ export async function readFleetWorkspaceMembership(db: D1DatabaseLike, owner: Ow
     )
   )
     throw Error('Invalid active Fleet catalog');
-  return members.map(({ catalog_id, app_id, kind, browser_visitors, server_requests }) => ({
-    catalog_id,
-    app_id,
-    kind,
-    ...(browser_visitors ? { browser_visitors } : {}),
-    ...(server_requests ? { server_requests } : {}),
-  }));
+  return members.map(
+    ({ catalog_id, app_id, kind, browser_visitors, server_requests, receipts_absent }) => ({
+      ...(receipts_absent === 1 ? { browser_receipts_absent: true } : {}),
+      catalog_id,
+      app_id,
+      kind,
+      ...(browser_visitors ? { browser_visitors } : {}),
+      ...(server_requests ? { server_requests } : {}),
+    }),
+  );
 }
 
 const membershipHeader = 'x-app-health-fleet-membership';
@@ -189,10 +205,12 @@ export async function assertFleetMembershipUnchanged(
   db: D1DatabaseLike,
   owner: OwnerIdentity,
   before: FleetCatalogMember[],
+  checkBrowserReceipts = false,
 ) {
-  const current = await readFleetWorkspaceMembership(db, owner);
+  const current = await readFleetWorkspaceMembership(db, owner, checkBrowserReceipts);
   if (fleetMembershipKey(current) !== fleetMembershipKey(before))
     throw new FleetWorkspaceOwnerChanged('Fleet workspace membership or applicability changed');
+  return current;
 }
 
 async function readCloudFleetMetrics(

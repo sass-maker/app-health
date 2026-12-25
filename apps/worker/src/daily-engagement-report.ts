@@ -134,6 +134,7 @@ export interface DailyEngagementInputs {
   ctaEventNamesByCatalogId: Readonly<Record<string, readonly string[]>>;
   /** Earliest complete day when absent qualified CTA rows can establish zero. */
   ctaFullDayStart?: string;
+  partialCtaCatalogIds?: readonly string[];
   ctaNotApplicableCatalogIds?: readonly string[];
   confirmedLogMetricsByCatalogId?: Readonly<Record<string, readonly MetricKind[]>>;
   date: string;
@@ -475,6 +476,13 @@ function analyticsAvailabilityNote(input: DailyEngagementInputs): string | null 
 }
 
 function ctaQualificationNotes(input: DailyEngagementInputs): string[] {
+  const partial = input.catalog.filter((row) =>
+    input.partialCtaCatalogIds?.includes(row.catalog_id),
+  );
+  if (partial.length)
+    return [
+      `Primary action coverage is partial for ${partial.map((row) => row.catalog_id).join(', ')}. Only observed events are shown.`,
+    ];
   if (
     !input.ctaFullDayStart ||
     input.date >= input.ctaFullDayStart ||
@@ -826,7 +834,8 @@ function productCtas(
   const observed = ctaByApp.get(row.app_id);
   const querySampled = input.ctaEvents.some((event) => event.sample_interval > 1);
   const partialQualificationDay =
-    input.ctaFullDayStart !== undefined && input.date < input.ctaFullDayStart;
+    input.partialCtaCatalogIds?.includes(row.catalog_id) ||
+    (input.ctaFullDayStart !== undefined && input.date < input.ctaFullDayStart);
   if (querySampled || partialQualificationDay) {
     return configured
       .filter((name) => observed?.has(name))
@@ -1317,6 +1326,7 @@ export async function composeDailyEngagementReport(args: {
   now: number;
   ctaEventNamesByCatalogId?: Readonly<Record<string, readonly string[]>>;
   ctaFullDayStart?: string;
+  partialCtaCatalogIds?: readonly string[];
   ctaNotApplicableCatalogIds?: readonly string[];
   confirmedLogMetricsByCatalogId?: Readonly<Record<string, readonly MetricKind[]>>;
   scope?: { appId: string; environmentId: string };
@@ -1382,6 +1392,7 @@ export async function composeDailyEngagementReport(args: {
     logs: logResult.rows,
     ctaEventNamesByCatalogId,
     ctaFullDayStart: args.ctaFullDayStart,
+    partialCtaCatalogIds: args.partialCtaCatalogIds,
     ctaNotApplicableCatalogIds: args.ctaNotApplicableCatalogIds,
     confirmedLogMetricsByCatalogId: args.confirmedLogMetricsByCatalogId,
     date: window.date,
