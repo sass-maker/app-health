@@ -143,8 +143,13 @@ describe('daily CTA policy', () => {
     expect(observedOnlyCtaIds('2026-10-01')).toEqual([]);
     expect(observedOnlyCtaIds('2026-10-02')).toEqual(['live']);
     expect(observedOnlyCtaIds('2026-11-28')).toEqual(['live', 'daddyrad']);
-    expect(observedOnlyCtaIds('2026-12-25')).toEqual(['live', 'techdata', 'daddyrad']);
-    expect(observedOnlyCtaIds('2026-12-26')).toEqual(['daddyrad']);
+    expect(observedOnlyCtaIds('2026-12-25')).toEqual([
+      'live',
+      'techdata',
+      'daddyrad',
+      'high-signal',
+    ]);
+    expect(observedOnlyCtaIds('2026-12-26')).toEqual(['daddyrad', 'high-signal']);
     expect(dailyCtaEventNamesForDate('2026-12-07').techdata).toBeUndefined();
     expect(dailyCtaEventNamesForDate('2026-12-08').techdata).toEqual([
       'food.recipe_lookup_succeeded',
@@ -155,6 +160,9 @@ describe('daily CTA policy', () => {
     const cutover = dailyCtaEventNamesForDate('2026-12-25');
     expect(cutover.live).toEqual([...previous.live!, 'catalog_opened']);
     expect(cutover.techdata).toEqual(['food.recipe_lookup_succeeded']);
-    expect(dailyCtaEventNamesForDate('2026-12-26')).toEqual(DAILY_CTA_REPORT_EVENT_NAMES);
+    expect(dailyCtaEventNamesForDate('2026-12-26')).toEqual({
+      ...DAILY_CTA_REPORT_EVENT_NAMES,
+      daddyrad: ['demo_opened', 'demo_result_opened'],
+    });
   });
 });

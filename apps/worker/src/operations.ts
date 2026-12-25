@@ -178,6 +178,20 @@ function endpointHealth(
     } as const
   )[metrics.health_state];
 }
+function isBrowserExempt(
+  members: CatalogMember[],
+  analytics: WorkspaceHealth['environments'][number]['analytics'],
+) {
+  return (
+    members.length > 0 &&
+    members.every(
+      (row) => row.browser_visitors === 'not_applicable' && row.browser_receipts_absent === true,
+    ) &&
+    analytics.enabled === false &&
+    analytics.first_received_at === null &&
+    analytics.last_received_at === null
+  );
+}
 function appendRuntimeSources(
   snapshot: OperationsSnapshot,
   membersByApp: Map<string, CatalogMember[]>,
@@ -225,14 +239,7 @@ function appendRuntimeSources(
         'production',
       );
       const analytics = environment.analytics;
-      const browserExempt =
-        members.every(
-          (row) =>
-            row.browser_visitors === 'not_applicable' && row.browser_receipts_absent === true,
-        ) &&
-        analytics.enabled === false &&
-        analytics.first_received_at === null &&
-        analytics.last_received_at === null;
+      const browserExempt = isBrowserExempt(members, analytics);
       recordFeed(
         snapshot,
         {
