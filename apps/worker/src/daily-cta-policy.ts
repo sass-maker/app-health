@@ -206,15 +206,30 @@ export function observedOnlyCtaIds(date: string): string[] {
   if (date >= '2026-10-02' && date <= requalificationDay) ids.push('live');
   if (date >= '2026-12-08' && date <= requalificationDay) ids.push('techdata');
   if (date >= '2026-11-28') ids.push('daddyrad');
+  if (browserCollectionPaused('high-signal', date)) ids.push('high-signal');
   return ids;
 }
 const historicalLiveEvents = ['hobby_finder_opened', 'hobby_timeline_builder_opened'];
+
+// High Signal #355 disabled routine browser collection. Keep actual observations.
+export function browserCollectionPaused(id: string, date: string) {
+  return id === 'high-signal' && date >= '2026-12-04';
+}
 
 export function dailyCtaEventNamesForDate(
   date: string,
 ): Readonly<Record<string, readonly string[]>> {
   if (date < firstQualifiedIndiaDay) return {};
-  if (date > requalificationDay) return DAILY_CTA_REPORT_EVENT_NAMES;
+  // The new demo hooks were verified on the deployed page with intercepted
+  // requests. Never infer zero until authenticated receipt qualification.
+  if (date >= requalificationDay)
+    return {
+      ...DAILY_CTA_REPORT_EVENT_NAMES,
+      daddyrad: ['demo_opened', 'demo_result_opened'],
+      ...(date === requalificationDay
+        ? { live: [...historicalLiveEvents, ...DAILY_CTA_REPORT_EVENT_NAMES.live] }
+        : {}),
+    };
   const names = { ...DAILY_CTA_REPORT_EVENT_NAMES };
   if (date < '2026-12-08') delete names.techdata;
   names.live =
