@@ -512,6 +512,7 @@ export function currentOperationsSnapshot(
   now = Date.now(),
 ): OperationsSnapshot {
   const collectionBased = new Set([
+    'browser-errors',
     'github-ci',
     'github-schedules',
     'github-security',
