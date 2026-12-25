@@ -40,3 +40,29 @@ it('accepts only one bounded status receipt per supported project identity', () 
     }).success,
   ).toBe(false);
 });
+
+it('keeps a full fleet of device statuses within one bounded request', () => {
+  const ids = [
+    'codevetter',
+    'posttrainllm',
+    'fleet-social',
+    'daddyrad',
+    'anchor',
+    'knowledge-base',
+    'techdata',
+    'domain-inbox',
+    'pace',
+    'meme-lab',
+    'nutrition-formula-engine',
+    'free-ai',
+    'app-health',
+    'rolepatch',
+  ];
+  const input = {
+    checked_at: Date.now(),
+    consent_epoch: epoch,
+    rows: ids.map((project_id) => ({ project_id, status: 'unverified' })),
+  };
+  expect(DeviceMcpHealthPublicationV1.parse(input)).toEqual(input);
+  expect(JSON.stringify(input).length).toBeLessThan(2048);
+});
