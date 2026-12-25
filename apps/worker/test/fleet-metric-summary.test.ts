@@ -322,7 +322,7 @@ test('production Operations includes scoped runtime and latest actual journey re
     schemaVersion: 'operations.v1',
     generatedAt,
     projects: [{ id: 'one', name: 'One', audience: 'public', kind: 'product' }],
-    families: ['probes', 'runtime-telemetry', 'collectors'].map((id) => ({
+    families: ['probes', 'runtime-telemetry', 'collectors', 'browser-errors'].map((id) => ({
       id,
       name: id,
       producer: 'fixture',
@@ -454,6 +454,7 @@ test('production Operations includes scoped runtime and latest actual journey re
   const report = (await response?.json()) as {
     feeds: { id: string; health: string; observedAt: string }[];
   };
+  expect(report.feeds.find((feed) => feed.id === 'browser-errors:one')?.health).toBe('unavailable');
   expect(report.feeds.find((feed) => feed.id === 'runtime:a:prod')).toMatchObject({
     health: 'failing',
     observedAt: new Date(now - 100).toISOString(),
@@ -466,6 +467,22 @@ test('production Operations includes scoped runtime and latest actual journey re
   expect(report.feeds.some((feed) => feed.id.includes(':b:'))).toBe(false);
   expect((await get({ ...owner, id: 'other-account', workspaceId: 'other' }))?.status).toBe(403);
   expect(calls).toBe(1);
+  for (const sql of [
+    'CREATE TABLE environments(id TEXT PRIMARY KEY,app_id TEXT,name TEXT)',
+    'CREATE TABLE log_events(app_id TEXT,environment_id TEXT,level TEXT,source TEXT,event TEXT,timestamp INTEGER)',
+    await readFile(
+      new URL('../migrations/0053_browser_error_scope_time.sql', import.meta.url),
+      'utf8',
+    ),
+    "INSERT INTO environments VALUES ('prod','a','production')",
+    `INSERT INTO log_events VALUES ('a','prod','error','browser','client.error',${now - 100})`,
+  ])
+    await db.prepare(sql).run();
+  const populated = readOperationsSnapshot(await (await get())?.json());
+  expect(populated.feeds.find((f) => f.id === 'browser-errors:one')).toMatchObject({
+    health: 'attention',
+    observedAt: new Date(now - 100).toISOString(),
+  });
   ownerDuringOperations = true;
   expect((await get())?.status).toBe(403);
   await db.prepare("UPDATE workspaces SET owner_id='account' WHERE id='fleet'").run();

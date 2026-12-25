@@ -1,3 +1,4 @@
+import { appendBrowserErrors, readBrowserErrors } from './operations-browser-errors.js';
 import {
   MonitoringReportV1,
   WorkspaceHealthSummaryV1,
@@ -457,6 +458,7 @@ export async function handleFleetOperations(
           .runtime()
           .then((value) => WorkspaceHealthSummaryV1.parse(value))
           .catch(() => null),
+        readBrowserErrors(db, members, now),
         reads
           .monitoring()
           .then((value) => MonitoringReportV1.parse(value))
@@ -464,7 +466,7 @@ export async function handleFleetOperations(
       ]),
       timeout,
     ]);
-    const [snapshot, runtime, monitoring] = result;
+    const [snapshot, runtime, browser, monitoring] = result;
     const active = new Set(members.map((row) => row.catalog_id));
     if (
       snapshot.projects.length !== active.size ||
@@ -473,6 +475,7 @@ export async function handleFleetOperations(
       Date.parse(snapshot.generatedAt) < now - 60_000
     )
       throw Error('Operations catalog mismatch');
+    appendBrowserErrors(snapshot, members, browser, now);
     stripUpstreamDeviceRuntime(snapshot, now);
     qualifyBrowserUsageApplicability(snapshot, members);
     const supportsAging = request.headers.get('x-app-health-operations-aging') === 'v1';
