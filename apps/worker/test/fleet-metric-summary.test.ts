@@ -322,7 +322,7 @@ test('production Operations includes scoped runtime and latest actual journey re
     schemaVersion: 'operations.v1',
     generatedAt,
     projects: [{ id: 'one', name: 'One', audience: 'public', kind: 'product' }],
-    families: ['probes', 'runtime-telemetry', 'collectors'].map((id) => ({
+    families: ['probes', 'runtime-telemetry', 'collectors', 'browser-errors'].map((id) => ({
       id,
       name: id,
       producer: 'fixture',
@@ -454,6 +454,7 @@ test('production Operations includes scoped runtime and latest actual journey re
   const report = (await response?.json()) as {
     feeds: { id: string; health: string; observedAt: string }[];
   };
+  expect(report.feeds.find((feed) => feed.id === 'browser-errors:one')?.health).toBe('unavailable');
   expect(report.feeds.find((feed) => feed.id === 'runtime:a:prod')).toMatchObject({
     health: 'failing',
     observedAt: new Date(now - 100).toISOString(),
