@@ -225,8 +225,8 @@ function validTelemetryNotApplicable(value: Record<string, unknown>): boolean {
     value.telemetryNotApplicable === true &&
     value.familyId === 'runtime-telemetry' &&
     typeof value.id === 'string' &&
-    value.id.startsWith('runtime:') &&
-    value.producer === 'App Health SDKs' &&
+    ((value.id.startsWith('runtime:') && value.producer === 'App Health SDKs') ||
+      (value.id.startsWith('analytics:') && value.producer === 'App Health analytics')) &&
     Array.isArray(value.projectIds) &&
     value.projectIds.length > 0 &&
     value.observedAt === null &&

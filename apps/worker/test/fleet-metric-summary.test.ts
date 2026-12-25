@@ -31,6 +31,7 @@ beforeAll(async () => {
   const setup = [
     'CREATE TABLE workspaces (id TEXT PRIMARY KEY, owner_id TEXT)',
     'CREATE TABLE apps (id TEXT PRIMARY KEY, archived_at INTEGER)',
+    'CREATE TABLE browser_visitor_batch_receipts (workspace_id TEXT, app_id TEXT, environment_id TEXT, batch_id TEXT, PRIMARY KEY(workspace_id,app_id,environment_id,batch_id))',
     'CREATE TABLE workspace_apps (workspace_id TEXT, app_id TEXT)',
     'CREATE TABLE current_workspace_catalog (workspace_id TEXT, catalog_id TEXT, app_id TEXT,kind TEXT,browser_visitors TEXT,server_requests TEXT)',
     'CREATE TABLE catalog_publishers (id TEXT PRIMARY KEY, verifier_hash TEXT, workspace_id TEXT, approved_at INTEGER, revoked_at INTEGER,label TEXT,last_attempt_at INTEGER,last_success_at INTEGER,last_error TEXT)',
@@ -541,15 +542,28 @@ test('explicit catalog telemetry exemptions are informational and never hide rec
   let hasEvidence = false;
   let hasInstallation = false;
   let unavailable = false;
+  let browserPolicy = true;
+  const statements: string[] = [];
+  const countedDb = new Proxy(db, {
+    get(target, property) {
+      if (property === 'prepare')
+        return (sql: string) => {
+          statements.push(sql);
+          return target.prepare(sql);
+        };
+      return Reflect.get(target, property);
+    },
+  });
   const get = async (revision?: string) =>
     handleFleetOperations(
       new Request('https://app.example.com/v1/workspace/operations', {
         headers: {
           'x-app-health-operations-usage-policy': 'v1',
+          ...(browserPolicy ? { 'x-app-health-operations-browser-policy': 'v1' } : {}),
           ...(revision ? { 'x-app-health-fleet-membership': revision } : {}),
         },
       }),
-      db,
+      countedDb,
       owner,
       {
         FLEET_PRODUCTION_ACCOUNT_USER_ID: 'account',
@@ -639,9 +653,33 @@ test('explicit catalog telemetry exemptions are informational and never hide rec
       severity: 'info',
       status: 'unknown',
     });
+    expect(first.feeds.find((row) => row.id === 'analytics:a:prod')?.telemetryNotApplicable).toBe(
+      true,
+    );
+    const checksWithPolicy = statements.splice(0);
     expect(
-      first.feeds.find((row) => row.id === 'analytics:a:prod')?.telemetryNotApplicable,
-    ).toBeUndefined();
+      checksWithPolicy.filter((sql) => sql.includes('browser_visitor_batch_receipts')),
+    ).toHaveLength(1);
+    browserPolicy = false;
+    const analyticsExempt = async () =>
+      readOperationsSnapshot(await (await get())!.json()).feeds.find(
+        (row) => row.id === 'analytics:a:prod',
+      )?.telemetryNotApplicable;
+    expect(await analyticsExempt()).toBeUndefined();
+    expect(statements).toHaveLength(checksWithPolicy.length);
+    expect(statements.some((sql) => sql.includes('browser_visitor_batch_receipts'))).toBe(false);
+    browserPolicy = true;
+    await db
+      .prepare(
+        "INSERT INTO browser_visitor_batch_receipts VALUES ('other','a','prod','1'),('fleet','b','prod','2')",
+      )
+      .run();
+    expect(await analyticsExempt()).toBe(true);
+    await db
+      .prepare("INSERT INTO browser_visitor_batch_receipts VALUES ('fleet','a','prod','3')")
+      .run();
+    expect(await analyticsExempt()).toBeUndefined();
+    await db.prepare('DELETE FROM browser_visitor_batch_receipts').run();
     hasInstallation = true;
     const installed = readOperationsSnapshot(await (await get())!.json());
     expect(

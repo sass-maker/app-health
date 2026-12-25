@@ -623,6 +623,9 @@ it('negotiates device runtime and describes current versus expired device observ
   expect(
     new Headers(fetch.mock.calls[0][1]?.headers).get('x-app-health-operations-usage-policy'),
   ).toBe('v1');
+  expect(
+    new Headers(fetch.mock.calls[0][1]?.headers).get('x-app-health-operations-browser-policy'),
+  ).toBe('v1');
   expect(screen.queryByText('public owner device check failed')).toBeNull();
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'Observation status' }), {
     key: 'ArrowDown',

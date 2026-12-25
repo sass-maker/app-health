@@ -471,6 +471,7 @@ const operationsRequestHeaders = {
   'x-app-health-operations-aging': 'v1',
   'x-app-health-device-mcp-health': 'v1',
   'x-app-health-operations-usage-policy': 'v1',
+  'x-app-health-operations-browser-policy': 'v1',
 };
 function useOperationsSnapshot(ownerToken: string) {
   const [state, setState] = useState<OperationsLoad>({

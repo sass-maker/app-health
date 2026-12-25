@@ -49,7 +49,8 @@ const verifiedAppHealthEvents: Readonly<Record<string, readonly string[]>> = {
   karte: ['page_creation_opened', 'live_profile_opened'],
   kith: ['how_it_works_opened', 'testflight_status_opened'],
   'knowledge-base': ['integration.contract.opened', 'integration.examples.opened'],
-  live: ['hobby_finder_opened', 'hobby_timeline_builder_opened'],
+  live: ['catalog_opened'],
+  techdata: ['food.recipe_lookup_succeeded'],
   looptv: ['looptv.cta.start_watching', 'looptv.cta.browse_stations'],
   mashup: ['proof.construction.clicked', 'local.run.clicked'],
   'meme-lab': ['paired_run_started', 'feedback_choice_clicked'],
@@ -129,6 +130,7 @@ const candidateNames: Readonly<Record<string, string>> = {
 };
 
 const productsWithoutCandidate = [
+  'techdata',
   'domain-inbox',
   'site-health',
   'chatgpt-connections',
@@ -194,17 +196,34 @@ export const DAILY_CTA_REPORT_EVENT_NAMES: Readonly<Record<string, readonly stri
     ),
   );
 
-/** Older days remain unknown because these browser hooks were not yet qualified. */
+// Production Events readback on Dec 25 (India). The new names have receipts,
+// but only the next complete day can establish an unobserved zero.
+const requalificationDay = '2026-12-25';
+// A removed hook cannot support a zero. Preserve actual receipts during
+// uncertain deployment windows and until replacement hooks are verified.
+export function observedOnlyCtaIds(date: string): string[] {
+  const ids: string[] = [];
+  if (date >= '2026-10-02' && date <= requalificationDay) ids.push('live');
+  if (date >= '2026-12-08' && date <= requalificationDay) ids.push('techdata');
+  if (date >= '2026-11-28') ids.push('daddyrad');
+  return ids;
+}
+const historicalLiveEvents = ['hobby_finder_opened', 'hobby_timeline_builder_opened'];
+
 export function dailyCtaEventNamesForDate(
   date: string,
 ): Readonly<Record<string, readonly string[]>> {
   if (date < firstQualifiedIndiaDay) return {};
-  if (date > anchorClickCutoverIndiaDay) return DAILY_CTA_REPORT_EVENT_NAMES;
-  return {
-    ...DAILY_CTA_REPORT_EVENT_NAMES,
-    anchor:
+  if (date > requalificationDay) return DAILY_CTA_REPORT_EVENT_NAMES;
+  const names = { ...DAILY_CTA_REPORT_EVENT_NAMES };
+  if (date < '2026-12-08') delete names.techdata;
+  names.live =
+    date < '2026-10-10' ? historicalLiveEvents : [...historicalLiveEvents, ...names.live!];
+  if (date <= anchorClickCutoverIndiaDay) {
+    names.anchor =
       date === anchorClickCutoverIndiaDay
         ? [...historicalAnchorEvents, 'mac_beta_download_clicked']
-        : historicalAnchorEvents,
-  };
+        : historicalAnchorEvents;
+  }
+  return names;
 }

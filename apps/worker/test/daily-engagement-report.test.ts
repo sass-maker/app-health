@@ -344,6 +344,28 @@ describe('buildDailyEngagementReport', () => {
     );
   });
 
+  it('withholds inferred zeros only for products requalified on the reporting day', () => {
+    const scope = catalog(2);
+    for (const row of scope) row.analytics_first_received_at = FROM - 1000;
+    const report = buildDailyEngagementReport({
+      catalog: scope,
+      browserVisitors: [],
+      ctaEvents: [],
+      logs: [],
+      ctaEventNamesByCatalogId: { 'product-000': ['catalog_opened'], 'product-001': ['other'] },
+      partialCtaCatalogIds: ['product-000'],
+      date: DAY,
+      from: FROM,
+      to: TO,
+      now: NOW,
+      browserMeasured: true,
+      logsMeasured: true,
+    });
+    expect(report.products[0].cta_events).toEqual([]);
+    expect(report.products[1].cta_events).toMatchObject([{ name: 'other', count: 0 }]);
+    expect(report.notes.join(' ')).toContain('product-000');
+  });
+
   it('counts CTA events per product from grouped browser rows', () => {
     const report = buildDailyEngagementReport({
       catalog: catalog(1),

@@ -55,6 +55,7 @@ import {
   type DailyCaptureCountsService,
 } from './daily-engagement-report.js';
 import {
+  observedOnlyCtaIds,
   DAILY_CTA_FULL_DAY_START,
   DAILY_CTA_NOT_APPLICABLE_IDS,
   dailyCtaEventNamesForDate,
@@ -931,6 +932,7 @@ async function handleDailyEngagementRoute(
             date: url.searchParams.get('date'),
             now,
             ctaEventNamesByCatalogId: dailyCtaEventNamesForDate(day.date),
+            partialCtaCatalogIds: observedOnlyCtaIds(day.date),
             ctaFullDayStart: DAILY_CTA_FULL_DAY_START,
             ctaNotApplicableCatalogIds: DAILY_CTA_NOT_APPLICABLE_IDS,
             captureCountsService: env.SAASMAKER_METRICS,

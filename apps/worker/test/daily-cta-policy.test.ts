@@ -4,17 +4,18 @@ import {
   DAILY_CTA_NOT_APPLICABLE_IDS,
   DAILY_CTA_REPORT_EVENT_NAMES,
   dailyCtaEventNamesForDate,
+  observedOnlyCtaIds,
 } from '../src/daily-cta-policy.js';
 
 describe('daily CTA policy', () => {
   it('covers the rollout scope while distinguishing verified events from candidates', () => {
-    expect(Object.keys(DAILY_CTA_POLICY)).toHaveLength(56);
+    expect(Object.keys(DAILY_CTA_POLICY)).toHaveLength(57);
     expect(
       Object.values(DAILY_CTA_POLICY).filter((policy) => policy.qualification === 'candidate_only'),
     ).toHaveLength(0);
     expect(
       Object.values(DAILY_CTA_POLICY).filter((policy) => policy.qualification === 'verified'),
-    ).toHaveLength(48);
+    ).toHaveLength(49);
     expect(DAILY_CTA_POLICY.posttrainllm).toMatchObject({
       clarityCandidate: 'quickstart_opened',
       qualification: 'verified',
@@ -48,7 +49,7 @@ describe('daily CTA policy', () => {
         .filter((policy) => policy.qualification === 'verified')
         .every(
           (policy) =>
-            policy.qualifiedAppHealthEvents.length >= 2 &&
+            policy.qualifiedAppHealthEvents.length >= 1 &&
             policy.qualifiedAppHealthEvents.length <= 3,
         ),
     ).toBe(true);
@@ -76,7 +77,8 @@ describe('daily CTA policy', () => {
       karte: ['page_creation_opened', 'live_profile_opened'],
       kith: ['how_it_works_opened', 'testflight_status_opened'],
       'knowledge-base': ['integration.contract.opened', 'integration.examples.opened'],
-      live: ['hobby_finder_opened', 'hobby_timeline_builder_opened'],
+      live: ['catalog_opened'],
+      techdata: ['food.recipe_lookup_succeeded'],
       looptv: ['looptv.cta.start_watching', 'looptv.cta.browse_stations'],
       mashup: ['proof.construction.clicked', 'local.run.clicked'],
       'meme-lab': ['paired_run_started', 'feedback_choice_clicked'],
@@ -129,12 +131,30 @@ describe('daily CTA policy', () => {
       'mac_beta_downloaded',
     ]);
     expect(cutover.anchor).toEqual([...historical.anchor!, 'mac_beta_download_clicked']);
-    expect(current).toEqual(DAILY_CTA_REPORT_EVENT_NAMES);
+    expect(current.anchor).toEqual(DAILY_CTA_REPORT_EVENT_NAMES.anchor);
     expect(current.anchor).not.toContain('mac_beta_downloaded');
     for (const catalogId of Object.keys(current).filter((id) => id !== 'anchor')) {
       expect(historical[catalogId]).toEqual(current[catalogId]);
       expect(cutover[catalogId]).toEqual(current[catalogId]);
     }
     expect(DAILY_CTA_POLICY.anchor?.clarityCandidate).toBe('mac_beta_download_clicked');
+  });
+  it('preserves recorded actions without inferring zeros across hook changes', () => {
+    expect(observedOnlyCtaIds('2026-10-01')).toEqual([]);
+    expect(observedOnlyCtaIds('2026-10-02')).toEqual(['live']);
+    expect(observedOnlyCtaIds('2026-11-28')).toEqual(['live', 'daddyrad']);
+    expect(observedOnlyCtaIds('2026-12-25')).toEqual(['live', 'techdata', 'daddyrad']);
+    expect(observedOnlyCtaIds('2026-12-26')).toEqual(['daddyrad']);
+    expect(dailyCtaEventNamesForDate('2026-12-07').techdata).toBeUndefined();
+    expect(dailyCtaEventNamesForDate('2026-12-08').techdata).toEqual([
+      'food.recipe_lookup_succeeded',
+    ]);
+    const previous = dailyCtaEventNamesForDate('2026-10-09');
+    expect(previous.techdata).toBeUndefined();
+    expect(previous.live).toEqual(['hobby_finder_opened', 'hobby_timeline_builder_opened']);
+    const cutover = dailyCtaEventNamesForDate('2026-12-25');
+    expect(cutover.live).toEqual([...previous.live!, 'catalog_opened']);
+    expect(cutover.techdata).toEqual(['food.recipe_lookup_succeeded']);
+    expect(dailyCtaEventNamesForDate('2026-12-26')).toEqual(DAILY_CTA_REPORT_EVENT_NAMES);
   });
 });
