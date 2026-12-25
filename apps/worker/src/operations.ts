@@ -178,6 +178,20 @@ function endpointHealth(
     } as const
   )[metrics.health_state];
 }
+function isBrowserExempt(
+  members: CatalogMember[],
+  analytics: WorkspaceHealth['environments'][number]['analytics'],
+) {
+  return (
+    members.length > 0 &&
+    members.every(
+      (row) => row.browser_visitors === 'not_applicable' && row.browser_receipts_absent === true,
+    ) &&
+    analytics.enabled === false &&
+    analytics.first_received_at === null &&
+    analytics.last_received_at === null
+  );
+}
 function appendRuntimeSources(
   snapshot: OperationsSnapshot,
   membersByApp: Map<string, CatalogMember[]>,
@@ -225,6 +239,7 @@ function appendRuntimeSources(
         'production',
       );
       const analytics = environment.analytics;
+      const browserExempt = isBrowserExempt(members, analytics);
       recordFeed(
         snapshot,
         {
@@ -239,9 +254,12 @@ function appendRuntimeSources(
           maximumAgeMs: 24 * 3_600_000,
           freshness: age(analytics.last_received_at, now, 24 * 3_600_000),
           health: 'unknown',
-          summary: analytics.enabled
-            ? 'Analytics enabled · last accepted receipt shown'
-            : 'Analytics not enabled',
+          ...(browserExempt ? { telemetryNotApplicable: true as const } : {}),
+          summary: browserExempt
+            ? 'Browser analytics not applicable by catalog policy'
+            : analytics.enabled
+              ? 'Analytics enabled · last accepted receipt shown'
+              : 'Analytics not enabled',
           limitations:
             'Receipt freshness does not establish interactive product use or availability.',
         },
@@ -464,7 +482,12 @@ export async function handleFleetOperations(
       );
       appendLocalRuntime(snapshot, deviceReport, now);
     }
-    await assertFleetMembershipUnchanged(db, owner, members);
+    members = await assertFleetMembershipUnchanged(
+      db,
+      owner,
+      members,
+      request.headers.get('x-app-health-operations-browser-policy') === 'v1',
+    );
     const deliveryAt = typeof clock === 'number' ? clock : clock();
     const supportsUsagePolicy =
       request.headers.get('x-app-health-operations-usage-policy') === 'v1';

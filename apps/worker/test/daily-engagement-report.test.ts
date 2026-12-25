@@ -327,6 +327,7 @@ describe('buildDailyEngagementReport', () => {
       logs: [],
       ctaEventNamesByCatalogId: { 'product-000': ['cta.opened', 'signup.started'] },
       ctaFullDayStart: '2026-09-28',
+      partialCtaCatalogIds: ['product-000'],
       date: DAY,
       from: FROM,
       to: TO,
@@ -342,6 +343,53 @@ describe('buildDailyEngagementReport', () => {
     expect(report.notes).toContain(
       'CTA hooks were activated during this day; observed actions are lower bounds and unobserved actions remain unknown.',
     );
+  });
+
+  it('withholds inferred zeros only for products requalified on the reporting day', () => {
+    const scope = catalog(2);
+    for (const row of scope) row.analytics_first_received_at = FROM - 1000;
+    const report = buildDailyEngagementReport({
+      catalog: scope,
+      browserVisitors: [],
+      ctaEvents: [],
+      logs: [],
+      ctaEventNamesByCatalogId: { 'product-000': ['catalog_opened'], 'product-001': ['other'] },
+      partialCtaCatalogIds: ['product-000'],
+      date: DAY,
+      from: FROM,
+      to: TO,
+      now: NOW,
+      browserMeasured: true,
+      logsMeasured: true,
+    });
+    expect(report.products[0].cta_events).toEqual([]);
+    expect(report.products[1].cta_events).toMatchObject([{ name: 'other', count: 0 }]);
+    expect(report.notes.join(' ')).toContain('product-000');
+  });
+
+  it('preserves observed visits during a browser telemetry pause without inferring a zero', () => {
+    const scope = catalog(1);
+    scope[0].catalog_id = 'high-signal';
+    scope[0].analytics_first_received_at = FROM - 1000;
+    const read = (date: string, visitors: number) =>
+      buildDailyEngagementReport({
+        catalog: scope,
+        browserVisitors: visitors
+          ? [{ app_id: 'app-000', visitors, last_seen: FROM + 1000, sample_interval: 1 }]
+          : [],
+        ctaEvents: [],
+        logs: [],
+        ctaEventNamesByCatalogId: {},
+        date,
+        from: FROM,
+        to: TO,
+        now: NOW,
+        browserMeasured: true,
+        logsMeasured: true,
+      }).products[0].browser_visitors;
+    expect(read('2026-12-03', 0)).toBe(0);
+    expect(read('2026-12-04', 0)).toBeNull();
+    expect(read('2026-12-04', 3)).toBe(3);
   });
 
   it('counts CTA events per product from grouped browser rows', () => {

@@ -1,3 +1,4 @@
+import { browserCollectionPaused } from './daily-cta-policy.js';
 // Bounded owner-only daily engagement report across the workspace's declared
 // catalog products. Reports one completed Asia/Kolkata day using grouped Analytics
 // Engine queries (browser visitors + CTA events) and a grouped D1 log_events
@@ -134,6 +135,7 @@ export interface DailyEngagementInputs {
   ctaEventNamesByCatalogId: Readonly<Record<string, readonly string[]>>;
   /** Earliest complete day when absent qualified CTA rows can establish zero. */
   ctaFullDayStart?: string;
+  partialCtaCatalogIds?: readonly string[];
   ctaNotApplicableCatalogIds?: readonly string[];
   confirmedLogMetricsByCatalogId?: Readonly<Record<string, readonly MetricKind[]>>;
   date: string;
@@ -475,15 +477,23 @@ function analyticsAvailabilityNote(input: DailyEngagementInputs): string | null 
 }
 
 function ctaQualificationNotes(input: DailyEngagementInputs): string[] {
+  const partial = input.catalog.filter((row) =>
+    input.partialCtaCatalogIds?.includes(row.catalog_id),
+  );
+  const notes: string[] = [];
+  if (partial.length)
+    notes.push(
+      `Primary action coverage is partial for ${partial.map((row) => row.catalog_id).join(', ')}. Only observed events are shown.`,
+    );
   if (
-    !input.ctaFullDayStart ||
-    input.date >= input.ctaFullDayStart ||
-    Object.keys(input.ctaEventNamesByCatalogId).length === 0
+    input.ctaFullDayStart &&
+    input.date < input.ctaFullDayStart &&
+    Object.keys(input.ctaEventNamesByCatalogId).length
   )
-    return [];
-  return [
-    'CTA hooks were activated during this day; observed actions are lower bounds and unobserved actions remain unknown.',
-  ];
+    notes.push(
+      'CTA hooks were activated during this day; observed actions are lower bounds and unobserved actions remain unknown.',
+    );
+  return notes;
 }
 
 function samplingNotes(input: DailyEngagementInputs): string[] {
@@ -711,7 +721,10 @@ function productBrowserVisitorMetrics(
   const exactCount = row.environment_id
     ? indexes.exactVisitorsByScope.get(exactBrowserVisitorScopeKey(row.app_id, row.environment_id))
     : undefined;
-  const measured = exactCount !== undefined || isProductBrowserMeasured(row, visitor, input);
+  const hasObservation = (exactCount ?? visitor?.visitors ?? 0) > 0;
+  const measured =
+    (hasObservation || !browserCollectionPaused(row.catalog_id, input.date)) &&
+    (exactCount !== undefined || isProductBrowserMeasured(row, visitor, input));
   return {
     measured,
     count: measured ? Math.max(0, Math.round(exactCount ?? visitor?.visitors ?? 0)) : null,
@@ -826,7 +839,8 @@ function productCtas(
   const observed = ctaByApp.get(row.app_id);
   const querySampled = input.ctaEvents.some((event) => event.sample_interval > 1);
   const partialQualificationDay =
-    input.ctaFullDayStart !== undefined && input.date < input.ctaFullDayStart;
+    input.partialCtaCatalogIds?.includes(row.catalog_id) ||
+    (input.ctaFullDayStart !== undefined && input.date < input.ctaFullDayStart);
   if (querySampled || partialQualificationDay) {
     return configured
       .filter((name) => observed?.has(name))
@@ -1308,8 +1322,7 @@ function nativeSessionsForReport(
     : Promise.resolve({ rows: [] as NativeSessionRow[], measured: false });
 }
 
-/** Compose the full report by reading catalog, browser, and log aggregates. */
-export async function composeDailyEngagementReport(args: {
+interface DailyReportOptions {
   db: D1DatabaseLike;
   workspaceId: string;
   query?: AnalyticsEngineQuery;
@@ -1317,12 +1330,18 @@ export async function composeDailyEngagementReport(args: {
   now: number;
   ctaEventNamesByCatalogId?: Readonly<Record<string, readonly string[]>>;
   ctaFullDayStart?: string;
+  partialCtaCatalogIds?: readonly string[];
   ctaNotApplicableCatalogIds?: readonly string[];
   confirmedLogMetricsByCatalogId?: Readonly<Record<string, readonly MetricKind[]>>;
   scope?: { appId: string; environmentId: string };
   captureCountsService?: DailyCaptureCountsService;
   endpointColdBucket?: Pick<R2Bucket, 'get'>;
-}): Promise<DailyEngagementReportV1> {
+}
+
+/** Compose the full report by reading catalog, browser, and log aggregates. */
+export async function composeDailyEngagementReport(
+  args: DailyReportOptions,
+): Promise<DailyEngagementReportV1> {
   const window = dailyEngagementWindow(args.date, args.now);
   if ('error' in window) throw Object.assign(new Error(window.error), { status: 400 });
   const catalog = await readDailyEngagementCatalog(args.db, args.workspaceId, args.scope);
@@ -1382,6 +1401,7 @@ export async function composeDailyEngagementReport(args: {
     logs: logResult.rows,
     ctaEventNamesByCatalogId,
     ctaFullDayStart: args.ctaFullDayStart,
+    partialCtaCatalogIds: args.partialCtaCatalogIds,
     ctaNotApplicableCatalogIds: args.ctaNotApplicableCatalogIds,
     confirmedLogMetricsByCatalogId: args.confirmedLogMetricsByCatalogId,
     date: window.date,
