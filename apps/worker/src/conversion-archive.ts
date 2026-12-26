@@ -78,45 +78,64 @@ export async function readConversionArchive(
   if (!archive || !history?.get) throw new Error('Conversion archive unavailable');
   if (to <= from || to - from > 30 * DAY_MS) throw new Error('Invalid conversion period');
   const get = history.get.bind(history);
-  const deadline = performance.now() + 15000;
+  const started = performance.now();
   const limit = conversionObjectLimit(query, from, to);
   const references = await windowReferences(
     archive,
     workspace,
     { app_id: query.app_id, environment_id: query.environment_id, from, to },
-    deadline,
+    started + 15000,
     limit,
   );
   if (budget) {
     budget.objects += references.size;
     if (budget.objects > limit) throw new Error('Combined conversion segment limit exceeded');
   }
-  const batches: CollectedBrowserBatch[] = [];
-  const bytes = { compressed: 0, decompressed: 0 };
-  let events = 0;
   const refs = [...references.values()];
-  // Keep the normal path serial. Dense days use bounded waves so a broken
-  // object stops further reads and archive order stays independent of latency.
-  const width = refs.length > 200 ? 5 : 1;
-  for (let i = 0; i < refs.length; i += width) {
-    checkDeadline(deadline);
-    const results = await Promise.all(
-      refs
-        .slice(i, i + width)
-        .map((ref) => readBrowserArchiveAuditSegment({ workspace, history: { get } }, ref, bytes)),
-    );
-    checkDeadline(deadline);
-    for (const batch of results.flatMap((result) => result.batches)) {
-      if (batch.app_id !== query.app_id || batch.environment_id !== query.environment_id) continue;
-      const scoped = batch.events.filter(
-        (event) => event.timestamp >= from && event.timestamp < to,
-      );
-      events += scoped.length;
-      if (events > 50000)
-        throw new Error('Conversion event limit exceeded; choose a shorter period.');
-      if (scoped.length) batches.push({ ...batch, events: scoped });
+  const dense = refs.length > 200;
+  // A 24h scan of 800 small objects at 200ms per GET already needs ~27s.
+  // Only that dense path gets extra wall time. No new retries or extra GETs.
+  const deadline = started + (dense ? 40000 : 15000);
+  const bytes = { compressed: 0, decompressed: 0 };
+  const batches: CollectedBrowserBatch[][] = [];
+  let events = 0;
+  let next = 0;
+
+  // Index reads are complete before starting R2. Each reader holds at most
+  // one object and picks up work independently. Keep manifest order for ties.
+  async function reader() {
+    try {
+      while (next < refs.length) {
+        checkDeadline(deadline);
+        const slot = next++;
+        const result = await readBrowserArchiveAuditSegment(
+          { workspace, history: { get } },
+          refs[slot]!,
+          bytes,
+        );
+        checkDeadline(deadline);
+        const scoped: CollectedBrowserBatch[] = [];
+        for (const batch of result.batches) {
+          if (batch.app_id !== query.app_id || batch.environment_id !== query.environment_id)
+            continue;
+          const filtered = batch.events.filter(
+            (event) => event.timestamp >= from && event.timestamp < to,
+          );
+          events += filtered.length;
+          if (events > 50000)
+            throw new Error('Conversion event limit exceeded; choose a shorter period.');
+          if (filtered.length) scoped.push({ ...batch, events: filtered });
+        }
+        batches[slot] = scoped;
+      }
+    } catch (error) {
+      // A failed report must stop scheduling new reads in every lane.
+      next = refs.length;
+      throw error;
     }
   }
+
+  await Promise.all(Array.from({ length: dense ? 6 : 1 }, reader));
   if (budget) budget.bytes += bytes.decompressed;
-  return batches;
+  return batches.flat();
 }
