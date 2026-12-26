@@ -925,7 +925,7 @@ describe('BrowserArchive instrumented SQLite coverage and counter invariants', (
     vi.restoreAllMocks();
   });
 
-  it('verifies one dense day in bounded waves with exact cross-shard identity and no partial fallback', async () => {
+  it('verifies one dense day with bounded concurrency, exact cross-shard identity and no partial fallback', async () => {
     unit = unitArchive();
     await unit.ready();
     const query = { app_id: 'app-one', environment_id: 'production', range: '24h' as const };
@@ -933,7 +933,15 @@ describe('BrowserArchive instrumented SQLite coverage and counter invariants', (
       segment_id: String(n),
       object_key: 'object-' + n,
     }));
-    let count = 800;
+    let count = 801;
+    // Block the first GET until another reader has started the seventh.
+    // A fixed wave, even of six, cannot make progress here.
+    let resume!: () => void;
+    const stalled = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    let expired = false;
     let active = 0,
       peak = 0;
     const env = {
@@ -954,6 +962,12 @@ describe('BrowserArchive instrumented SQLite coverage and counter invariants', (
         get: async (key: string) => {
           peak = Math.max(peak, ++active);
           try {
+            if (expired) clock.mockReturnValue(40001);
+            if (key === 'object-0') await stalled;
+            if (key === 'object-96') {
+              clock.mockReturnValue(27000);
+              resume();
+            }
             return await unit.get(key);
           } finally {
             active--;
@@ -963,7 +977,6 @@ describe('BrowserArchive instrumented SQLite coverage and counter invariants', (
     } as unknown as BrowserEnvironment;
     const budget = { objects: 0, bytes: 0 };
     const read = () => readConversionArchive(env, 'workspace-one', query, 0, 86400000, budget);
-    count = 801;
     await expect(read()).rejects.toThrow('segment limit');
     await expect(
       readConversionArchive(env, 'workspace-one', { ...query, range: '7d' }, 0, 7 * 86400000),
@@ -985,8 +998,17 @@ describe('BrowserArchive instrumented SQLite coverage and counter invariants', (
     }
     const batches = await read();
     expect(batches).toHaveLength(800);
+    expect(batches.slice(0, 7).map((row) => row.batch_id)).toEqual([
+      '0',
+      '16',
+      '32',
+      '48',
+      '64',
+      '80',
+      '96',
+    ]);
     expect(unit.get).toHaveBeenCalledTimes(800);
-    expect(peak).toBe(5);
+    expect(peak).toBe(6);
     expect(budget).toEqual({ objects: 800, bytes });
     expect(
       evaluateConversions({
@@ -1000,6 +1022,7 @@ describe('BrowserArchive instrumented SQLite coverage and counter invariants', (
         definitions: [],
       }),
     ).toMatchObject({ visitors: 1, sessions: 1, complete: false, conflicting_events: 0 });
+    const original = unit.objects.get('object-0')!;
     unit.objects.delete('object-0');
     unit.get.mockClear();
     await expect(read()).rejects.toThrow('Combined conversion segment limit');
@@ -1007,7 +1030,14 @@ describe('BrowserArchive instrumented SQLite coverage and counter invariants', (
     budget.objects = 0;
     budget.bytes = 0;
     await expect(read()).rejects.toThrow('missing segment');
-    expect(unit.get).toHaveBeenCalledTimes(5);
+    expect(unit.get).toHaveBeenCalledTimes(6);
+    unit.get.mockClear();
+    budget.objects = 0;
+    expired = true;
+    clock.mockReturnValue(0);
+    unit.objects.set('object-0', original);
+    await expect(read()).rejects.toThrow('time limit');
+    expect(unit.get).toHaveBeenCalledTimes(1);
   });
 
   it('repairs retained legacy candidates in fixed slices without changing archive bytes or counters', async () => {
