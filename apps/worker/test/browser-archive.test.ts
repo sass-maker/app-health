@@ -925,6 +925,80 @@ describe('BrowserArchive instrumented SQLite coverage and counter invariants', (
     vi.restoreAllMocks();
   });
 
+  it('keeps full-day reads bounded below 201 objects without relaxing other windows or index deadlines', async () => {
+    unit = unitArchive();
+    await unit.ready();
+    const day = 86400000;
+    const query = { app_id: 'app-one', environment_id: 'production', range: '24h' as const };
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const body = JSON.stringify(batch('sample')) + '\n';
+    const compressed = Uint8Array.from(gzipSync(body)).buffer;
+    const refs = Array.from({ length: 200 }, (_, n) => ({
+      segment_id: String(n),
+      object_key: 'test-' + n,
+    }));
+    for (const ref of refs)
+      await persistArchiveSegment(
+        { put: unit.put } as unknown as Pick<R2Bucket, 'put' | 'get'>,
+        ref.object_key,
+        body,
+        compressed,
+      );
+    let count = 0,
+      active = 0,
+      peak = 0;
+    let slowIndex = false;
+    const env = {
+      BROWSER_ARCHIVE: {
+        getByName(name: string) {
+          const shard = Number(name.split(':').at(-1));
+          return {
+            archiveSegmentsForScope: async () => {
+              if (shard === 15 && slowIndex) clock.mockReturnValue(15001);
+              return {
+                segments: refs.slice(0, count).filter((_, i) => i % 16 === shard),
+                next_cursor: null,
+              };
+            },
+          };
+        },
+      },
+      BROWSER_HISTORY: {
+        get: async (key: string) => {
+          peak = Math.max(peak, ++active);
+          await Promise.resolve();
+          clock.mockReturnValue(17000);
+          active--;
+          return unit.get(key);
+        },
+      },
+    } as unknown as BrowserEnvironment;
+    for (count of [1, 64, 200]) {
+      clock.mockReturnValue(0);
+      peak = 0;
+      unit.get.mockClear();
+      expect(await readConversionArchive(env, 'workspace-one', query, 0, day)).toHaveLength(count);
+      expect(unit.get).toHaveBeenCalledTimes(count);
+      expect(peak).toBe(Math.min(count, 6));
+    }
+    count = 64;
+    for (const range of ['1h', '7d', '30d'] as const) {
+      clock.mockReturnValue(0);
+      unit.get.mockClear();
+      await expect(
+        readConversionArchive(env, 'workspace-one', { ...query, range }, 0, day),
+      ).rejects.toThrow('time limit');
+      expect(unit.get).toHaveBeenCalledTimes(1);
+    }
+    unit.get.mockClear();
+    clock.mockReturnValue(0);
+    slowIndex = true;
+    await expect(readConversionArchive(env, 'workspace-one', query, 0, day)).rejects.toThrow(
+      'time limit',
+    );
+    expect(unit.get).not.toHaveBeenCalled();
+  });
+
   it('verifies one dense day with bounded concurrency, exact cross-shard identity and no partial fallback', async () => {
     unit = unitArchive();
     await unit.ready();
