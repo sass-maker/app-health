@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { URL, fileURLToPath } from 'node:url';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { ArchiveSegmentManifestV1 } from '@app-health/contracts';
 import {
@@ -23,6 +23,7 @@ vi.mock('cloudflare:workers', () => ({
 }));
 import { BrowserArchive, type ArchiveScopePage } from '../src/browser-archive.js';
 import { persistArchiveSegment } from '../src/archive-segment.js';
+import { evaluateConversions } from '../src/conversion-evaluator.js';
 import { readConversionArchive } from '../src/conversion-archive.js';
 import type { BrowserEnvironment } from '../src/browser-routes.js';
 import type { CollectedBrowserBatch } from '../src/browser-analytics.js';
@@ -922,6 +923,91 @@ describe('BrowserArchive instrumented SQLite coverage and counter invariants', (
   afterEach(() => {
     unit?.db.close();
     vi.restoreAllMocks();
+  });
+
+  it('verifies one dense day in bounded waves with exact cross-shard identity and no partial fallback', async () => {
+    unit = unitArchive();
+    await unit.ready();
+    const query = { app_id: 'app-one', environment_id: 'production', range: '24h' as const };
+    const refs = Array.from({ length: 801 }, (_, n) => ({
+      segment_id: String(n),
+      object_key: 'object-' + n,
+    }));
+    let count = 800;
+    let active = 0,
+      peak = 0;
+    const env = {
+      BROWSER_ARCHIVE: {
+        getByName(name: string) {
+          const shard = Number(name.split(':').at(-1));
+          return {
+            archiveSegmentsForScope: async () => ({
+              segments: refs
+                .slice(0, count)
+                .filter((_, i) => i % 16 === shard || (i === 0 && shard === 1)),
+              next_cursor: null,
+            }),
+          };
+        },
+      },
+      BROWSER_HISTORY: {
+        get: async (key: string) => {
+          peak = Math.max(peak, ++active);
+          try {
+            return await unit.get(key);
+          } finally {
+            active--;
+          }
+        },
+      },
+    } as unknown as BrowserEnvironment;
+    const budget = { objects: 0, bytes: 0 };
+    const read = () => readConversionArchive(env, 'workspace-one', query, 0, 86400000, budget);
+    count = 801;
+    await expect(read()).rejects.toThrow('segment limit');
+    await expect(
+      readConversionArchive(env, 'workspace-one', { ...query, range: '7d' }, 0, 7 * 86400000),
+    ).rejects.toThrow('segment limit');
+    expect(unit.get).not.toHaveBeenCalled();
+    count = 800;
+    let bytes = 0;
+    for (const { segment_id: id, object_key: key } of refs.slice(0, count)) {
+      const row = { ...batch(id), session_hash: 'shared', visitor_hash: 'one' };
+      row.events[0]!.event_id = id;
+      const body = JSON.stringify(row) + '\n';
+      bytes += Buffer.byteLength(body);
+      await persistArchiveSegment(
+        { put: unit.put } as unknown as Pick<R2Bucket, 'put' | 'get'>,
+        key,
+        body,
+        Uint8Array.from(gzipSync(body)).buffer,
+      );
+    }
+    const batches = await read();
+    expect(batches).toHaveLength(800);
+    expect(unit.get).toHaveBeenCalledTimes(800);
+    expect(peak).toBe(5);
+    expect(budget).toEqual({ objects: 800, bytes });
+    expect(
+      evaluateConversions({
+        batches,
+        query,
+        from: 0,
+        to: 86400000,
+        source: 'archive',
+        complete: false,
+        coverage_note: 'Observed only',
+        definitions: [],
+      }),
+    ).toMatchObject({ visitors: 1, sessions: 1, complete: false, conflicting_events: 0 });
+    unit.objects.delete('object-0');
+    unit.get.mockClear();
+    await expect(read()).rejects.toThrow('Combined conversion segment limit');
+    expect(unit.get).not.toHaveBeenCalled();
+    budget.objects = 0;
+    budget.bytes = 0;
+    await expect(read()).rejects.toThrow('missing segment');
+    expect(unit.get).toHaveBeenCalledTimes(5);
   });
 
   it('repairs retained legacy candidates in fixed slices without changing archive bytes or counters', async () => {
