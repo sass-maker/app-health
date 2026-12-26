@@ -8,8 +8,11 @@ const DAY_MS = 86400000;
 // A busy day can have hundreds of tiny, independently flushed browser objects.
 // Bound the exact 24h window to 800 GETs + 32 index pages. All shards share
 // one deadline, byte/event budgets and evaluation. Product reads stay <=200.
+function isFullDay(query: AnalysisQuery, from: number, to: number) {
+  return query.range === '24h' && to - from === DAY_MS;
+}
 export function conversionObjectLimit(query: AnalysisQuery, from: number, to: number) {
-  return query.range === '24h' && to - from === DAY_MS ? 800 : 200;
+  return isFullDay(query, from, to) ? 800 : 200;
 }
 function checkDeadline(deadline: number) {
   if (performance.now() > deadline)
@@ -32,6 +35,7 @@ async function shardReferences(
     if (refs.length >= 200)
       throw new Error('Conversion scan limit exceeded; choose a shorter period.');
     const page = await shard.archiveSegmentsForScope(scope, cursor, 100);
+    checkDeadline(deadline);
     refs.push(...page.segments);
     if (page.next_cursor && page.next_cursor.object_key <= (cursor?.object_key ?? ''))
       throw new Error('Archive cursor did not advance');
@@ -92,10 +96,10 @@ export async function readConversionArchive(
     if (budget.objects > limit) throw new Error('Combined conversion segment limit exceeded');
   }
   const refs = [...references.values()];
-  const dense = refs.length > 200;
-  // A 24h scan of 800 small objects at 200ms per GET already needs ~27s.
-  // Only that dense path gets extra wall time. No new retries or extra GETs.
-  const deadline = started + (dense ? 40000 : 15000);
+  // Avoid a latency cliff as the rolling day crosses 200 objects. Even 100
+  // serial reads at 200ms exceed 15s. Keep index discovery bounded separately.
+  const day = isFullDay(query, from, to);
+  const deadline = started + (day ? 40000 : 15000);
   const bytes = { compressed: 0, decompressed: 0 };
   const batches: CollectedBrowserBatch[][] = [];
   let events = 0;
@@ -135,7 +139,7 @@ export async function readConversionArchive(
     }
   }
 
-  await Promise.all(Array.from({ length: dense ? 6 : 1 }, reader));
+  await Promise.all(Array.from({ length: day ? Math.min(refs.length, 6) : 1 }, reader));
   if (budget) budget.bytes += bytes.decompressed;
   return batches.flat();
 }
