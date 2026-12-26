@@ -17,7 +17,7 @@ import {
 import { evaluateConversions } from './conversion-evaluator.js';
 import { localProductEvents } from './product-event-local.js';
 import { readProductArchive } from './product-event-archive.js';
-import { readConversionArchive } from './conversion-archive.js';
+import { conversionObjectLimit, readConversionArchive } from './conversion-archive.js';
 import { readPublicJson } from './public-body.js';
 
 const localStore = new LocalAnalysisStore();
@@ -85,7 +85,10 @@ async function conversionReport(
           scope,
           from,
           to,
-          { objects: 200 - budget.objects, bytes: 8 * 1024 * 1024 - budget.bytes },
+          {
+            objects: Math.min(200, conversionObjectLimit(query, from, to) - budget.objects),
+            bytes: 8 * 1024 * 1024 - budget.bytes,
+          },
         )
       : { facts: [], pending: 0 };
   return evaluateConversions({
