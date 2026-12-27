@@ -2,6 +2,8 @@
 export interface AppHealthTracker {
   page(path?: string): void;
   track(name: string, properties?: Record<string, string | number | boolean>, value?: number): void;
+  /** Stage one action for spare capacity on the next batch. True does not guarantee delivery. */
+  trackOnNextBatch(name: string): boolean;
   flush(): Promise<void>;
   /** True permits navigation: nothing to collect, or transport accepted. Not an ingestion acknowledgement. */
   flushForNavigation?(): Promise<boolean>;
