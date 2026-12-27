@@ -470,6 +470,8 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
  const rpcMessage=(method,params={},id=1)=>({jsonrpc:'2.0',id,method,params});
 
  const privateOwnerState=emptyReadinessState();privateOwnerState.requirements['product-design']={status:'in-progress',note:'synthetic-private-note-marker',evidenceRefs:[{ref:'synthetic-private-evidence-marker',observedAt:new Date().toISOString()}]};
+ privateOwnerState.applicability.product.state='applicable';
+ privateOwnerState.checklist={'product-measurement':{...privateOwnerState.requirements['product-design'],completion:73,confidence:'high'}};
  const productionWrite=()=>productionRequest('/v1/readiness/fixture',{method:'PUT',headers:{origin,'content-type':'application/json'},
    body:JSON.stringify({expectedRevision:0,idempotencyKey:'production-write',state:privateOwnerState})});
  const prodSeedKey=`production-seeds/${productionSeed.digest}.json`;
@@ -639,7 +641,10 @@ test('signed owner Access gates HTML, assets, APIs and R2; invalid claims and ex
    const providerBefore={appleCalls,aiCalls,clarityCalls};
    const callMcp=async(name,args={})=>{const response=await namedMcp(rpcMessage('tools/call',{name,arguments:args}));assert.equal(response.status,200);const body=await response.json();mcpResponses.push(JSON.stringify(body));assert.equal(body.result.isError,undefined,JSON.stringify(body.result));return body.result.structuredContent;};
    const readinessMcp=await callMcp('list_project_readiness',{limit:1});assert.equal(readinessMcp.items[0].id,'fixture');assert.equal(readinessMcp.items.length,1);
-   assert.equal((await callMcp('get_project_readiness',{project_id:'fixture'})).found,true);
+   assert.equal(readinessMcp.items[0].scores.product.measurementCompletion,73);
+   const detailMcp=await callMcp('get_project_readiness',{project_id:'fixture'});
+   assert.equal(detailMcp.found,true);
+   assert.equal(detailMcp.project.scores.product.measurementCompletion,73);
    assert.equal((await callMcp('get_project_readiness',{project_id:'missing'})).found,false);
    const collectionsMcp=await callMcp('list_project_collections',{limit:10});assert.ok(Array.isArray(collectionsMcp.items));
    const domainsMcp=await callMcp('list_domain_outcomes',{domain:'fixture.example'});assert.equal(domainsMcp.family,'domains');

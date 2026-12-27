@@ -1,3 +1,4 @@
+import { requirementCompletion } from './readiness-model.mjs';
 import { ABANDONED_RUN_FAILURE,isAbandonedRefreshReceipt } from './evidence-freshness.mjs';
 import { canonicalTimestamp,selectDomainRatingSamples } from './measurement-contract.mjs';
 
@@ -36,7 +37,12 @@ function localMcpProject(project) {
     revision: Number.isSafeInteger(project?.revision) && project.revision >= 0 ? project.revision : null,
     updatedAt: typeof project?.updatedAt === 'string' ? project.updatedAt.slice(0, 40) : null,
     scores: {
-      product: { effort: localMcpScore(scores.product?.effort), results: localMcpScore(scores.product?.results) },
+      product: {
+        effort: localMcpScore(scores.product?.effort),
+        results: localMcpScore(scores.product?.results),
+        measurementCompletion: project?.state?.applicability?.product?.state === 'exempt'
+          ? null : requirementCompletion(project?.state?.checklist?.['product-measurement']),
+      },
       growth: { effort: localMcpScore(scores.growth?.effort), results: localMcpScore(scores.growth?.results) },
     },
     measurementCoverage: Object.fromEntries(Object.entries(coverage)
