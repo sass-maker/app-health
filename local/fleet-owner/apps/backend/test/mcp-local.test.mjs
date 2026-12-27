@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { directLoopbackGet, handleRpcMessage, runStdio } from '../scripts/mcp-local.mjs';
 import { createDashboardHandler, localMcpBindingAllowed } from '../lib/dashboard-backend/service.mjs';
+import { emptyReadinessState } from '../lib/dashboard-backend/readiness-model.mjs';
+import { saveReadiness } from '../lib/dashboard-backend/readiness.mjs';
 import { DashboardStore } from '../lib/dashboard-backend/store.mjs';
 
 const MCP_ROUTE = '/v1/metric-runs/site-health-local-mcp-v1';
@@ -118,6 +120,58 @@ test('project readiness lookup returns allowlisted aggregates over credential-fr
   assert.equal(calls[0].options.agent, false);
   assert.deepEqual(calls[0].options.headers, { accept: 'application/json' });
   assert.deepEqual(JSON.parse(response.result.content[0].text), response.result.structuredContent);
+});
+
+test('measurement checklist completion is isolated from private details and other scores', async (t) => {
+  const refs = [{ ref: 'private-proof', observedAt: '2026-11-29T00:00:00Z' }];
+  const base = { status: 'in-progress', note: 'private-note', evidenceRefs: refs, confidence: 'medium' };
+  const cases = [
+    ['partial', { ...base, completion: 69 }, 69],
+    ['zero', { ...base, status: 'not-started', completion: 0 }, 0],
+    ['legacy', { ...base, status: 'verified' }, 100],
+    ['exempt', { ...base, status: 'exempt' }, null],
+    ['out-of-scope', { ...base, completion: 88 }, null],
+    ['missing', null, null],
+    ['unfinished', base, null],
+  ];
+  const projects = cases.map(([id]) => ({ id, name: id, lifecycle: { status: 'active' } }));
+  const store = new DashboardStore({ databasePath: ':memory:', projects });
+  t.after(() => store.close());
+  for (const [id, entry] of cases) {
+    const state = emptyReadinessState();
+    state.applicability.product = { state: id === 'out-of-scope' ? 'exempt' : 'applicable', reason: 'private-scope' };
+    if (entry) state.checklist = { 'product-measurement': entry };
+    saveReadiness(store, id, { state, idempotencyKey: 'fixture-' + id, expectedRevision: 0 }, '2026-11-30T00:00:00Z', projects);
+  }
+  const handler = createDashboardHandler({
+    store, visibilityPortfolio: { eligible: [], scheduleIntent: {} }, clarityRegistryProvider: () => ({}),
+    projectionProvider: ({ now }) => ({ generatedAt: now, outcomes: { domains: [], search: [], performance: [], seoAudit: [], geoAwareness: [], aiAwareness: [] } }),
+  });
+  const get = async (url) => {
+    const response = await invokeDashboard(handler, new URL(url).pathname + new URL(url).search);
+    assert.doesNotMatch(response.body, /private-|evidenceRefs|checklist/);
+    return { status: response.status, headers: response.headers, text: response.body };
+  };
+  const call = async (name, args = {}) => (await handleRpcMessage({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+  }, get)).result.structuredContent;
+  const list = await call('list_project_readiness');
+  for (const [id, , expected] of cases) {
+    const detail = await call('get_project_readiness', { project_id: id });
+    assert.equal(detail.project.scores.product.measurementCompletion, expected);
+    assert.deepEqual(list.items.find(row => row.id === id), detail.project);
+  }
+});
+
+test('a compromised upstream cannot pass strings, objects or invalid checklist percentages', async () => {
+  for (const measurementCompletion of ['private-text', { note: 'private-text' }, 5.1, -1, 101, false, undefined]) {
+    const project = { id: 'anchor', name: 'Anchor', scores: { product: { measurementCompletion } } };
+    const result = await handleRpcMessage({
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_project_readiness', arguments: { project_id: 'anchor' } },
+    }, fixtureFetch({ [MCP_ROUTE]: { found: true, project } }));
+    assert.equal(result.result.structuredContent.project.scores.product.measurementCompletion, null);
+    assert.doesNotMatch(JSON.stringify(result), /private-text/);
+  }
 });
 
 test('readiness producer, list, and lookup preserve ranked, exempt, and pending priority applicability', async (t) => {

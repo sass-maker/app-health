@@ -19,7 +19,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'list_project_readiness',
     title: 'List project readiness',
-    description: 'List bounded current-project readiness summaries with aggregate score and measurement coverage counts.',
+    description: 'List bounded current-project readiness summaries with scores and coverage. scores.product.measurementCompletion is checklist completion (0–100 or null).',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -31,7 +31,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'get_project_readiness',
     title: 'Get project readiness',
-    description: 'Look up one current project by its exact canonical project id; returns aggregate scores and coverage counts only.',
+    description: 'Look up one current project by its exact canonical project id; returns scores and coverage. scores.product.measurementCompletion is checklist completion (0–100 or null).',
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['project_id'],
       properties: { project_id: { type: 'string', pattern: PROJECT_ID.source, description: 'Exact canonical project id.' } },
@@ -111,6 +111,7 @@ function scoreSummary(value) {
 }
 
 function projectSummary(project) {
+  const completion = project?.scores?.product?.measurementCompletion;
   const scores = project?.scores && typeof project.scores === 'object' ? project.scores : {};
   return {
     id: string(project?.id, 80),
@@ -127,6 +128,7 @@ function projectSummary(project) {
       product: {
         effort: scoreSummary(scores.product?.effort),
         results: scoreSummary(scores.product?.results),
+        measurementCompletion: Number.isInteger(completion) && completion >= 0 && completion <= 100 ? completion : null,
       },
       growth: {
         effort: scoreSummary(scores.growth?.effort),
