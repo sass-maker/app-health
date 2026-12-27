@@ -59,3 +59,31 @@ export function workflowObservations(projects, workflows) {
     }];
   });
 }
+
+// A reviewed measurement target can survive refreshes without ever supplying
+// a count. Keep the date of the review separate from any later receipts.
+function target(row) {
+  if (!clean(row?.definition) || !clean(row?.scope) || !canonicalTimestamp(row?.checked)
+      || Date.parse(row.checked) > Date.now() + 300_000) return null;
+  return { definition: row.definition, scope: row.scope, checked: canonicalTimestamp(row.checked) };
+}
+
+export function mergeTargets(previous, incoming) {
+  const result = Object.create(null);
+  for (const source of [previous, incoming]) {
+    for (const [id, row] of Object.entries(source ?? {})) {
+      const value = target(row);
+      if (value && (!result[id] || result[id].checked <= value.checked)) result[id] = value;
+    }
+  }
+  return result;
+}
+
+export function targetObservations(projects, targets) {
+  return projects.filter(isCurrentPortfolioProject).flatMap(({ id }) => {
+    const row = target(targets?.[id]);
+    return row ? [{ projectId: id, id: 'primary-action-target', source: 'usage',
+      unit: 'events', label: row.definition, value: null, observedAt: row.checked,
+      qualification: 'unknown', status: 'missing', gap: row.scope }] : [];
+  });
+}

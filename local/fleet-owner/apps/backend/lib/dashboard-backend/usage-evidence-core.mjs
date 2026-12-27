@@ -210,7 +210,7 @@ export function importUsageExport(bundle, projects) {
 }
 
 export async function collectUsageEvidence({ projects, credential, fetcher = fetch, now = () => new Date().toISOString(),
-  monotonicNow = () => performance.now(), captureReportDiagnostics = false }) {
+  monotonicNow = () => performance.now(), captureReportDiagnostics = false, extractReceipt }) {
   if (!credential) throw Object.assign(new Error('App Health read connection is unavailable; retained observations remain visible.'), { code: 'APP_HEALTH_CONNECTION_UNAVAILABLE' });
   const request = (path, { includeTimings = false } = {}) => fetcher(`${ORIGIN}${path}`, { method: 'GET', redirect: 'error',
     headers: {
@@ -284,6 +284,7 @@ export async function collectUsageEvidence({ projects, credential, fetcher = fet
   const apps = (await get('/v1/apps'))?.apps;
   if (!Array.isArray(apps)) throw new Error('Invalid App Health app list');
   const current = projects.filter(isCurrentPortfolioProject);
+  const workflows = {};
   const records = {}; let cursor = 0;
   await Promise.all(Array.from({ length: Math.min(4, current.length) }, async () => {
     while (cursor < current.length) {
@@ -311,6 +312,10 @@ export async function collectUsageEvidence({ projects, credential, fetcher = fet
           && number(report.audience?.unidentified_sessions) === sessions;
         const useSessions = browsers === null || anonymousSessions;
         const actionEvents = eventCount(report.events);
+        if (extractReceipt && actionEvents !== null) {
+          const receipt = extractReceipt(project.id, report, now());
+          if (receipt) workflows[project.id] = receipt;
+        }
         records[project.id] = {
           status: 'available',
           count: useSessions ? sessions : browsers, unit: useSessions ? 'sessions' : 'browsers',
@@ -325,6 +330,7 @@ export async function collectUsageEvidence({ projects, credential, fetcher = fet
   const snapshot = {
     schemaVersion: 1,
     observedAt,
+    ...(Object.keys(workflows).length ? { workflows } : {}),
     records,
   };
   if (captureReportDiagnostics) snapshot.reportRequestDiagnostics = reportRequestDiagnostics(

@@ -46,6 +46,9 @@ export function summarizePortfolioProduct(product: ReadinessProduct) {
   const activity = evidence(row => row.id === 'monthly-activity-proxy' && row.source === 'usage');
   const browserProxy = activity?.measurement?.state === 'current' && audience?.measurement?.state !== 'current'
     ? activity : audience ?? activity;
+  const workflow = evidence(row => row.source === 'usage' && row.id === 'monthly-workflow-receipts');
+  const target = product.evidence.find(row => row.source === 'usage' && row.id === 'primary-action-target') ?? null;
+  const currentWorkflow = workflow?.measurement?.state === 'current' ? workflow : null;
   const productResults = resultSummary(product.state, 'product');
   const growthResults = resultSummary(product.state, 'growth');
   const qualifiedResultScores = productResults.qualified + growthResults.qualified;
@@ -53,7 +56,7 @@ export function summarizePortfolioProduct(product: ReadinessProduct) {
   return {
     productEffort, growthEffort, effortTotal, effortSortValue, unresolvedScope, itemCount,
     designScore, designConfidence: designEntry?.confidence ?? 'Unrecorded', designStatus: designEntry?.status ?? 'not-started', designObservedAt, foundationsScore,
-    desktop, mobile, speedEffort, seoPass, seoFail, seoWarn, seoChecks, clicks, browserProxy,
+    desktop, mobile, speedEffort, seoPass, seoFail, seoWarn, seoChecks, clicks, browserProxy, workflow, target, currentWorkflow,
     productResults, growthResults, qualifiedResultScores,
   };
 }

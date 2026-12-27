@@ -109,3 +109,46 @@ test('malformed internal evidence cannot interrupt other products', () => {
     assert.deepEqual(Object.keys(snapshot.records), ['one']);
   }
 });
+
+test('reuse the production report once and accept only a scoped completion inside its window', async () => {
+  const { collectUsageEvidence } = await import('../lib/dashboard-backend/usage-evidence.mjs');
+  const product = { id: 'looptv', name: 'LoopTV', lifecycle: 'active', status: 'active' };
+  const to = Date.parse(end);
+  const event = { name: 'looptv.playback.sustained_30s', count: 3, last_seen: to - 1 };
+  for (const [patch, expected] of [[{}, 3], [{ sampled: true }], [{ source: 'local' }],
+    [{ events: [event, event] }], [{ events: [{ ...event, last_seen: to }] }],
+    [{ events: [{ ...event, name: 'looptv.cta.play' }] }], [{ events: [] }]]) {
+    let calls = 0;
+    const snapshot = await collectUsageEvidence({ projects: [product], credential: 'fixture', now: () => end,
+      fetcher: async url => {
+        calls++;
+        return { ok: true, json: async () => url.endsWith('/v1/apps')
+          ? { apps: [{ app: { id: 'app', name: 'LoopTV' }, environments: [{ name: 'production', id: 'prod' }] }] }
+          : { from: to - 30 * 86400000, to, sessions: 7, sampled: false, source: 'analytics-engine', events: [event], ...patch } };
+      } });
+    assert.equal(calls, 2);
+    assert.equal(snapshot.records.looptv.count, 7);
+    assert.equal(snapshot.workflows?.looptv?.count, expected);
+  }
+});
+
+test('dated gaps are never counts and are restricted to current projects and known fields', async () => {
+  const { mergeTargets, targetObservations } = await import('../lib/dashboard-backend/workflow-evidence.mjs');
+  const gap = { definition: 'Save completed', checked: end, scope: 'Local device only' };
+  const targets = mergeTargets({ one: gap }, { old: gap, one: { ...gap, checked: row.windowStart, extra: 1 }, bad: {} });
+  assert.deepEqual(targets.one, gap);
+  assert.equal(targets.bad, undefined);
+  const results = targetObservations(projects, targets);
+  assert.equal(results.length, 1);
+  assert.equal(qualifyObservation(results[0], end).measurement.state, 'missing');
+  assert.equal(results[0].value, null);
+});
+
+test('historical counts do not hide a dated measurement gap', () => {
+  const snapshot = imported(row);
+  snapshot.targets = { one: { definition: 'Current target', checked: end, scope: 'Device only' } };
+  const historical = { ...snapshot.workflows.one, start: '2020-01-01T00:00:00.000Z',
+    end: '2020-01-31T00:00:00.000Z', checked: '2020-01-31T00:00:00.000Z' };
+  snapshot.workflows.one = historical;
+  assert.deepEqual(usageObservations(projects, snapshot).slice(-2).map(x => x.value), [2, null]);
+});
