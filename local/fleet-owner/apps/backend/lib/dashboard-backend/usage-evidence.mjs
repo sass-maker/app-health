@@ -3,11 +3,31 @@ import { promisify } from 'node:util';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { mergeUsageSnapshots, usageTimestamp as iso } from './usage-evidence-core.mjs';
+import { workflowEvidence, mergeWorkflows, workflowObservations } from './workflow-evidence.mjs';
+import { importUsageExport as importAggregates, usageObservations as aggregateObservations, mergeUsageSnapshots, usageTimestamp as iso } from './usage-evidence-core.mjs';
 export * from './usage-evidence-core.mjs';
 const execFileAsync = promisify(execFile);
 
 export const defaultUsageEvidencePath = () => join(process.env.HOME, 'Library/Application Support/Fleet Ops/founder-control/app-health-usage.json');
+
+export function importUsageExport(bundle, projects) {
+  const snapshot = importAggregates(bundle, projects);
+  const workflows = {};
+  for (const id of Object.keys(snapshot.records)) {
+    const row = bundle.usage.records[id];
+    const outcome = workflowEvidence(row);
+    if (outcome) workflows[id] = outcome;
+    // A workflow-only import must not replace the product's separate audience
+    // report with a null browser count or an unrelated local-account count.
+    if (outcome && snapshot.records[id].source === 'app-health.browser-report'
+      && !['app-health.browser-report', 'App Health events'].includes(outcome.source)) delete snapshot.records[id];
+  }
+  return { ...snapshot, workflows };
+}
+
+export function usageObservations(projects, snapshot) {
+  return [...aggregateObservations(projects, snapshot), ...workflowObservations(projects, snapshot?.workflows)];
+}
 
 export function readUsageEvidence(path = defaultUsageEvidencePath()) {
   try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; }
@@ -16,7 +36,10 @@ export function readUsageEvidence(path = defaultUsageEvidencePath()) {
 // Persist aggregates only. No provider response, token, actor ID or URL query
 // is written to disk. Daily history makes comparisons reproducible.
 export function writeUsageEvidence(snapshot, path = defaultUsageEvidencePath()) {
-  snapshot = mergeUsageSnapshots(snapshot, readUsageEvidence(path));
+  const previous = readUsageEvidence(path);
+  snapshot = mergeUsageSnapshots(snapshot, previous);
+  const workflows = mergeWorkflows(previous?.workflows, snapshot.workflows);
+  if (Object.keys(workflows).length) snapshot.workflows = workflows;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomUUID()}.tmp`;
   const data = `${JSON.stringify(snapshot, null, 2)}\n`;
