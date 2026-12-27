@@ -20,9 +20,9 @@ export function importUsageExport(bundle, projects) {
     // A workflow-only import must not replace the product's separate audience
     // report with a null browser count or an unrelated local-account count.
     const source = row.evidence?.[0]?.source;
-    const browser = source == null
-      ? !['devices', 'users'].includes(row.proxy?.unit)
-      : ['app-health.browser-report', 'App Health events', 'App Health'].includes(source);
+    // An event-filtered report measures only browsers with that action.
+    const browser = !['devices', 'users'].includes(row.proxy?.unit)
+      && (source == null || source === 'app-health.browser-report' || source === 'App Health');
     if (snapshot.records[id].source === 'app-health.browser-report' && !browser) {
       delete snapshot.records[id];
     }

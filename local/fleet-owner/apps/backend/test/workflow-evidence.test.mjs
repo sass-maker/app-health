@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, unlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { importUsageExport, usageObservations, writeUsageEvidence, readUsageEvidence } from '../lib/dashboard-backend/usage-evidence.mjs';
+import { mergeUsageSnapshots, importUsageExport, usageObservations, writeUsageEvidence, readUsageEvidence } from '../lib/dashboard-backend/usage-evidence.mjs';
 import { qualifyObservation } from '../lib/dashboard-backend/measurement-contract.mjs';
 
 const projects = [{ id: 'one', lifecycle: 'active' }, { id: 'old', lifecycle: 'past' }];
@@ -32,7 +32,8 @@ test('workflow receipts remain unqualified and independent of audience and total
 });
 
 test('reject incomplete, invalid, unsupported and sampled receipt evidence', () => {
-  for (const patch of [{tracking:'missing'}, {sampled:true}, {evidence:[]},
+  for (const patch of [{tracking:'missing'}, {sampled:true}, {sampled:'true'}, {sampled:1},
+    {events:[{count:2,precision:'estimate'}]}, {evidence:[]},
     {windowEnd:'2026-10-30T00:00:00Z'}, {checkedAt:'2026-10-30T23:00:00Z'},
     {windowStart:'invalid'}, {checkedAt:'2100-01-01T00:00:00Z'}]) {
     assert.deepEqual(imported({...row,...patch}).workflows, {});
@@ -85,5 +86,26 @@ test('legacy audience records without provenance retain browser units only', () 
     for (const unit of ['devices','users']) {
       assert.deepEqual(imported({checkedAt:end, evidence, proxy:{count:1,unit}}).records, {});
     }
+  }
+});
+
+test('an event-filtered audience cannot shrink the full production report', () => {
+  for (const [count,actionEvents,sampled] of [[382,5,false],[1120,1,true]]) {
+    const audience = imported({...row, core:null, sampled, proxy:{unit:'browsers',count}, events:[{count:actionEvents}]});
+    const event = imported({...row, core:{...row.core,count:1}, proxy:{unit:'browsers',count:1},
+      events:[{count:1}], evidence:[{source:'App Health events'}]});
+    const merged = mergeUsageSnapshots(event, audience);
+    assert.deepEqual(merged.records.one, audience.records.one);
+    assert.deepEqual(usageObservations(projects, merged).map(x => x.value), [count,actionEvents,1]);
+  }
+});
+
+test('malformed internal evidence cannot interrupt other products', () => {
+  for (const evidence of [{},[null]]) {
+    const snapshot = importUsageExport({ kind:'portfolio-usage', schemaVersion:1,
+      usage:{ updatedAt:end, records:{one:row,'domain-inbox':{...row,evidence,proxy:{unit:'users',count:1}}} }
+    }, [...projects, {id:'domain-inbox',lifecycle:'active'}]);
+    assert.deepEqual(Object.keys(snapshot.workflows), ['one']);
+    assert.deepEqual(Object.keys(snapshot.records), ['one']);
   }
 });

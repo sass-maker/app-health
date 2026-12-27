@@ -15,7 +15,11 @@ const valid = row => row && clean(row.definition) && clean(row.source)
 // the total number of events, or promote a proxy to qualified human activity.
 export function workflowEvidence(row) {
   const core = row?.core;
-  if (row?.tracking !== 'partial' || row.sampled === true || core?.qualified !== false
+  if (row?.tracking !== 'partial' || core?.qualified !== false
+    || (Object.hasOwn(row, 'sampled') && row.sampled !== false)
+    || !Array.isArray(row.evidence)
+    || (row.events !== undefined && (!Array.isArray(row.events)
+      || row.events.some(event => !event || event.precision === 'estimate')))
     || core.precision !== 'lower_bound' || core.coverage !== 'partial') return null;
   const result = {
     definition: core.definition, count: core.count, source: row.evidence?.[0]?.source,
