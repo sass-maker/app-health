@@ -4,7 +4,7 @@ import { BrowserReportFilter, type BrowserSegmentFilter } from '@app-health/cont
 import { AnalyticsSegments } from './AnalyticsSegments.js';
 import { Conversions, SavedSegments } from './Conversions.js';
 import { Revenue } from './Revenue.js';
-import { useState, type ReactElement } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { Activity, ArrowRight, X } from 'lucide-react';
 import { AnalyticsReport, type AnalyticsReportProps } from './AnalyticsReport.js';
 import { useBrowserReport, useWorkspaceAnalytics } from './useAnalytics.js';
@@ -121,8 +121,28 @@ type AnalyticsResultsProps = Omit<AnalyticsReportProps, 'report'> & {
   detail: ReturnType<typeof useBrowserReport>;
 };
 
+let stagedReport = false;
+
 function AnalyticsResults(props: AnalyticsResultsProps): ReactElement {
   const { workspace, detail } = props;
+  useEffect(() => {
+    if (
+      stagedReport ||
+      detail.loading ||
+      detail.error ||
+      detail.report?.source !== 'analytics-engine' ||
+      !/^\/app\/?$/.test(location.pathname) ||
+      document.visibilityState !== 'visible'
+    )
+      return;
+    // Stage at most one rendered report per document. Never flush, fall back
+    // to immediate tracking, or include workspace, project or filter values.
+    try {
+      stagedReport = window.appHealth?.trackOnNextBatch?.('report.rendered') === true;
+    } catch {
+      // Optional analytics must not interrupt a rendered report.
+    }
+  }, [detail.loading, detail.error, detail.report]);
   return (
     <>
       {workspace.error || detail.error ? (
