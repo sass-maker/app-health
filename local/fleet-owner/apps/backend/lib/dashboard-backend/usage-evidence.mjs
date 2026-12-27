@@ -19,8 +19,12 @@ export function importUsageExport(bundle, projects) {
     if (outcome) workflows[id] = outcome;
     // A workflow-only import must not replace the product's separate audience
     // report with a null browser count or an unrelated local-account count.
-    if (outcome && snapshot.records[id].source === 'app-health.browser-report'
-      && !['app-health.browser-report', 'App Health events'].includes(outcome.source)) delete snapshot.records[id];
+    const source = row.evidence?.[0]?.source;
+    if (snapshot.records[id].source === 'app-health.browser-report'
+      && (source != null || Object.hasOwn(row, 'core'))
+      && !['app-health.browser-report', 'App Health events', 'App Health'].includes(source)) {
+      delete snapshot.records[id];
+    }
   }
   return { ...snapshot, workflows };
 }

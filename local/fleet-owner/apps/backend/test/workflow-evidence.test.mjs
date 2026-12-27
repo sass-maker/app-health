@@ -65,3 +65,12 @@ test('workflow-only import, browser refresh and replay preserve independent time
   assert.equal(saved.workflows.one.source, 'Local receipts');
   assert.deepEqual(usageObservations(projects, saved).map(x => x.value), [5,11,2]);
 });
+
+test('missing or rejected workflow counts cannot replace audience evidence', () => {
+  for (const core of [null, { ...row.core, count: 0 }, { ...row.core, qualified: true }]) {
+    const snapshot = imported({ ...row, core, evidence: [{ source: 'Local receipts' }] });
+    assert.deepEqual(snapshot.records, {});
+    assert.deepEqual(snapshot.workflows, {});
+    assert.equal(imported({ ...row, core }).records.one.count, 5);
+  }
+});
