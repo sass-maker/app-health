@@ -28,9 +28,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-it('ships under 4.5KB gzip and sends sanitized pageviews and explicit events without credentials', async () => {
+it('ships under 4.6KB gzip and sends sanitized pageviews and explicit events without credentials', async () => {
   // The bundled transactional identity authority adds no extra script request or CSP permission.
-  expect(gzipSync(source).length).toBeLessThanOrEqual(4500);
+  expect(gzipSync(source).length).toBeLessThanOrEqual(4600);
   api().page('/users/123?email=private@example.com#token');
   api().track('signup.completed');
   await api().flush();
@@ -337,4 +337,44 @@ it('tracks hash routes only when enabled and redacts route identifiers and secre
   api().stop();
   window.dispatchEvent(new Event('hashchange'));
   expect(window.appHealth).toBeUndefined();
+});
+
+it('uses spare capacity without scheduling a send or turning heartbeats into writes', async () => {
+  const tracker = api();
+  await tracker.flush();
+  vi.mocked(fetch).mockClear();
+  expect(tracker.trackOnNextBatch('bad name')).toBe(false);
+  expect(tracker.trackOnNextBatch('game_progressed')).toBe(true);
+  expect(tracker.trackOnNextBatch('duplicate')).toBe(false);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(fetch).not.toHaveBeenCalled();
+  await tracker.flush();
+  tracker.track('regular');
+  await tracker.flush();
+  const batches = vi
+    .mocked(fetch)
+    .mock.calls.map(([, init]) => BrowserBatchV1.parse(JSON.parse(String(init?.body))));
+  expect(batches.map((batch) => batch.events.map((event) => event.name))).toEqual([
+    [],
+    ['regular', 'game_progressed'],
+  ]);
+});
+it('does not split full batches or displace their original actions', async () => {
+  await vi.waitFor(() => expect(api().trackOnNextBatch('optional')).toBe(true));
+  for (let i = 0; i < 24; i++) api().track('regular');
+  await api().flush();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+  expect(body.events).toHaveLength(25);
+  expect(body.events.at(-1).name).toBe('regular');
+  expect(api().diagnostics().queued).toBe(0);
+});
+it('clears staged actions when excluded', async () => {
+  await vi.waitFor(() => expect(api().trackOnNextBatch('optional')).toBe(true));
+  api().ignore(true);
+  expect(api().trackOnNextBatch('ignored')).toBe(false);
+  api().ignore(false);
+  await api().flush();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)).events).toHaveLength(1);
 });

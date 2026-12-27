@@ -5,6 +5,28 @@
   const queue = [];
   const handoffs = [];
   let pending = null;
+  // One best-effort action. Never schedule, extend a visit or displace queued events.
+  let optionalAction;
+  function validName(name) {
+    return typeof name === 'string' && /^[a-z][a-z0-9_.:-]{0,63}$/.test(name);
+  }
+  function trackOnNextBatch(name) {
+    if (!enabled() || optionalAction || !validName(name)) return false;
+    const context = visitContext();
+    if (!context) return false;
+    optionalAction = {
+      session: context.session_id,
+      event: {
+        event_id: crypto.randomUUID(),
+        timestamp: Date.now(),
+        type: 'event',
+        path: safePath(location.href),
+        referrer: '',
+        name,
+      },
+    };
+    return true;
+  }
   let delivery;
   let request;
   let timer;
@@ -389,7 +411,16 @@
       queue.shift();
       events.push(event);
     }
-    return { attempts: 0, events, batch_id, context };
+    const result = { attempts: 0, events, batch_id, context };
+    if (events.length && optionalAction) {
+      const { session, event } = optionalAction;
+      optionalAction = undefined;
+      if (session === context.session_id && events.length < 25) {
+        events.push(event);
+        if (new Blob([body(result)]).size > 32768) events.pop();
+      }
+    }
+    return result;
   }
 
   function body(batch) {
@@ -545,7 +576,7 @@
       diagnostics.dropped++;
       return;
     }
-    if (typeof name !== 'string' || !/^[a-z][a-z0-9_.:-]{0,63}$/.test(name)) {
+    if (!validName(name)) {
       diagnostics.dropped++;
       return;
     }
@@ -607,6 +638,7 @@
     stopExtras = undefined;
     stopHooks?.();
     stopHooks = undefined;
+    optionalAction = undefined;
     queue.length = 0;
     handoffs.length = 0;
     pending = null;
@@ -675,6 +707,7 @@
   window.appHealth = {
     page,
     track,
+    trackOnNextBatch,
     flush,
     flushForNavigation: beacon,
     checkoutMetadata,
