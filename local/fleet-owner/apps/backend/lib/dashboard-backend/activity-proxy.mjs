@@ -20,7 +20,7 @@ function validTraffic(id, row) {
     && validWindow(row.start, row.end)
     && Number.isSafeInteger(row.visits) && row.visits > 0
     && Number.isSafeInteger(row.requests) && row.requests >= row.visits
-    && (row.grants == null || (id === 'high-signal' && Number.isSafeInteger(row.grants) && row.grants > 0));
+    && (row.grants == null || (id === 'high-signal' && Number.isSafeInteger(row.grants) && row.grants >= 0));
 }
 
 export function mergeEntryTraffic(previous, incoming) {
@@ -54,8 +54,9 @@ export function activityObservations(projects, snapshot) {
     const ledger = snapshot?.records?.[id];
     if (id !== 'fleet-social' || ledger?.source !== CLOUD_USAGE_SOURCES[id]
       || ledger.providerSource !== FLEET_SOCIAL_USAGE_PROVIDER || ledger.status !== 'empty'
+      || typeof ledger.window !== 'string' || (Object.hasOwn(ledger, 'sampled') && ledger.sampled !== false)
       || ledger.count !== null || ledger.actionEvents !== null || ledger.unit !== 'users') continue;
-    const bounds = String(ledger.window).split(' to ');
+    const bounds = ledger.window.split(' to ');
     if (bounds.length !== 2 || bounds[1] !== ledger.observedAt || !validWindow(...bounds)) continue;
     readings.push({ ...base, label: 'Fleet Social workflow ledger', value: 0, unit: 'retained rows',
       observedAt: ledger.observedAt, window: ledger.window,

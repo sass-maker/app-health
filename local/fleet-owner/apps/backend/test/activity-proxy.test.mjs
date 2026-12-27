@@ -15,7 +15,7 @@ test('only a verified empty ledger provides zero retained rows, never zero accou
   const rows = usageObservations(projects,{records:{'fleet-social':ledger}}).filter(x=>x.projectId==='fleet-social');
   assert.deepEqual(rows.map(x=>x.value),[null,null,0]);
   assert.equal(rows[2].unit,'retained rows');
-  for(const patch of [{status:'failed'},{status:'retained'},{source:'other'},{providerSource:null},{count:0},{actionEvents:1},{observedAt:start},{window:'invalid'}]){
+  for(const patch of [{status:'failed'},{status:'retained'},{source:'other'},{providerSource:null},{count:0},{actionEvents:1},{observedAt:start},{window:'invalid'},{window:[ledger.window]},{sampled:true},{sampled:'false'}]){
     assert.deepEqual(activityObservations(projects,{records:{'fleet-social':{...ledger,...patch}}}),[]);
   }
 });
@@ -35,4 +35,9 @@ test('scope, identity, invalid window and malformed readings fail closed', () =>
   for(const patch of [{scope:'all'},{source:'other'},{projectId:'linkedin-insights'},{start:end},{visits:0},{requests:2},{grants:-1},{visits:1.25}]){
     assert.deepEqual(mergeEntryTraffic({}, {'high-signal':{...traffic,...patch}}),{});
   }
+});
+
+test('zero sampled grants do not discard entry traffic or imply no successful access', () => {
+  const entryTraffic=mergeEntryTraffic(null,{'high-signal':{...traffic,grants:0}});
+  assert.deepEqual(activityObservations(projects,{entryTraffic}).map(row=>row.value),[40]);
 });
