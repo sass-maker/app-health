@@ -4,6 +4,8 @@ import {
   type BrowserReport as BrowserReportData,
 } from '@app-health/contracts';
 
+import { observedAction } from './observed-actions.js';
+
 export interface PortfolioUsageProject {
   appId: string;
   environmentId: string;
@@ -41,8 +43,8 @@ interface PortfolioUsageRecord {
     definition: string;
     lastUsedAt: string | null;
     qualified: false;
-    precision: 'unknown';
-    coverage: 'unknown';
+    precision: 'unknown' | 'lower_bound';
+    coverage: 'unknown' | 'partial';
   };
   tracking: 'partial' | 'missing';
   evidence: Array<{ source: string; date: string; note: string }>;
@@ -248,7 +250,7 @@ function reportRecord(
     windowEnd: window.windowEnd,
     checkedAt,
     proxy: { count: proxy.count, unit: proxy.unit, precision: proxy.precision },
-    core: {
+    core: (usable ? observedAction(product.catalog_id, report) : null) ?? {
       count: null,
       definition: CORE_UNQUALIFIED,
       lastUsedAt: null,
