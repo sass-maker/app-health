@@ -421,3 +421,19 @@ it('rejects sampled, ambiguous, stale and cross-product claims', async () => {
   expect(observedAction('posttrainllm', { ...r, sampled: true, events: [e] })).toBeNull();
   expect(observedAction('posttrainllm', { ...r, source: 'local', events: [e] })).toBeNull();
 });
+
+it('accepts only the mapped production detail and report events', async () => {
+  const { observedAction } = await import('../src/lib/observed-actions.js');
+  const r = browserReport();
+  for (const [id, name] of [
+    ['saas-maker', 'project_detail_viewed'],
+    ['app-health', 'report.rendered'],
+  ] as const) {
+    const events = [{ name, count: 1, last_seen: r.from }];
+    expect(observedAction(id, { ...r, events })?.count).toBe(1);
+    expect(observedAction(id, { ...r, events, sampled: true })).toBeNull();
+    expect(
+      observedAction(id, { ...r, events: [{ ...events[0]!, name: 'dashboard_opened' }] }),
+    ).toBeNull();
+  }
+});

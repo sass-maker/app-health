@@ -3,6 +3,7 @@ import { workflowEvidence } from './workflow-evidence.mjs';
 // The same production events as the App Health web export. Do not turn
 // omitted top events, samples or start clicks into completed actions.
 export const actions = new Map([
+  ['saas-maker', ['project_detail_viewed', 'Current project details rendered']],
   ['app-health', ['report.rendered', 'Analytics reports rendered (first per document)']],
   ['posttrainllm', ['cook_completed', 'Kitchen runs completed after an optimizer step']],
   ['techdata', ['food.recipe_lookup_succeeded', 'Successful recipe lookups']],
