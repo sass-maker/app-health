@@ -74,3 +74,16 @@ test('missing or rejected workflow counts cannot replace audience evidence', () 
     assert.equal(imported({ ...row, core }).records.one.count, 5);
   }
 });
+
+test('legacy audience records without provenance retain browser units only', () => {
+  for (const evidence of [[], undefined]) {
+    for (const unit of ['sessions','browsers']) {
+      const snapshot = imported({...row, evidence, core:null, proxy:{count:5,unit}});
+      assert.equal(snapshot.records.one.count, 5);
+      assert.deepEqual(snapshot.workflows, {});
+    }
+    for (const unit of ['devices','users']) {
+      assert.deepEqual(imported({checkedAt:end, evidence, proxy:{count:1,unit}}).records, {});
+    }
+  }
+});
