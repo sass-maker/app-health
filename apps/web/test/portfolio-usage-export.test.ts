@@ -377,3 +377,47 @@ it('stamps each record after its delayed report and stamps the export at complet
     new Date(record.checkedAt).getTime(),
   );
 });
+
+it('uses a scoped completion receipt without qualifying owner use or fetching again', async () => {
+  const report = browserReport();
+  report.events[0].name = 'cook_completed';
+  const fetcher = vi.fn(async () => Response.json(report));
+  const result = await createPortfolioUsageExport({
+    ownerToken: '',
+    products: [{ ...products[0]!, catalog_id: 'posttrainllm' }],
+    projects,
+    signal: new AbortController().signal,
+    now: () => report.to,
+    fetcher,
+  });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(result.usage.records.posttrainllm?.core).toMatchObject({
+    count: 3,
+    qualified: false,
+    coverage: 'partial',
+    precision: 'lower_bound',
+    lastUsedAt: new Date(report.events[0].last_seen).toISOString(),
+  });
+});
+
+it('rejects sampled, ambiguous, stale and cross-product claims', async () => {
+  const { observedAction } = await import('../src/lib/observed-actions.js');
+  const r = browserReport();
+  const e = { name: 'cook_completed', count: 1, last_seen: r.from };
+  const read = (events: typeof r.events) => observedAction('posttrainllm', { ...r, events });
+  expect(read([e])?.count).toBe(1);
+  for (const events of [
+    [],
+    [e, e],
+    [{ ...e, name: 'cook_started' }],
+    [{ ...e, count: 0 }],
+    [{ ...e, count: 1.1 }],
+    [{ ...e, last_seen: r.to }],
+    [{ ...e, last_seen: r.from - 1 }],
+  ]) {
+    expect(read(events)).toBeNull();
+  }
+  expect(observedAction('techdata', { ...r, events: [e] })).toBeNull();
+  expect(observedAction('posttrainllm', { ...r, sampled: true, events: [e] })).toBeNull();
+  expect(observedAction('posttrainllm', { ...r, source: 'local', events: [e] })).toBeNull();
+});
