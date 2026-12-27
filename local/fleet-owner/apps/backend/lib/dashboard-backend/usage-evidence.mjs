@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { activityObservations, mergeEntryTraffic } from './activity-proxy.mjs';
 import { workflowEvidence, mergeWorkflows, workflowObservations } from './workflow-evidence.mjs';
 import { importUsageExport as importAggregates, usageObservations as aggregateObservations, mergeUsageSnapshots, usageTimestamp as iso } from './usage-evidence-core.mjs';
 export * from './usage-evidence-core.mjs';
@@ -31,7 +32,7 @@ export function importUsageExport(bundle, projects) {
 }
 
 export function usageObservations(projects, snapshot) {
-  return [...aggregateObservations(projects, snapshot), ...workflowObservations(projects, snapshot?.workflows)];
+  return [...aggregateObservations(projects, snapshot), ...workflowObservations(projects, snapshot?.workflows), ...activityObservations(projects, snapshot)];
 }
 
 export function readUsageEvidence(path = defaultUsageEvidencePath()) {
@@ -43,6 +44,9 @@ export function readUsageEvidence(path = defaultUsageEvidencePath()) {
 export function writeUsageEvidence(snapshot, path = defaultUsageEvidencePath()) {
   const previous = readUsageEvidence(path);
   snapshot = mergeUsageSnapshots(snapshot, previous);
+  const entryTraffic = mergeEntryTraffic(previous?.entryTraffic, snapshot.entryTraffic);
+  if (Object.keys(entryTraffic).length) snapshot.entryTraffic = entryTraffic;
+  else delete snapshot.entryTraffic;
   const workflows = mergeWorkflows(previous?.workflows, snapshot.workflows);
   if (Object.keys(workflows).length) snapshot.workflows = workflows;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });

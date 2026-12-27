@@ -118,3 +118,17 @@ it('requires both current device cohorts and five samples before calling lab per
   row.audience = 'internal';
   expect(externalPerformanceQuality(row).state).toBe('internal');
 });
+
+it('prefers current audience and uses a dated activity proxy only for missing or stale audience', () => {
+  const row = product();
+  const stamped = (state: 'current' | 'stale') => ({ state, cadence: 'daily', maximumAgeDays: 1, freshUntil: null });
+  row.evidence = [
+    { id: 'monthly-local-proxy', source: 'fleet-social.aggregate-ledger', projectId: row.id, label: 'Account proxy', unit: 'users', value: null, observedAt: null, qualification: 'unknown' },
+    { id: 'monthly-activity-proxy', source: 'usage', projectId: row.id, label: 'Workflow ledger', unit: 'retained rows', value: 0, observedAt: '2026-10-29T00:00:00Z', qualification: 'proxy', measurement: stamped('current') },
+  ];
+  expect(observationText(summarizePortfolioProduct(row).browserProxy)).toBe('0 retained rows');
+  row.evidence[0] = { ...row.evidence[0]!, value: 7, measurement: stamped('current') };
+  expect(summarizePortfolioProduct(row).browserProxy?.value).toBe(7);
+  row.evidence[0].measurement = stamped('stale');
+  expect(summarizePortfolioProduct(row).browserProxy?.value).toBe(0);
+});
