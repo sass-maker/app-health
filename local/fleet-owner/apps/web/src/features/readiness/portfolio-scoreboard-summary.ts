@@ -42,7 +42,10 @@ export function summarizePortfolioProduct(product: ReadinessProduct) {
   const seoFail = evidence(row => row.source === 'seoAudit' && row.id.startsWith('seoAudit:fail:') && sameSeoSurface(row));
   const clicks = evidence(row => row.source === 'search' && row.id.startsWith('search:clicks'));
   const localProxy = product.evidence.find(row => row.id === 'monthly-local-proxy') ?? null;
-  const browserProxy = localProxy ?? evidence(row => row.id === 'monthly-browser-proxy' && row.source === 'app-health.browser-report');
+  const audience = localProxy ?? evidence(row => row.id === 'monthly-browser-proxy' && row.source === 'app-health.browser-report');
+  const activity = evidence(row => row.id === 'monthly-activity-proxy' && row.source === 'usage');
+  const browserProxy = activity?.measurement?.state === 'current' && audience?.measurement?.state !== 'current'
+    ? activity : audience ?? activity;
   const productResults = resultSummary(product.state, 'product');
   const growthResults = resultSummary(product.state, 'growth');
   const qualifiedResultScores = productResults.qualified + growthResults.qualified;
