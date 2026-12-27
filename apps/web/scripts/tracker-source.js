@@ -7,11 +7,29 @@
   let pending = null;
   // One best-effort action. Never schedule, extend a visit or displace queued events.
   let optionalAction;
+  // A marked SPA visit stays excluded even if the router removes the marker.
+  // Never change ordinary pageviews, explicit events or immutable retry batches.
+  let excluded;
+  function excludeOptional() {
+    try {
+      const params = new URL(location.href).searchParams;
+      excluded ||=
+        navigator.webdriver ||
+        /headless|bot|crawl|spider|lighthouse|phantom|webpagetest/i.test(navigator.userAgent) ||
+        params.has('fleet_qa') ||
+        params.has('fleet_internal');
+    } catch {
+      excluded = true;
+    }
+    if (excluded) optionalAction = undefined;
+    return excluded;
+  }
+  excludeOptional();
   function validName(name) {
     return typeof name === 'string' && /^[a-z][a-z0-9_.:-]{0,63}$/.test(name);
   }
   function trackOnNextBatch(name) {
-    if (!enabled() || optionalAction || !validName(name)) return false;
+    if (excludeOptional() || !enabled() || optionalAction || !validName(name)) return false;
     const context = visitContext();
     if (!context) return false;
     optionalAction = {
@@ -412,7 +430,7 @@
       events.push(event);
     }
     const result = { attempts: 0, events, batch_id, context };
-    if (events.length && optionalAction) {
+    if (events.length && optionalAction && !excludeOptional()) {
       const { session, event } = optionalAction;
       optionalAction = undefined;
       if (session === context.session_id && events.length < 25) {
@@ -583,6 +601,7 @@
     emit('event', name, location.href, properties && { ...properties }, value);
   }
   function navigation() {
+    excludeOptional();
     if (navigationPath() !== lastPath) page();
   }
   function navigationPath() {
