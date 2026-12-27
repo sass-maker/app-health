@@ -1,10 +1,15 @@
 import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { BrowserBatchV1 } from '@app-health/contracts';
 import type { AppHealthTracker } from '../public/tracker.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const api = (): AppHealthTracker => window.appHealth!;
-const source = readFileSync('public/tracker.js', 'utf8');
+const source = readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), '../public/tracker.js'),
+  'utf8',
+);
 let originalPush: History['pushState'];
 beforeEach(async () => {
   vi.resetModules();
@@ -377,4 +382,60 @@ it('clears staged actions when excluded', async () => {
   await api().flush();
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)).events).toHaveLength(1);
+});
+
+it('keeps optional actions stable on retries and drops them across sessions', async () => {
+  await api().flush();
+  const send = vi.mocked(fetch);
+  send.mockClear().mockResolvedValueOnce({ ok: false, status: 503 } as Response);
+  expect(api().trackOnNextBatch('completed')).toBe(true);
+  api().track('normal');
+  await api().flush();
+  await api().flush();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[0][1]?.body).toBe(send.mock.calls[1][1]?.body);
+  expect(String(send.mock.calls[0][1]?.body)).toContain('completed');
+  expect(api().trackOnNextBatch('old_session')).toBe(true);
+  vi.setSystemTime(Date.now() + 1800001);
+  api().page();
+  await api().flush();
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(String(send.mock.calls[2][1]?.body)).not.toContain('old_session');
+});
+it('does not submit a standalone beacon or duplicate a navigation handoff', async () => {
+  await api().flush();
+  const beacon = vi.fn().mockReturnValue(true);
+  vi.stubGlobal('navigator', { sendBeacon: beacon });
+  expect(api().trackOnNextBatch('completed')).toBe(true);
+  await api().flushForNavigation!();
+  expect(beacon).not.toHaveBeenCalled();
+  api().track('normal');
+  await api().flushForNavigation!();
+  await api().flushForNavigation!();
+  expect(beacon).toHaveBeenCalledTimes(1);
+});
+it('drops the optional action when the original UTF-8 payload nearly fills the byte limit', async () => {
+  await api().flush();
+  const send = vi.mocked(fetch);
+  const pack = (tail: string) => {
+    const props = Object.fromEntries(
+      Array.from({ length: 19 }, (_, i) => ['item_' + i, '🌍'.repeat(100)]),
+    );
+    for (let i = 0; i < 4; i++) api().track('normal', { ...props, tail });
+  };
+  pack('');
+  await api().flush();
+  const remaining = 32768 - Buffer.byteLength(String(send.mock.calls[1][1]?.body));
+  expect(remaining).toBeGreaterThan(0);
+  const tail = '🌍'.repeat(Math.floor(remaining / 16));
+  expect(tail.length).toBeLessThanOrEqual(200);
+  expect(api().trackOnNextBatch('optional')).toBe(true);
+  pack(tail);
+  await api().flush();
+  expect(send).toHaveBeenCalledTimes(3);
+  const body = String(send.mock.calls[2][1]?.body);
+  expect(Buffer.byteLength(body)).toBeGreaterThan(32750);
+  expect(Buffer.byteLength(body)).toBeLessThanOrEqual(32768);
+  expect(BrowserBatchV1.parse(JSON.parse(body)).events).toHaveLength(4);
+  expect(api().diagnostics().queued).toBe(0);
 });
