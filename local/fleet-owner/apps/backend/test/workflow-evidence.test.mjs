@@ -152,3 +152,14 @@ test('historical counts do not hide a dated measurement gap', () => {
   snapshot.workflows.one = historical;
   assert.deepEqual(usageObservations(projects, snapshot).slice(-2).map(x => x.value), [2, null]);
 });
+
+test('Paths accepts research notes opened from Explore only', async () => {
+  const { primaryReceipt } = await import('../lib/dashboard-backend/primary-actions.mjs');
+  const to = Date.parse(end);
+  const report = { source: 'analytics-engine', sampled: false, from: to - 30 * 86400000, to };
+  const read = (name) => primaryReceipt('what-it-takes-to-win', { ...report, events: [{ name, count: 3, last_seen: to - 1 }] }, end);
+  assert.equal(read('archive_research_opened').definition, 'Research notes opened from Explore');
+  assert.equal(read('archive_research_opened').count, 3);
+  assert.equal(read('archive_opened'), null);
+  assert.equal(read('evidence_room_opened'), null);
+});

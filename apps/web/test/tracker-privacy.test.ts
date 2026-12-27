@@ -311,3 +311,67 @@ it('settles concurrent flush callers when consent revocation aborts the shared f
   expect(api().diagnostics().queued).toBe(0);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it.each([
+  ['ordinary', '', false, 'Mozilla/5.0', true],
+  ['initial QA', '?fleet_qa=1', false, '', false],
+  ['initial internal', '?fleet_internal', false, '', false],
+  ['encoded QA', '?fleet_%71a=0&fleet_qa=1', false, '', false],
+  ['WebDriver', '', true, 'Mozilla/5.0', false],
+  ['headless', '', false, 'HeadlessChrome/139', false],
+  ['audit', '', false, 'Chrome-Lighthouse', false],
+  ['bot', '', false, 'Googlebot/2.1', false],
+])(
+  'keeps regular traffic unchanged on %s visits',
+  async (_, marker, webdriver, userAgent, expected) => {
+    const beacon = vi.fn();
+    vi.stubGlobal('navigator', { sendBeacon: beacon, webdriver, userAgent });
+    history.replaceState({}, '', '/landing' + marker);
+    await install({ identity: 'session' });
+    history.replaceState({}, '', '/landing');
+    expect(api().trackOnNextBatch('optional')).toBe(expected);
+    api().track('regular');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(beacon).not.toHaveBeenCalled();
+    expect(batches()[0]?.events.map((e) => e.name ?? e.type)).toEqual(
+      expected ? ['pageview', 'regular', 'optional'] : ['pageview', 'regular'],
+    );
+  },
+);
+
+it.each(['pushState', 'replaceState'] as const)(
+  'drops staged actions after a query-only %s marker',
+  async (method) => {
+    await install({ identity: 'session' });
+    expect(api().trackOnNextBatch('before_marker')).toBe(true);
+    history[method]({}, '', '/landing?fleet_internal=1');
+    history.replaceState({}, '', '/landing');
+    expect(api().trackOnNextBatch('after_marker')).toBe(false);
+    await api().flush();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(batches()[0]?.events.map((e) => e.type)).toEqual(['pageview']);
+  },
+);
+
+it('checks current automation signals at staging and dispatch', async () => {
+  await install({ identity: 'session' });
+  expect(api().trackOnNextBatch('before')).toBe(true);
+  vi.stubGlobal('navigator', { webdriver: true });
+  await api().flush();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(batches()[0]?.events.map((e) => e.type)).toEqual(['pageview']);
+  expect(api().trackOnNextBatch('after')).toBe(false);
+});
+
+it('checks URL markers even when a router bypasses the history wrappers', async () => {
+  const replace = history.replaceState.bind(history);
+  await install({ identity: 'session' });
+  replace({}, '', '/landing?fleet_internal');
+  expect(api().trackOnNextBatch('internal')).toBe(false);
+  replace({}, '', '/landing');
+  expect(api().trackOnNextBatch('after')).toBe(false);
+  await api().flush();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(batches()[0]?.events.map((e) => e.type)).toEqual(['pageview']);
+});

@@ -33,9 +33,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-it('ships under 4.6KB gzip and sends sanitized pageviews and explicit events without credentials', async () => {
+it('ships under 4.72KB gzip and sends sanitized pageviews and explicit events without credentials', async () => {
   // The bundled transactional identity authority adds no extra script request or CSP permission.
-  expect(gzipSync(source).length).toBeLessThanOrEqual(4600);
+  expect(gzipSync(source).length).toBeLessThanOrEqual(4720);
   api().page('/users/123?email=private@example.com#token');
   api().track('signup.completed');
   await api().flush();

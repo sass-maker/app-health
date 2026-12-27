@@ -426,6 +426,7 @@ it('accepts only the mapped production detail and report events', async () => {
   const { observedAction } = await import('../src/lib/observed-actions.js');
   const r = browserReport();
   for (const [id, name] of [
+    ['what-it-takes-to-win', 'archive_research_opened'],
     ['knowledge-base', 'search.results_rendered'],
     ['saas-maker', 'project_detail_viewed'],
     ['app-health', 'report.rendered'],

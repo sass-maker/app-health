@@ -1,6 +1,7 @@
 // Only completed actions with a known producer. Never infer a completion
 // from a start, reach, or generic CTA. Event names are scoped by catalog ID.
 const actions = new Map([
+  ['what-it-takes-to-win', ['archive_research_opened', 'Research notes opened from Explore']],
   ['knowledge-base', ['search.results_rendered', 'Nonempty search results displayed']],
   ['saas-maker', ['project_detail_viewed', 'Current project details rendered']],
   ['app-health', ['report.rendered', 'Analytics reports rendered (first per document)']],
