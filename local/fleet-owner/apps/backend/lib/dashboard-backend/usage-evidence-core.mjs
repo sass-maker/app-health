@@ -198,7 +198,7 @@ export function importUsageExport(bundle, projects) {
     const observedAt = iso(row.checkedAt);
     if (!observedAt) continue;
     records[project.id] = {
-      source: INTERNAL_SOURCES[project.id] && row.evidence?.some(e => e.source === INTERNAL_SOURCES[project.id]) ? INTERNAL_SOURCES[project.id] : 'app-health.browser-report',
+      source: INTERNAL_SOURCES[project.id] && Array.isArray(row.evidence) && row.evidence.some(e => e?.source === INTERNAL_SOURCES[project.id]) ? INTERNAL_SOURCES[project.id] : 'app-health.browser-report',
       count: row.tracking !== 'missing' && usageUnit(row.proxy?.unit) ? number(row.proxy?.count) : null, unit: usageUnit(row.proxy?.unit),
       actionEvents: row.tracking === 'missing' ? null : eventCount(row.events),
       observedAt, window: `${iso(row.windowStart) ?? '?'} to ${iso(row.windowEnd) ?? '?'}`,
