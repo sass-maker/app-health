@@ -1,12 +1,18 @@
+import { qualifyObservation } from './measurement-contract.mjs';
+import { primaryReceipt } from './primary-actions.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { activityObservations, mergeEntryTraffic } from './activity-proxy.mjs';
-import { workflowEvidence, mergeWorkflows, workflowObservations } from './workflow-evidence.mjs';
-import { importUsageExport as importAggregates, usageObservations as aggregateObservations, mergeUsageSnapshots, usageTimestamp as iso } from './usage-evidence-core.mjs';
+import { workflowEvidence, mergeWorkflows, workflowObservations, mergeTargets, targetObservations } from './workflow-evidence.mjs';
+import { collectUsageEvidence as collectReports, importUsageExport as importAggregates, usageObservations as aggregateObservations, mergeUsageSnapshots, usageTimestamp as iso } from './usage-evidence-core.mjs';
 export * from './usage-evidence-core.mjs';
+export function collectUsageEvidence(options) {
+  return collectReports({ ...options, extractReceipt: primaryReceipt });
+}
+
 const execFileAsync = promisify(execFile);
 
 export const defaultUsageEvidencePath = () => join(process.env.HOME, 'Library/Application Support/Fleet Ops/founder-control/app-health-usage.json');
@@ -32,7 +38,10 @@ export function importUsageExport(bundle, projects) {
 }
 
 export function usageObservations(projects, snapshot) {
-  return [...aggregateObservations(projects, snapshot), ...workflowObservations(projects, snapshot?.workflows), ...activityObservations(projects, snapshot)];
+  const receipts = workflowObservations(projects, snapshot?.workflows);
+  const measured = new Set(receipts.filter(row => qualifyObservation(row).measurement.state === 'current').map(row => row.projectId));
+  const gaps = targetObservations(projects, snapshot?.targets).filter(row => !measured.has(row.projectId));
+  return [...aggregateObservations(projects, snapshot), ...receipts, ...activityObservations(projects, snapshot), ...gaps];
 }
 
 export function readUsageEvidence(path = defaultUsageEvidencePath()) {
@@ -47,6 +56,9 @@ export function writeUsageEvidence(snapshot, path = defaultUsageEvidencePath()) 
   const entryTraffic = mergeEntryTraffic(previous?.entryTraffic, snapshot.entryTraffic);
   if (Object.keys(entryTraffic).length) snapshot.entryTraffic = entryTraffic;
   else delete snapshot.entryTraffic;
+  const targets = mergeTargets(previous?.targets, snapshot.targets);
+  if (Object.keys(targets).length) snapshot.targets = targets;
+  else delete snapshot.targets;
   const workflows = mergeWorkflows(previous?.workflows, snapshot.workflows);
   if (Object.keys(workflows).length) snapshot.workflows = workflows;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });

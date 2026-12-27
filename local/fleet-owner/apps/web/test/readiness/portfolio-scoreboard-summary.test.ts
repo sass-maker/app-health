@@ -132,3 +132,19 @@ it('prefers current audience and uses a dated activity proxy only for missing or
   row.evidence[0].measurement = stamped('stale');
   expect(summarizePortfolioProduct(row).browserProxy?.value).toBe(0);
 });
+
+it('separates primary actions from activity and excludes stale counts', () => {
+  const row = product();
+  row.evidence = [{ id: 'monthly-workflow-receipts', projectId: row.id, source: 'usage',
+    value: 3, label: 'Completed runs', qualification: 'proxy', unit: 'events', observedAt: null,
+    measurement: { state: 'current', cadence: 'daily', maximumAgeDays: 1, freshUntil: null } }];
+  expect(summarizePortfolioProduct(row).currentWorkflow?.value).toBe(3);
+  expect(summarizePortfolioProduct(row).browserProxy).toBeNull();
+  row.evidence[0]!.measurement!.state = 'stale';
+  expect(summarizePortfolioProduct(row).currentWorkflow).toBeNull();
+  expect(summarizePortfolioProduct(row).workflow?.value).toBe(3);
+  row.evidence[0]!.id = 'primary-action-target';
+  row.evidence[0]!.value = null;
+  expect(summarizePortfolioProduct(row).target?.label).toBe('Completed runs');
+  expect(summarizePortfolioProduct(row).currentWorkflow).toBeNull();
+});
