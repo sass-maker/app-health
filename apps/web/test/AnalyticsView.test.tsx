@@ -32,7 +32,7 @@ const report = {
   events: [{ name: 'signup.completed', count: 3, last_seen: 500 }],
   sessions: 2,
 };
-function install() {
+function install(source = 'local') {
   const mock = vi.fn(async (url: string) => {
     if (url.startsWith('/v1/analytics/traffic-quality'))
       return Response.json({
@@ -45,7 +45,7 @@ function install() {
         qa_internal: 'not_separately_identified',
         bots: { status: 'unknown', reason: 'local' },
       });
-    return Response.json(url.startsWith('/v1/analytics/report') ? report : summary);
+    return Response.json(url.startsWith('/v1/analytics/report') ? { ...report, source } : summary);
   });
   vi.stubGlobal('fetch', mock);
   return mock;
@@ -310,4 +310,37 @@ it('keeps traffic quality specific to one selected project', async () => {
   expect(fetch.mock.calls.some(([url]) => url.startsWith('/v1/analytics/traffic-quality'))).toBe(
     false,
   );
+});
+
+it('stages one rendered production report per document without extra requests', async () => {
+  history.replaceState(null, '', '/app?project=private');
+  const trackOnNextBatch = vi.fn(() => true);
+  const track = vi.fn();
+  const flush = vi.fn();
+  vi.stubGlobal('appHealth', { trackOnNextBatch, track, flush });
+  const view = (
+    <AnalyticsView
+      project={project}
+      projects={[project]}
+      ownerToken="owner"
+      onSelect={vi.fn()}
+      onInstall={vi.fn()}
+    />
+  );
+  install();
+  const local = render(view);
+  await screen.findByText('/pricing');
+  expect(trackOnNextBatch).not.toHaveBeenCalled();
+  local.unmount();
+  const requests = install('analytics-engine');
+  const first = render(view);
+  await screen.findByText('/pricing');
+  await waitFor(() => expect(trackOnNextBatch).toHaveBeenCalledTimes(1));
+  expect(requests).toHaveBeenCalledTimes(3);
+  first.unmount();
+  render(view);
+  await screen.findByText('/pricing');
+  expect(trackOnNextBatch.mock.calls).toEqual([['report.rendered']]);
+  expect(track).not.toHaveBeenCalled();
+  expect(flush).not.toHaveBeenCalled();
 });

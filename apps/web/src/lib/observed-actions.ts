@@ -1,6 +1,7 @@
 // Only completed actions with a known producer. Never infer a completion
 // from a start, reach, or generic CTA. Event names are scoped by catalog ID.
 const actions = new Map([
+  ['app-health', ['report.rendered', 'Analytics reports rendered (first per document)']],
   ['posttrainllm', ['cook_completed', 'Kitchen runs completed after an optimizer step']],
   ['techdata', ['food.recipe_lookup_succeeded', 'Successful recipe lookups']],
   ['nutrition-formula-engine', ['formula_checked', 'Completed formula checks']],
