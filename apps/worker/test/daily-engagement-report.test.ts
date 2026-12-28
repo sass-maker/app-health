@@ -1480,6 +1480,7 @@ describe('composeDailyEngagementReport', () => {
           {
             app_id: 'app-000',
             name: 'cta.click',
+            identified: 1,
             count: 3,
             unique_browsers: 1,
             sample_interval: 1,
@@ -1619,6 +1620,7 @@ describe('composeDailyEngagementReport', () => {
               {
                 app_id: 'app-000',
                 name: 'download_opened',
+                identified: 1,
                 count: 2,
                 unique_browsers: 1,
                 sample_interval: 1,
@@ -1770,15 +1772,20 @@ it('separates product receipts from intent in one event read alongside visitors 
   products[1].catalog_id = 'live';
   const name = 'looptv.playback.sustained_30s';
   const intent = 'looptv.cta.start_watching';
-  const event = { app_id: 'app-000', name, count: 2, unique_browsers: 1, sample_interval: 1 };
+  const event = {
+    app_id: 'app-000',
+    identified: 1,
+    name,
+    count: 2,
+    unique_browsers: 1,
+    sample_interval: 1,
+  };
   for (const rows of [
     [event],
     [],
     [event, event],
     [{ ...event, sample_interval: 2 }],
-    [{ ...event, count: 0 }],
-    [{ ...event, count: 1.6 }],
-    [{ ...event, sample_interval: 0 }],
+
     [{ ...event, app_id: 'app-001' }],
   ]) {
     const reads: string[] = [];
@@ -1807,4 +1814,72 @@ it('separates product receipts from intent in one event read alongside visitors 
     );
     expect(dailyEngagementClientPayload(report, true, true, true, true)).toEqual(report);
   }
+});
+
+it('includes session-only receipts while preserving visitor-only CTAs even when the names overlap', async () => {
+  const products = catalog(1);
+  products[0].catalog_id = 'techdata';
+  const name = 'food.recipe_lookup_succeeded';
+  const sqlDb = new DatabaseSync(':memory:');
+  try {
+    sqlDb.exec(
+      'CREATE TABLE app_health_browser_v1(index1,blob1,blob2,blob3,blob5,blob8,double2,_sample_interval)',
+    );
+    const add = sqlDb.prepare(
+      "INSERT INTO app_health_browser_v1 VALUES ('ws-1','app-000',?,'event',?,?,?,1)",
+    );
+    for (const visitor of ['', '', 'visitor']) add.run('env-000', name, visitor, FROM);
+    add.run('env-000', name, '', TO);
+    add.run('not-production', name, '', FROM);
+    const report = await composeDailyEngagementReport({
+      db: new MockDatabase(products, []),
+      workspaceId: 'ws-1',
+      date: DAY,
+      now: NOW,
+      ctaEventNamesByCatalogId: { techdata: [name] },
+      query: async (sql) => (sql.includes('AS name') ? sqlDb.prepare(sql).all() : []),
+    });
+    expect(report.products[0].primary_action).toEqual({ name, count: 3 });
+    expect(report.products[0].cta_events).toEqual([
+      { name, count: 1, unique_browsers: 1, estimated: false },
+    ]);
+  } finally {
+    sqlDb.close();
+  }
+});
+
+it.each([
+  { count: true },
+  { sample_interval: true },
+  { count: 1.6 },
+  { count: 0 },
+  { sample_interval: 0 },
+  { identified: 2 },
+])('rejects malformed event aggregates %j', async (invalid) => {
+  const products = catalog(1);
+  products[0].catalog_id = 'looptv';
+  const name = 'looptv.playback.sustained_30s';
+  const report = await composeDailyEngagementReport({
+    db: new MockDatabase(products, []),
+    workspaceId: 'ws-1',
+    date: DAY,
+    now: NOW,
+    ctaEventNamesByCatalogId: { looptv: [name] },
+    query: async (sql) =>
+      sql.includes('AS name')
+        ? [
+            {
+              app_id: 'app-000',
+              name,
+              identified: 1,
+              count: 1,
+              sample_interval: 1,
+              unique_browsers: 1,
+              ...invalid,
+            },
+          ]
+        : [],
+  });
+  expect(report.products[0].primary_action).toBeUndefined();
+  expect(report.products[0].cta_status).toBe('unknown');
 });

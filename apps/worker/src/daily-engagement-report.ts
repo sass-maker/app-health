@@ -65,7 +65,7 @@ interface CtaEventRow {
   count: number;
   unique_browsers: number;
   sample_interval: number;
-  exact?: boolean;
+  identified?: boolean;
 }
 
 interface NativeSessionRow {
@@ -657,17 +657,17 @@ function primaryReceipt(row: CatalogProductRow, input: DailyEngagementInputs) {
   const matches = (input.primaryEvents ?? []).filter(
     (event) => event.app_id === row.app_id && event.name === name,
   );
-  const event = matches[0];
+  // The grouped read separates identified and session-only events. Count each bucket at most once.
+  if (new Set(matches.map((event) => event.identified)).size !== matches.length) return;
   if (
-    matches.length !== 1 ||
-    !event ||
-    event.exact === false ||
-    event.sample_interval !== 1 ||
-    !Number.isSafeInteger(event.count) ||
-    event.count <= 0
+    matches.some(
+      (event) =>
+        event.sample_interval !== 1 || !Number.isSafeInteger(event.count) || event.count <= 0,
+    )
   )
     return;
-  return { name, count: event.count };
+  const count = matches.reduce((sum, event) => sum + event.count, 0);
+  return Number.isSafeInteger(count) && count > 0 ? { name, count } : undefined;
 }
 
 function buildProductReport(
@@ -1192,6 +1192,7 @@ interface BrowserVisitorQueryRow {
   sample_interval: number | string;
 }
 interface CtaQueryRow {
+  identified: string | number;
   app_id: string;
   name: string;
   count: number | string;
@@ -1239,14 +1240,14 @@ async function readDailyEngagementBrowser(
     AND ${scope} AND ${environments} AND blob8 != ''
     GROUP BY blob1 LIMIT 1000`;
   const ctaNames = ctaEventNames.map(sqlLiteral).join(',');
-  const ctaSql = `SELECT blob1 AS app_id, blob5 AS name,
+  const ctaSql = `SELECT blob1 AS app_id, blob5 AS name, IF(blob8 = '', 0, 1) AS identified,
     SUM(_sample_interval) AS count, COUNT(DISTINCT blob8) AS unique_browsers,
     MAX(_sample_interval) AS sample_interval
     FROM app_health_browser_v1
     WHERE index1 = ${sqlLiteral(workspace)} AND double2 >= ${from} AND double2 < ${to}
-    AND blob3 = 'event' AND blob8 != '' AND blob5 IN (${ctaNames})
+    AND blob3 = 'event' AND blob5 IN (${ctaNames})
     AND ${scope} AND ${environments}
-    GROUP BY blob1, blob5 LIMIT 1000`;
+    GROUP BY blob1, blob5, identified LIMIT 1000`;
   const parseVisitor = (rows: unknown[]): BrowserVisitorRow[] =>
     (rows as BrowserVisitorQueryRow[]).map((row) => ({
       app_id: String(row.app_id),
@@ -1261,10 +1262,10 @@ async function readDailyEngagementBrowser(
     (rows as CtaQueryRow[]).map((row) => ({
       app_id: String(row.app_id),
       name: String(row.name),
-      exact: Number.isSafeInteger(num(row.count)) && num(row.sample_interval) === 1,
-      count: Math.max(0, Math.round(num(row.count))),
-      unique_browsers: Math.max(0, Math.round(num(row.unique_browsers))),
-      sample_interval: Math.max(1, Math.round(num(row.sample_interval))),
+      identified: visitorBucket(row.identified),
+      count: aggregateInteger(row.count, 1),
+      unique_browsers: aggregateInteger(row.unique_browsers, 0),
+      sample_interval: aggregateInteger(row.sample_interval, 1),
     }));
   // Run the two queries independently so a CTA failure does not discard
   // a successful visitor query (and vice versa).
@@ -1288,12 +1289,18 @@ async function readDailyEngagementBrowser(
   };
 }
 
-function nativeAggregateInteger(value: unknown, minimum: number): number {
+function visitorBucket(value: unknown) {
+  if (value === 0 || value === '0') return false;
+  if (value === 1 || value === '1') return true;
+  throw new Error('invalid visitor bucket');
+}
+
+function aggregateInteger(value: unknown, minimum: number): number {
   if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim()))
-    throw new Error('invalid native session aggregate');
+    throw new Error('invalid analytical aggregate');
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < minimum)
-    throw new Error('invalid native session aggregate');
+    throw new Error('invalid analytical aggregate');
   return parsed;
 }
 
@@ -1326,8 +1333,8 @@ export async function readDailyEngagementNativeSessions(
       rows: rows.map((row) => {
         if (typeof row.app_id !== 'string' || !allowedApps.has(row.app_id) || seen.has(row.app_id))
           throw new Error('invalid native session app');
-        const sessions = nativeAggregateInteger(row.sessions, 0);
-        const sample = nativeAggregateInteger(row.sample_interval, 1);
+        const sessions = aggregateInteger(row.sessions, 0);
+        const sample = aggregateInteger(row.sample_interval, 1);
         seen.add(row.app_id);
         return { app_id: row.app_id, sessions, sample_interval: sample };
       }),
@@ -1431,7 +1438,7 @@ export async function composeDailyEngagementReport(
     catalog,
     browserVisitors: browser.visitors,
     exactBrowserVisitors,
-    ctaEvents: browser.cta.filter((event) => original.has(event.name)),
+    ctaEvents: browser.cta.filter((event) => event.identified && original.has(event.name)),
     primaryEvents: browser.cta,
     nativeSessions: nativeSessions.rows,
     apiActivity: apiActivity.rows,
