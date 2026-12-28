@@ -91,7 +91,7 @@ const tools: {
   {
     name: 'daily_engagement',
     description:
-      'Read daily browser, API, native and named engagement measurements for one authorized project environment. primary_action is a positive unsampled receipt, distinct from CTA intent. primary_coverage explains the metric and source. Unconfirmed or disconnected counts are unknown. Dates use Asia/Kolkata; defaults to the last completed day. Set speed_class to include daily Web Vitals and server timings for the same environment.',
+      'Read daily browser, API, native and named engagement measurements for one authorized project environment. primary_action is a positive unsampled receipt, distinct from CTA intent. primary_coverage.total is a verified database count including zero. UTC totals only use the named UTC date. Unconfirmed or disconnected counts are unknown. Dates use Asia/Kolkata; defaults to the last completed day. Set speed_class to include daily Web Vitals and server timings for the same environment.',
     path: '/v1/reports/daily-engagement?capture_applicability=1&browser_visitor_unknown_reason=1&feedback_applicability=1&primary_action=1&primary_coverage=1',
     properties: {
       ...scopeProperties,

@@ -1,3 +1,4 @@
+import { handleDailyProductActions } from './daily-product-actions.js';
 import { handleFleetOperations } from './operations.js';
 import {
   handleFleetMetricSummary,
@@ -940,6 +941,7 @@ async function handleDailyEngagementRoute(
             workspaceId,
             query,
             scope,
+            includeDailyTotals: workspaceId === env.FLEET_PRODUCTION_WORKSPACE_ID,
             date: url.searchParams.get('date'),
             now,
             ctaEventNamesByCatalogId: dailyCtaEventNamesForDate(day.date),
@@ -1623,6 +1625,8 @@ async function handleCredentialRoutes(
   bundle: AdapterBundle,
   ctx?: WorkerContext,
 ) {
+  if (new URL(request.url).pathname === '/v1/fleet/daily-actions')
+    return handleDailyProductActions(request, env);
   const publisher = await handleCatalogPublisher(
     request,
     env.DB,

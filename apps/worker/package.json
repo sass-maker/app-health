@@ -17,7 +17,8 @@
     "@bufbuild/protobuf": "2.13.0",
     "@saas-maker/app-health": "workspace:*",
     "better-auth": "1.7.16",
-    "isbot": "5.2.2"
+    "isbot": "5.2.2",
+    "jose": "6.2.12"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260722.1",
