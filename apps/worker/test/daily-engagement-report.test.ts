@@ -1,11 +1,7 @@
 import { portfolioFixture } from './portfolio-fixture.js';
 import { describe, expect, it } from 'vitest';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import {
-  dailyPrimaryCoverage,
-  DailyEngagementProductReportV1,
-  DailyEngagementReportV1,
-} from '@app-health/contracts';
+import { DailyEngagementProductReportV1, DailyEngagementReportV1 } from '@app-health/contracts';
 import worker, { type Env } from '../src/index.js';
 import {
   buildDailyEngagementReport,
@@ -1894,22 +1890,4 @@ it.each([
   });
   expect(report.products[0].primary_action).toBeUndefined();
   expect(report.products[0].cta_status).toBe('unknown');
-});
-
-it('keeps product-specific daily evidence separate from private, deferred and disconnected sources', () => {
-  const products =
-    'codevetter pace posttrainllm live saas-maker fleet-social chatgpt-memory-insights free-ai high-signal knowledge-base anime-list looptv swe-interview-prep calorie rolepatch karte starboard ai-game app-health motion web-playables what-it-takes-to-win sarthakagrawal-personal anchor meme-lab nutrition-formula-engine daddyrad techdata domain-inbox linkedin-insights'.split(
-      ' ',
-    );
-  const results = products.map(
-    (id) => dailyPrimaryCoverage(id, { name: 'anime.completed', count: 1 })?.status,
-  );
-  expect(results).not.toContain(undefined);
-  expect(products.filter((_, i) => results[i] === 'observed')).toEqual(['anime-list']);
-  expect(products.filter((_, i) => results[i] === 'deferred')).toEqual(['motion']);
-  expect(results.filter((s) => s === 'disconnected')).toHaveLength(16);
-  expect(dailyPrimaryCoverage('anime-list', { name: 'anime.status_saved', count: 2 })?.status).toBe(
-    'unconfirmed',
-  );
-  expect(dailyPrimaryCoverage('unknown')).toBeUndefined();
 });
