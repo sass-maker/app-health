@@ -8,6 +8,7 @@ const issuer = 'https://token.actions.githubusercontent.com';
 const keys = createRemoteJWKSet(new URL(issuer + '/.well-known/jwks'));
 const destination = 'https://health.sassmaker.com/v1/fleet/daily-actions';
 const sources = new Map<string, readonly [string, string, string]>([
+  ['1306418865', ['sass-maker/app-health', '305889503', 'private-trigger']],
   ['1158400711', ['sass-maker/free-ai', '305889503', 'free-ai']],
   ['1343107551', ['Significant-Hobbies/live', '125749502', 'live']],
   ['1163586959', ['Codevetter/starboard', '305881863', 'starboard']],
@@ -67,6 +68,38 @@ function aggregate(value: unknown, date: string) {
     return count;
 }
 
+type DailyEnv = FleetProductionMetricBindings & { DB?: D1DatabaseLike };
+
+async function privateSnapshot(body: unknown, env: DailyEnv, now: number, indiaDay: string) {
+  if (!body || typeof body !== 'object' || Object.keys(body).length !== 1 || !('product' in body))
+    return;
+  const id = body.product;
+  if (id !== 'domain-inbox' && id !== 'fleet-social') return;
+  const reader = env.FLEET_PRODUCTION_READ;
+  if (!reader?.dailyProductTotal || !env.DB) return;
+  const date = id === 'domain-inbox' ? utcYesterday(now) : indiaDay;
+  const claim = await env.DB.prepare(
+    `INSERT INTO private_daily_reads(workspace_id,product,day)
+  SELECT c.workspace_id,c.catalog_id,? FROM current_workspace_catalog c
+  JOIN workspaces w ON w.id=c.workspace_id
+  WHERE c.workspace_id=? AND w.owner_id=? AND c.catalog_id=? AND c.lifecycle IN ('active','primary')
+  ON CONFLICT(workspace_id,product) DO UPDATE SET day=excluded.day
+  WHERE excluded.day>private_daily_reads.day`,
+  )
+    .bind(date, env.FLEET_PRODUCTION_WORKSPACE_ID, env.FLEET_PRODUCTION_ACCOUNT_USER_ID, id)
+    .run();
+  if (!claim.success || claim.meta.changes !== 1) return;
+  const data = await reader.dailyProductTotal(id).catch(() => null);
+  return { id, date, count: aggregate(data, date) };
+}
+
+const utcYesterday = (now: number) => new Date(now - 86400000).toISOString().slice(0, 10);
+
+function submittedSnapshot(id: string, body: unknown, now: number, indiaDay: string) {
+  const date = id === 'free-ai' ? utcYesterday(now) : indiaDay;
+  return { id, date, count: aggregate(body, date) };
+}
+
 export async function handleDailyProductActions(
   request: Request,
   env: FleetProductionMetricBindings & { DB?: D1DatabaseLike },
@@ -99,11 +132,14 @@ export async function handleDailyProductActions(
     currentDate: new Date(now),
   }).catch(() => null);
   if (!verified) return reject(401);
-  const id = sourceFor(verified.payload);
-  if (!id) return reject(403);
-  const date = id === 'free-ai' ? new Date(now - 86400000).toISOString().slice(0, 10) : day.date;
-  const count = aggregate(body, date);
-  if (count === undefined) return reject(400);
+  const source = sourceFor(verified.payload);
+  if (!source) return reject(403);
+  const snapshot =
+    source === 'private-trigger'
+      ? await privateSnapshot(body, env, now, day.date)
+      : submittedSnapshot(source, body, now, day.date);
+  if (!snapshot || snapshot.count === undefined) return reject(400);
+  const { date, count, id } = snapshot;
   const result = await DB.prepare(insert)
     .bind((Date.parse(date) / 86400000) % 31, date, count, workspace, owner, id)
     .run();

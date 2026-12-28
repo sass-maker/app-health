@@ -28,6 +28,7 @@ export interface FleetProductionMetricBindings {
   FLEET_PRODUCTION_ACCOUNT_USER_ID?: string;
   FLEET_PRODUCTION_WORKSPACE_ID?: string;
   FLEET_PRODUCTION_READ?: {
+    dailyProductTotal?(product: string): Promise<unknown>;
     fleetMetricSummary(catalogIds: string[]): Promise<Response>;
     fleetOperations?(projects: { id: string; kind: string }[]): Promise<Response>;
   };

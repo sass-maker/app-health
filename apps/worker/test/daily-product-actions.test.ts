@@ -22,7 +22,17 @@ it('accepts an immutable count including zero from the pinned job only, with one
       run: () => ({ success: true, meta: sql.prepare(q).run(...args) }),
     }),
   }));
+  sql.exec(
+    readFileSync(new URL('../migrations/0055_private_daily_reads.sql', import.meta.url), 'utf8'),
+  );
+  const dailyProductTotal = vi.fn(async (id: string) =>
+    id === 'domain-inbox' ? { date: '2026-12-26', count: 5 } : null,
+  );
   const env = {
+    FLEET_PRODUCTION_READ: {
+      dailyProductTotal,
+      fleetMetricSummary: async () => new Response(null),
+    },
     DB: { prepare } as unknown as D1DatabaseLike,
     FLEET_PRODUCTION_ACCOUNT_USER_ID: 'o',
     FLEET_PRODUCTION_WORKSPACE_ID: 'w',
@@ -125,6 +135,35 @@ it('accepts an immutable count including zero from the pinned job only, with one
     expect(
       sql.prepare("SELECT day,total FROM daily_product_actions WHERE catalog_id='free-ai'").get(),
     ).toEqual({ day: '2026-12-26', total: 22 });
+    const trigger = {
+      repository: 'sass-maker/app-health',
+      repository_id: '1306418865',
+      repository_owner_id: '305889503',
+      sub: 'repo:sass-maker/app-health:ref:refs/heads/main',
+      workflow_ref: 'sass-maker/app-health/.github/workflows/daily-actions.yml@refs/heads/main',
+    };
+    sql.exec(
+      "INSERT INTO current_workspace_catalog VALUES ('w','a','domain-inbox','active'),('w','a','fleet-social','active')",
+    );
+    const mail = { product: 'domain-inbox' };
+    expect(await post({}, mail)).toBe(400);
+    expect(await post(trigger, { ...mail, count: 3 })).toBe(400);
+    expect(await post(trigger, { product: 'other' })).toBe(400);
+    expect(dailyProductTotal).not.toHaveBeenCalled();
+    expect(await post(trigger, mail)).toBe(204);
+    expect(await post(trigger, mail)).toBe(400);
+    expect(dailyProductTotal).toHaveBeenCalledTimes(1);
+    expect(
+      sql
+        .prepare("SELECT day,total FROM daily_product_actions WHERE catalog_id='domain-inbox'")
+        .get(),
+    ).toEqual({ day: '2026-12-26', total: 5 });
+    expect(await post(trigger, { product: 'fleet-social' })).toBe(400);
+    expect(await post(trigger, { product: 'fleet-social' })).toBe(400);
+    expect(dailyProductTotal).toHaveBeenCalledTimes(2);
+    expect(
+      sql.prepare("SELECT total FROM daily_product_actions WHERE catalog_id='fleet-social'").get(),
+    ).toBeUndefined();
   } finally {
     vi.unstubAllGlobals();
     sql.close();
