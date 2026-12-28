@@ -5,6 +5,14 @@ import { jsonResponse } from './http.mjs';
 // Named service binding only. The public App Health Worker independently
 // resolves the exact owner's account/workspace and current active membership.
 export class FleetProductionRead extends WorkerEntrypoint {
+  async dailyProductTotal(product){
+    if(ownerEnvironment(this.env.OWNER_STORE_ID)!=='production'||this.env.SITE_HEALTH_WRITER_ROLE!=='active')return null;
+    const service=product==='domain-inbox'?this.env.FLEET_MAIL_USAGE:product==='fleet-social'?this.env.FLEET_SOCIAL_USAGE:null;
+    if(!service)return null;
+    const result=await service.daily();
+    if(!result||typeof result.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(result.date)||!Number.isSafeInteger(result.count)||result.count<0)return null;
+    return {date:result.date,count:result.count};
+  }
   async fleetOperations(projects){return this.#read('fleetOperations',projects,512*1024);}
   async fleetMetricSummary(catalogIds){return this.#read('fleetMetricSummary',catalogIds,131_072);}
   async #read(method,catalogIds,limit){

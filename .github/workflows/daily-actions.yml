@@ -1,0 +1,47 @@
+name: Private daily aggregates
+on:
+  schedule:
+    - cron: '43 1 * * *'
+  workflow_dispatch:
+permissions:
+  id-token: write
+jobs:
+  collect:
+    if: github.repository_id == '1306418865' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    strategy:
+      fail-fast: false
+      matrix:
+        product: [fleet-social, domain-inbox]
+    concurrency:
+      group: private-actions-${{ matrix.product }}
+      cancel-in-progress: false
+    steps:
+      - name: Request a single private summary
+        env:
+          PRODUCT: ${{ matrix.product }}
+        run: |
+          node --input-type=module <<'JS'
+          const endpoint = 'https://health.sassmaker.com/v1/fleet/daily-actions';
+          let stage = 'identity';
+          try {
+            const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            if (url.protocol !== 'https:' || !url.hostname.endsWith('.actions.githubusercontent.com')) throw Error();
+            url.searchParams.set('audience', endpoint);
+            const identity = await fetch(url, {redirect:'error',headers:{authorization:'Bearer '+process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}});
+            if (!identity.ok) throw Error();
+            const {value} = await identity.json();
+            if (!value) throw Error();
+            stage = 'collection';
+            const response = await fetch(endpoint, {
+              method:'POST',redirect:'error',
+              headers:{authorization:'Bearer '+value,'content-type':'application/json'},
+              body: JSON.stringify({product:process.env.PRODUCT})
+            });
+            if (response.status!==204) throw Error();
+          } catch {
+            console.error('Private aggregate unavailable at '+stage);
+            process.exitCode=1;
+          }
+          JS
