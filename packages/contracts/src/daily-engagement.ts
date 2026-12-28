@@ -58,6 +58,7 @@ export type DailyFreshness = z.infer<typeof DailyFreshness>;
 // from a start, reach, or generic CTA. Event names are scoped by catalog ID.
 export const dailyPrimaryActions: ReadonlyMap<string, readonly [string, string]> = new Map([
   ['what-it-takes-to-win', ['archive_research_opened', 'Research notes opened from Explore']],
+  ['high-signal', ['signal.proof_exposed', 'Signal pages showing both headline and citation']],
   ['knowledge-base', ['search.results_rendered', 'Nonempty search results displayed']],
   ['saas-maker', ['project_detail_viewed', 'Current project details rendered']],
   ['app-health', ['report.rendered', 'Analytics reports rendered (first per document)']],
@@ -89,7 +90,6 @@ const externalPrimarySources: ReadonlyMap<string, readonly [string, string]> = n
   ['domain-inbox', ['Owner MCP commands accepted', 'UTC totals only']],
   ['free-ai', ['Recorded successful gateway requests (includes automation)', 'UTC totals only']],
   ['fleet-social', ['Approved targets published', 'Product database']],
-  ['high-signal', ['Signal details displayed', 'Routine analytics paused']],
   ['linkedin-insights', ['Archive analyses completed', 'Private on device']],
   ['chatgpt-memory-insights', ['Memory analyses completed', 'Private in browser']],
   ['live', ['Bucket list items saved', 'Product database']],
