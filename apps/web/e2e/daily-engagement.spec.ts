@@ -77,6 +77,9 @@ function fixtureReport() {
           !hasVisitorEvidence && item.browser_applicable
             ? 'no_qualifying_analytics_receipt'
             : undefined,
+        ...(item.catalog_id === 'looptv'
+          ? { primary_action: { name: 'looptv.playback.sustained_30s', count: 7 } }
+          : {}),
         cta_events:
           hasActionEvidence && item.cta_event
             ? [
@@ -227,6 +230,14 @@ for (const width of [390, 768, 1440]) {
       const report = page.locator('#daily-engagement');
       await expect(report.getByRole('heading', { name: 'where traffic came from' })).toBeVisible();
       await expect(report.getByRole('heading', { name: 'what moved' })).toBeVisible();
+      await expect(
+        report.getByText('primary action events', { exact: true }).locator('..'),
+      ).toContainText('7');
+      await expect(
+        report
+          .getByText('7 · Sustained playback for 30 seconds', { exact: true })
+          .filter({ visible: true }),
+      ).toHaveCount(1);
       const browserTotal = daily.products.reduce(
         (sum, product) => sum + (product.browser_visitors ?? 0),
         0,

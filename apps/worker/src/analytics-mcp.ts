@@ -91,8 +91,8 @@ const tools: {
   {
     name: 'daily_engagement',
     description:
-      'Read daily browser, API, native and named engagement measurements for one authorized project environment. Missing and non-applicable sources are explicit. Dates use Asia/Kolkata; defaults to the last completed day. Set speed_class to include daily Web Vitals and server timings for the same environment.',
-    path: '/v1/reports/daily-engagement?capture_applicability=1&browser_visitor_unknown_reason=1&feedback_applicability=1',
+      'Read daily browser, API, native and named engagement measurements for one authorized project environment. primary_action is a positive unsampled receipt, distinct from CTA intent. Missing receipts are unknown. Dates use Asia/Kolkata; defaults to the last completed day. Set speed_class to include daily Web Vitals and server timings for the same environment.',
+    path: '/v1/reports/daily-engagement?capture_applicability=1&browser_visitor_unknown_reason=1&feedback_applicability=1&primary_action=1',
     properties: {
       ...scopeProperties,
       date: { type: 'string', format: 'date' },

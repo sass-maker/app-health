@@ -209,7 +209,7 @@ export function DailyEngagement(props: DailyEngagementProps): ReactElement {
   const resource = useResource<Report>(
     `daily-engagement:${date}`,
     async (signal) => {
-      const url = `/v1/reports/daily-engagement?date=${encodeURIComponent(date)}&capture_applicability=1&browser_visitor_unknown_reason=1&feedback_applicability=1`;
+      const url = `/v1/reports/daily-engagement?date=${encodeURIComponent(date)}&capture_applicability=1&browser_visitor_unknown_reason=1&feedback_applicability=1&primary_action=1`;
       const response = await ownerFetch(url, ownerToken, {
         signal,
         headers: ownerToken ? { authorization: `Bearer ${ownerToken}` } : {},

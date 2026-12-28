@@ -967,6 +967,7 @@ async function handleDailyEngagementRoute(
       url.searchParams.get('capture_applicability') === '1',
       url.searchParams.get('browser_visitor_unknown_reason') === '1',
       url.searchParams.get('feedback_applicability') === '1',
+      url.searchParams.get('primary_action') === '1',
     );
     const coverage = clientEndpointWindow(url, endpointWindow);
     if (speedClass === null) return json(200, { ...payload, ...coverage }, true);
