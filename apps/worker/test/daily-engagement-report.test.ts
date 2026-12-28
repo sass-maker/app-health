@@ -1763,3 +1763,48 @@ describe.each(['/v1/reports/daily-engagement', '/v1/reports/portfolio-briefing']
     });
   },
 );
+
+it('separates product receipts from intent in one event read alongside visitors and native sessions, with strict legacy output', async () => {
+  const products = catalog(2);
+  products[0].catalog_id = 'looptv';
+  products[1].catalog_id = 'live';
+  const name = 'looptv.playback.sustained_30s';
+  const intent = 'looptv.cta.start_watching';
+  const event = { app_id: 'app-000', name, count: 2, unique_browsers: 1, sample_interval: 1 };
+  for (const rows of [
+    [event],
+    [],
+    [event, event],
+    [{ ...event, sample_interval: 2 }],
+    [{ ...event, count: 0 }],
+    [{ ...event, count: 1.6 }],
+    [{ ...event, sample_interval: 0 }],
+    [{ ...event, app_id: 'app-001' }],
+  ]) {
+    const reads: string[] = [];
+    const report = await composeDailyEngagementReport({
+      db: new MockDatabase(products, []),
+      workspaceId: 'ws-1',
+      date: DAY,
+      now: NOW,
+      ctaEventNamesByCatalogId: { looptv: [intent] },
+      query: async (sql) => {
+        if (sql.includes('app_health_browser_v1')) reads.push(sql);
+        if (!sql.includes('AS name')) return [];
+        expect(sql).toContain(name);
+        return [{ ...event, name: intent, count: 3 }, ...rows];
+      },
+    });
+    expect(reads).toHaveLength(3);
+    expect(reads.filter((sql) => sql.includes("blob3 = 'event'"))).toHaveLength(1);
+    expect(report.products[0].cta_events).toMatchObject([{ name: intent, count: 3 }]);
+    expect(report.products[0].primary_action).toEqual(
+      rows.length === 1 && rows[0] === event ? { name, count: 2 } : undefined,
+    );
+    expect(report.products[1].primary_action).toBeUndefined();
+    expect(dailyEngagementClientPayload(report, true, true, true).products[0]).not.toHaveProperty(
+      'primary_action',
+    );
+    expect(dailyEngagementClientPayload(report, true, true, true, true)).toEqual(report);
+  }
+});

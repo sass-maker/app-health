@@ -1,22 +1,4 @@
-// Only completed actions with a known producer. Never infer a completion
-// from a start, reach, or generic CTA. Event names are scoped by catalog ID.
-const actions = new Map([
-  ['what-it-takes-to-win', ['archive_research_opened', 'Research notes opened from Explore']],
-  ['knowledge-base', ['search.results_rendered', 'Nonempty search results displayed']],
-  ['saas-maker', ['project_detail_viewed', 'Current project details rendered']],
-  ['app-health', ['report.rendered', 'Analytics reports rendered (first per document)']],
-  ['posttrainllm', ['cook_completed', 'Kitchen runs completed after an optimizer step']],
-  ['techdata', ['food.recipe_lookup_succeeded', 'Successful recipe lookups']],
-  ['nutrition-formula-engine', ['formula_checked', 'Completed formula checks']],
-  ['meme-lab', ['recommendation.result_shown', 'Recommendations displayed']],
-  [
-    'sarthakagrawal-personal',
-    ['project_link_clicked', 'Outbound product link activations (first per document)'],
-  ],
-  ['ai-game', ['game.first_walk', 'First player-controlled movement']],
-  ['looptv', ['looptv.playback.sustained_30s', 'Sustained playback for 30 seconds']],
-  ['web-playables', ['game_progressed', 'Gameplay milestones reported on return to the hub']],
-]);
+import { dailyPrimaryActions as actions } from '@app-health/contracts';
 
 interface ActionReport {
   from: number;

@@ -54,6 +54,26 @@ export const DailyFreshness = z
   .strict();
 export type DailyFreshness = z.infer<typeof DailyFreshness>;
 
+// Only completed actions with a known producer. Never infer a completion
+// from a start, reach, or generic CTA. Event names are scoped by catalog ID.
+export const dailyPrimaryActions: ReadonlyMap<string, readonly [string, string]> = new Map([
+  ['what-it-takes-to-win', ['archive_research_opened', 'Research notes opened from Explore']],
+  ['knowledge-base', ['search.results_rendered', 'Nonempty search results displayed']],
+  ['saas-maker', ['project_detail_viewed', 'Current project details rendered']],
+  ['app-health', ['report.rendered', 'Analytics reports rendered (first per document)']],
+  ['posttrainllm', ['cook_completed', 'Kitchen runs completed after an optimizer step']],
+  ['techdata', ['food.recipe_lookup_succeeded', 'Successful recipe lookups']],
+  ['nutrition-formula-engine', ['formula_checked', 'Completed formula checks']],
+  ['meme-lab', ['recommendation.result_shown', 'Recommendations displayed']],
+  [
+    'sarthakagrawal-personal',
+    ['project_link_clicked', 'Outbound product link activations (first per document)'],
+  ],
+  ['ai-game', ['game.first_walk', 'First player-controlled movement']],
+  ['looptv', ['looptv.playback.sustained_30s', 'Sustained playback for 30 seconds']],
+  ['web-playables', ['game_progressed', 'Gameplay milestones reported on return to the hub']],
+]);
+
 /**
  * One product row. `null` means the surface was not measurable for this
  * product on this day (no binding, no telemetry, or the grouped query did not
@@ -83,7 +103,12 @@ export const DailyEngagementProductReportV1 = z
         'no_qualifying_analytics_receipt',
       ])
       .optional(),
-    /** Up to three configured primary CTA event counts. Empty when none were measurable. */
+    /** Positive unsampled receipt only. Absent means unknown, including for local-only products. */
+    primary_action: z
+      .object({ name: z.string().min(1).max(128), count: z.number().int().positive().safe() })
+      .strict()
+      .optional(),
+    /** Configured CTA counts, which may overlap the primary event. */
     cta_events: z.array(DailyCtaEvent).max(3),
     /** Distinguishes a measured action, unsupported product form, and missing evidence. */
     cta_status: z.enum(['measured', 'not_applicable', 'unknown']),

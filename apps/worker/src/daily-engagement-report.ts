@@ -17,6 +17,7 @@ import { browserCollectionPaused } from './daily-cta-policy.js';
 
 import {
   DAILY_ENGAGEMENT_SCHEMA,
+  dailyPrimaryActions,
   MAX_PORTFOLIO_CATALOG_PRODUCTS,
   DailyEngagementReportV1,
   ReportDate,
@@ -64,6 +65,7 @@ interface CtaEventRow {
   count: number;
   unique_browsers: number;
   sample_interval: number;
+  exact?: boolean;
 }
 
 interface NativeSessionRow {
@@ -129,6 +131,7 @@ export interface DailyEngagementInputs {
   /** Exact D1 values are eligible only when their scoped coverage evidence is complete. */
   exactBrowserVisitors?: readonly ExactBrowserVisitorResult[];
   ctaEvents: readonly CtaEventRow[];
+  primaryEvents?: readonly CtaEventRow[];
   nativeSessions?: readonly NativeSessionRow[];
   apiActivity?: readonly ApiActivityRow[];
   logs: readonly EngagementLogRow[];
@@ -648,6 +651,25 @@ function metricCount(
   return confirmed.includes(kind) ? (counts?.[kind] ?? 0) : null;
 }
 
+function primaryReceipt(row: CatalogProductRow, input: DailyEngagementInputs) {
+  const name = dailyPrimaryActions.get(row.catalog_id)?.[0];
+  if (!name || !row.environment_id || !(input.ctaMeasured ?? input.browserMeasured)) return;
+  const matches = (input.primaryEvents ?? []).filter(
+    (event) => event.app_id === row.app_id && event.name === name,
+  );
+  const event = matches[0];
+  if (
+    matches.length !== 1 ||
+    !event ||
+    event.exact === false ||
+    event.sample_interval !== 1 ||
+    !Number.isSafeInteger(event.count) ||
+    event.count <= 0
+  )
+    return;
+  return { name, count: event.count };
+}
+
 function buildProductReport(
   row: CatalogProductRow,
   input: DailyEngagementInputs,
@@ -658,6 +680,7 @@ function buildProductReport(
   const nativeSession = indexes.nativeSessionsByApp.get(row.app_id);
   const ctaMeasured = isProductCtaMeasured(row, visitor, input, indexes.ctaByApp);
   const ctas = productCtas(row, input, visitor, indexes.ctaByApp, ctaMeasured);
+  const primary = primaryReceipt(row, input);
   const logCounts = indexes.logCounts.get(row.catalog_id);
   const feedback = metricCount('feedback', input, row, logCounts);
   const newsletter = metricCount('newsletter', input, row, logCounts);
@@ -670,7 +693,7 @@ function buildProductReport(
   const apiActivity = productApiActivity(row, input, indexes);
   const measured =
     Number(browserMetrics.measured) +
-    Number(ctas.length > 0) +
+    Number(ctas.length > 0 || !!primary) +
     Number(logsMeasured) +
     Number(nativeSessions !== null) +
     Number(apiActivity !== null);
@@ -681,6 +704,7 @@ function buildProductReport(
     browser_visitors: browserMetrics.count,
     browser_visitors_applicability: browserVisitorApplicability(input, row.catalog_id),
     browser_visitors_unknown_reason: browserMetrics.unknownReason,
+    ...(primary ? { primary_action: primary } : {}),
     cta_events: ctas,
     cta_status: productCtaStatus(row, ctas, input),
     feedback_submitted: feedback,
@@ -915,17 +939,20 @@ export function dailyEngagementClientPayload(
   includeCaptureApplicability: boolean,
   includeBrowserVisitorUnknownReason = false,
   includeFeedbackApplicability = false,
+  includePrimaryAction = false,
 ) {
   if (
     includeCaptureApplicability &&
     includeBrowserVisitorUnknownReason &&
-    includeFeedbackApplicability
+    includeFeedbackApplicability &&
+    includePrimaryAction
   )
     return report;
   return {
     ...report,
     products: report.products.map((row) => {
       const legacyRow: Partial<DailyEngagementProductReportV1> = { ...row };
+      if (!includePrimaryAction) delete legacyRow.primary_action;
       if (!includeCaptureApplicability) {
         delete legacyRow.newsletter_applicability;
         delete legacyRow.waitlist_applicability;
@@ -1234,6 +1261,7 @@ async function readDailyEngagementBrowser(
     (rows as CtaQueryRow[]).map((row) => ({
       app_id: String(row.app_id),
       name: String(row.name),
+      exact: Number.isSafeInteger(num(row.count)) && num(row.sample_interval) === 1,
       count: Math.max(0, Math.round(num(row.count))),
       unique_browsers: Math.max(0, Math.round(num(row.unique_browsers))),
       sample_interval: Math.max(1, Math.round(num(row.sample_interval))),
@@ -1348,7 +1376,15 @@ export async function composeDailyEngagementReport(
   const appIds = catalog.map((row) => row.app_id);
   const sourceCatalogIds = catalog.map((row) => row.catalog_id);
   const ctaEventNamesByCatalogId = args.ctaEventNamesByCatalogId ?? {};
-  const ctaEventNames = [...new Set(Object.values(ctaEventNamesByCatalogId).flat())];
+  // Reuse the existing grouped event read. Keep its historical zero-query path.
+  const original = new Set(Object.values(ctaEventNamesByCatalogId).flat());
+  const names = new Set(original);
+  if (names.size)
+    for (const id of sourceCatalogIds) {
+      const action = dailyPrimaryActions.get(id);
+      if (action) names.add(action[0]);
+    }
+  const ctaEventNames = [...names];
   const exactBrowserVisitorsPromise = readExactBrowserVisitorsForReport(
     args.db,
     args.workspaceId,
@@ -1395,7 +1431,8 @@ export async function composeDailyEngagementReport(
     catalog,
     browserVisitors: browser.visitors,
     exactBrowserVisitors,
-    ctaEvents: browser.cta,
+    ctaEvents: browser.cta.filter((event) => original.has(event.name)),
+    primaryEvents: browser.cta,
     nativeSessions: nativeSessions.rows,
     apiActivity: apiActivity.rows,
     logs: logResult.rows,

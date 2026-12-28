@@ -53,6 +53,10 @@ it('keeps the latest completed India day current on midnight and focus, and pres
 
 it('distinguishes CTA repeats, distinct browsers, unavailable counts and measured zeroes on both ledgers', async () => {
   const daily = structuredClone(report);
+  Object.assign(daily.products[0], {
+    catalog_id: 'looptv',
+    primary_action: { name: 'looptv.playback.sustained_30s', count: 2 },
+  });
   daily.products[0].cta_events = [
     { name: 'download_opened', count: 17, unique_browsers: 3, estimated: false },
     { name: 'signup_clicked', count: 8, unique_browsers: null, estimated: true },
@@ -68,6 +72,7 @@ it('distinguishes CTA repeats, distinct browsers, unavailable counts and measure
   const table = await screen.findByRole('table');
   const mobile = screen.getByRole('list', { name: 'Portfolio project ledger' });
   for (const ledger of [table, mobile]) {
+    expect(within(ledger).getByText('2 · Sustained playback for 30 seconds')).toBeTruthy();
     expect(within(ledger).getByText('17 events · 3 browsers')).toBeTruthy();
     expect(within(ledger).getByText('approx. 8 events · browser count unavailable')).toBeTruthy();
     expect(within(ledger).getByText('0 events · 0 browsers')).toBeTruthy();
@@ -112,8 +117,9 @@ it('shows browser counts, action intent, response receipts, sources, and applica
   const primaryActions = within(
     screen.getByRole('region', { name: 'Selected day summary' }),
   ).getByText('primary action events').parentElement!;
-  expect(primaryActions.textContent).toContain('≈ 21');
-  expect(primaryActions.textContent).toContain('events, not people');
+  expect(primaryActions.textContent).toContain('≈ 21 tracked CTA events');
+  expect(primaryActions.textContent).toContain('unknown');
+  expect(requestsFor(fetch, '/daily-engagement')[0]).toContain('primary_action=1');
   expect(screen.getByText('confirmed responses')).toBeTruthy();
   expect(screen.getByText('measured health issues')).toBeTruthy();
   expect(screen.getByText('Atlas: Slow requests')).toBeTruthy();

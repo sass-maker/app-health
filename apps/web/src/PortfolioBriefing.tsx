@@ -1,6 +1,7 @@
 import { useWorkspaceScope } from './lib/workspace-scope.js';
 import {
   CatalogImportRequestV1,
+  dailyPrimaryActions,
   MAX_PORTFOLIO_CATALOG_PRODUCTS,
   PortfolioBriefingV1,
   type BriefingTraffic,
@@ -452,6 +453,14 @@ function displayResponse(product: DailyProduct): string {
   );
 }
 
+function primaryLabel(product: DailyProduct): string {
+  const action = product.primary_action;
+  const mapping = dailyPrimaryActions.get(product.catalog_id);
+  if (!mapping) return 'Primary action unavailable here';
+  if (!action || action.name !== mapping[0]) return 'Unknown · ' + mapping[1];
+  return action.count.toLocaleString() + ' · ' + mapping[1];
+}
+
 function actionCount(product: DailyProduct): number {
   return product.cta_events.reduce((total, event) => total + event.count, 0);
 }
@@ -814,7 +823,7 @@ function valueForSort(
   if (traffic === 'bots' && (key === 'browser' || key === 'actions')) return null;
   if (key === 'browser') return product.browser_visitors;
   if (key === 'change') return row?.browser_change ?? null;
-  if (key === 'actions') return product.cta_status === 'measured' ? actionCount(product) : null;
+  if (key === 'actions') return product.primary_action?.count ?? null;
   if (key === 'pageviews') return row?.pageviews ?? null;
   return responseCount(product);
 }
@@ -973,7 +982,9 @@ function ProductLedger({
         )}
       </div>,
       <div className="whitespace-normal text-xs">
-        {actionValue}
+        {traffic !== 'bots' && <div className="mb-1 font-medium">{primaryLabel(product)}</div>}
+        <span className="text-muted-foreground">Tracked CTAs · </span>
+        <span>{actionValue}</span>
         <ActionDetails events={product.cta_events} />
       </div>,
       <div className="whitespace-normal">
@@ -1071,7 +1082,7 @@ function ProductLedger({
     },
     {
       id: 'actions',
-      header: 'actions',
+      header: 'primary actions',
       value: (product) => valueForSort(product, rowData(product), 'actions', traffic),
       cell: (product) => renderCells(product)[3],
       sortable: false,
@@ -1205,7 +1216,7 @@ function ProductLedger({
               {[
                 { id: 'browser' as const, label: 'browsers' },
                 { id: 'change' as const, label: 'change' },
-                { id: 'actions' as const, label: 'actions' },
+                { id: 'actions' as const, label: 'primary actions' },
                 { id: 'responses' as const, label: 'responses' },
                 { id: 'pageviews' as const, label: 'views' },
               ].map((column) => (
@@ -1256,7 +1267,11 @@ function ProductLedger({
                   value={item ? signedNumber(item.browser_change) : 'unknown'}
                 />
                 <Metric
-                  label="actions"
+                  label="primary action"
+                  value={traffic === 'bots' ? NOT_RETAINED : primaryLabel(product)}
+                />
+                <Metric
+                  label="tracked CTAs"
                   value={
                     traffic === 'bots'
                       ? NOT_RETAINED
@@ -1377,6 +1392,12 @@ function Summary({
     (total, product) => total + (product.browser_visitors ?? 0),
     0,
   );
+  const receipts = report.products.flatMap((product) => {
+    const action = product.primary_action;
+    return action && dailyPrimaryActions.get(product.catalog_id)?.[0] === action.name
+      ? [action.count]
+      : [];
+  });
   const measuredActionProducts = report.products.filter(
     (product) => product.cta_status === 'measured',
   ).length;
@@ -1458,14 +1479,19 @@ function Summary({
           label="primary action events"
           value={nonBotMetric(
             traffic,
-            measuredActionProducts
-              ? `${actionEstimated ? '≈ ' : ''}${namedActionCount.toLocaleString()}`
-              : 'unknown',
+            receipts.length ? receipts.reduce((a, b) => a + b, 0).toLocaleString() : 'unknown',
           )}
           detail={
             traffic === 'bots'
               ? BOT_IDENTITY_DETAIL
-              : `${measuredActionProducts} products with measured actions · events, not people${nonBotSuffix}`
+              : [
+                  receipts.length
+                    ? `${receipts.length} of ${report.products.length} products reported`
+                    : 'No confirmed events',
+                  measuredActionProducts
+                    ? `${actionEstimated ? '≈ ' : ''}${namedActionCount.toLocaleString()} tracked CTA events`
+                    : 'CTA coverage unknown',
+                ].join(' · ')
           }
           tone="green"
         />
@@ -1504,12 +1530,16 @@ function Summary({
       <details className="text-xs text-muted-foreground">
         <summary className="min-h-11 cursor-pointer py-2 font-medium">action coverage</summary>
         <p className="pb-3">
-          named action events:{' '}
+          Primary actions count unsampled events matched to each product’s definition. Missing
+          receipts remain unknown. Counts may include owner activity or automation.
+        </p>
+        <p className="pb-3">
+          Tracked CTA events ·{' '}
           {measuredActionProducts
             ? `${actionEstimated ? 'approximately ' : ''}${namedActionCount.toLocaleString()}`
             : 'unknown'}{' '}
-          across {measuredActionProducts} products. these count instrumented clicks; download intent
-          above is one subset, not completed work.
+          across {measuredActionProducts} products. These include starts and clicks. Some overlap
+          with primary events, so the two counts cannot be added.
         </p>
       </details>
     </section>
@@ -1614,8 +1644,8 @@ export function PortfolioBriefing(props: PortfolioBriefingProps): ReactElement {
     <div className="space-y-8 sm:space-y-10">
       <div className="flex flex-col gap-2 rounded-lg border bg-card/40 p-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-xs leading-5 text-muted-foreground">
-          rolling 30-day aggregate export; recognized browsers are not people, and no core action is
-          qualified yet.
+          Rolling 30-day export. Browser and event counts can include repeat visits, owner activity
+          and automation.
         </p>
         <div className="flex flex-wrap items-center gap-2">
           {workspace.role === 'owner' ? (
