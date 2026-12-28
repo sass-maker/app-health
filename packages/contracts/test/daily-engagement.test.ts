@@ -12,7 +12,7 @@ it('keeps product-specific daily evidence separate from private, deferred and di
   expect(results).not.toContain(undefined);
   expect(products.filter((_, i) => results[i] === 'observed')).toEqual(['anime-list']);
   expect(products.filter((_, i) => results[i] === 'deferred')).toEqual(['motion']);
-  expect(results.filter((s) => s === 'disconnected')).toHaveLength(16);
+  expect(results.filter((s) => s === 'disconnected')).toHaveLength(15);
   expect(dailyPrimaryCoverage('anime-list', { name: 'anime.status_saved', count: 2 })?.status).toBe(
     'unconfirmed',
   );
@@ -35,4 +35,16 @@ it('retains verified database zeros without accepting totals for private workflo
   });
   expect(dailyPrimaryCoverage('live', undefined, -1)?.total).toBeUndefined();
   expect(dailyPrimaryCoverage('pace', undefined, 2)?.total).toBeUndefined();
+});
+
+it('counts High Signal exposure only with a matching receipt', () => {
+  expect(dailyPrimaryCoverage('high-signal', { name: 'pageview', count: 2 })?.status).toBe(
+    'unconfirmed',
+  );
+  expect(
+    dailyPrimaryCoverage('high-signal', { name: 'signal.proof_exposed', count: 1 }),
+  ).toMatchObject({
+    metric: 'Signal pages showing both headline and citation',
+    status: 'observed',
+  });
 });

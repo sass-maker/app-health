@@ -1767,9 +1767,11 @@ describe.each(['/v1/reports/daily-engagement', '/v1/reports/portfolio-briefing']
 );
 
 it('separates product receipts from intent in one event read alongside visitors and native sessions, with strict legacy output', async () => {
-  const products = catalog(2);
+  const products = catalog(3);
   products[0].catalog_id = 'looptv';
   products[1].catalog_id = 'live';
+  products[2].catalog_id = 'high-signal';
+  const exposure = 'signal.proof_exposed';
   const name = 'looptv.playback.sustained_30s';
   const intent = 'looptv.cta.start_watching';
   const event = {
@@ -1799,7 +1801,12 @@ it('separates product receipts from intent in one event read alongside visitors 
         if (sql.includes('app_health_browser_v1')) reads.push(sql);
         if (!sql.includes('AS name')) return [];
         expect(sql).toContain(name);
-        return [{ ...event, name: intent, count: 3 }, ...rows];
+        expect(sql).toContain(exposure);
+        return [
+          { ...event, name: intent, count: 3 },
+          { ...event, app_id: 'app-002', identified: 0, name: exposure },
+          ...rows,
+        ];
       },
     });
     expect(reads).toHaveLength(3);
@@ -1816,6 +1823,7 @@ it('separates product receipts from intent in one event read alongside visitors 
       status: 'disconnected',
       metric: 'Bucket list items saved',
     });
+    expect(report.products[2].primary_action).toEqual({ name: exposure, count: 2 });
     expect(report.products[1].primary_action).toBeUndefined();
     expect(dailyEngagementClientPayload(report, true, true, true).products[0]).not.toHaveProperty(
       'primary_action',
