@@ -87,7 +87,7 @@ const externalPrimarySources: ReadonlyMap<string, readonly [string, string]> = n
   ['daddyrad', ['Diagnostics completed', 'On device']],
   ['pace', ['Dictations inserted', 'On device']],
   ['domain-inbox', ['Owner MCP commands accepted', 'UTC totals only']],
-  ['free-ai', ['Recorded chat and transcription successes', 'UTC totals only']],
+  ['free-ai', ['Recorded successful gateway requests (includes automation)', 'UTC totals only']],
   ['fleet-social', ['Scheduled posts completed', 'No completion aggregate']],
   ['high-signal', ['Signal details displayed', 'Routine analytics paused']],
   ['linkedin-insights', ['Archive analyses completed', 'Private on device']],

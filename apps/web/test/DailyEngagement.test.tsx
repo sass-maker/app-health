@@ -847,7 +847,7 @@ it('keeps successful provider totals on their UTC day outside the India-day sum'
   Object.assign(daily.products[0], {
     catalog_id: 'free-ai',
     primary_coverage: {
-      metric: 'Recorded chat and transcription successes',
+      metric: 'Recorded successful gateway requests (includes automation)',
       source: 'UTC totals only',
       status: 'observed',
       total: 77,
@@ -861,7 +861,9 @@ it('keeps successful provider totals on their UTC day outside the India-day sum'
   );
   render(<DailyEngagement ownerToken="owner" />);
   expect(
-    await screen.findAllByText('77 UTC · Recorded chat and transcription successes'),
+    await screen.findAllByText(
+      '77 UTC · Recorded successful gateway requests (includes automation)',
+    ),
   ).toHaveLength(2);
   expect(screen.getByText('primary action events').parentElement?.textContent).toContain('unknown');
 });

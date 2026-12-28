@@ -116,7 +116,7 @@ export function DailyCoverage({ products }: { products: Product[] }) {
           </p>
           <ul
             aria-label={current.label + ' products'}
-            className="mt-2 max-h-80 overflow-y-auto divide-y pr-2"
+            className="mt-2 max-h-[55vh] overflow-y-auto divide-y pr-2"
           >
             {current.rows.map((p) => (
               <EvidenceRow key={p.app_id} product={p} />
