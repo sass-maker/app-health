@@ -13,6 +13,7 @@ export const actions = new Map([
   ['meme-lab', ['recommendation.result_shown', 'Recommendations displayed']],
   ['sarthakagrawal-personal', ['project_link_clicked', 'Outbound product link activations (first per document)']],
   ['ai-game', ['game.first_walk', 'First player-controlled movement']],
+  ['anime-list', ['anime.completed', 'Anime titles marked completed (first qualifying save per document)']],
   ['looptv', ['looptv.playback.sustained_30s', 'Sustained playback for 30 seconds']],
   ['web-playables', ['game_progressed', 'Gameplay milestones reported on return to the hub']],
 ]);

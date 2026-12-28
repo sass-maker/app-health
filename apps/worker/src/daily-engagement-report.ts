@@ -18,6 +18,7 @@ import { browserCollectionPaused } from './daily-cta-policy.js';
 import {
   DAILY_ENGAGEMENT_SCHEMA,
   dailyPrimaryActions,
+  dailyPrimaryCoverage,
   MAX_PORTFOLIO_CATALOG_PRODUCTS,
   DailyEngagementReportV1,
   ReportDate,
@@ -940,18 +941,24 @@ export function dailyEngagementClientPayload(
   includeBrowserVisitorUnknownReason = false,
   includeFeedbackApplicability = false,
   includePrimaryAction = false,
+  includePrimaryCoverage = false,
 ) {
   if (
     includeCaptureApplicability &&
     includeBrowserVisitorUnknownReason &&
     includeFeedbackApplicability &&
-    includePrimaryAction
+    includePrimaryAction &&
+    !includePrimaryCoverage
   )
     return report;
   return {
     ...report,
     products: report.products.map((row) => {
       const legacyRow: Partial<DailyEngagementProductReportV1> = { ...row };
+      const coverage =
+        includePrimaryCoverage && dailyPrimaryCoverage(row.catalog_id, row.primary_action);
+      if (coverage) legacyRow.primary_coverage = coverage;
+      else delete legacyRow.primary_coverage;
       if (!includePrimaryAction) delete legacyRow.primary_action;
       if (!includeCaptureApplicability) {
         delete legacyRow.newsletter_applicability;

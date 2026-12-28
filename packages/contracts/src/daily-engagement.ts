@@ -70,9 +70,66 @@ export const dailyPrimaryActions: ReadonlyMap<string, readonly [string, string]>
     ['project_link_clicked', 'Outbound product link activations (first per document)'],
   ],
   ['ai-game', ['game.first_walk', 'First player-controlled movement']],
+  [
+    'anime-list',
+    ['anime.completed', 'Anime titles marked completed (first qualifying save per document)'],
+  ],
   ['looptv', ['looptv.playback.sustained_30s', 'Sustained playback for 30 seconds']],
   ['web-playables', ['game_progressed', 'Gameplay milestones reported on return to the hub']],
 ]);
+
+// Sources outside this grouped daily read. A known definition alone never
+// qualifies a product for event counts.
+const externalPrimarySources: ReadonlyMap<string, readonly [string, string]> = new Map([
+  ['anchor', ['Focus sessions completed', 'On device']],
+  ['calorie', ['Meals logged', 'On device']],
+  ['codevetter', ['Review stages completed', 'On device']],
+  ['daddyrad', ['Diagnostics completed', 'On device']],
+  ['pace', ['Dictations inserted', 'On device']],
+  ['domain-inbox', ['Owner MCP commands accepted', 'UTC totals only']],
+  ['free-ai', ['Successful provider requests', 'UTC totals only']],
+  ['fleet-social', ['Scheduled posts completed', 'No completion aggregate']],
+  ['high-signal', ['Signal details displayed', 'Routine analytics paused']],
+  ['linkedin-insights', ['Archive analyses completed', 'Private on device']],
+  ['chatgpt-memory-insights', ['Memory analyses completed', 'Private in browser']],
+  ['live', ['Bucket list items saved', 'Product database']],
+  ['karte', ['Pages created and still published', 'Product database']],
+  ['rolepatch', ['Applications moved to applied', 'Product database']],
+  ['starboard', ['New projects saved', 'Product database']],
+  ['swe-interview-prep', ['Learning sessions completed', 'Product database']],
+  ['motion', ['Motion sessions completed', 'Deferred']],
+]);
+
+const PrimaryCoverage = z
+  .object({
+    metric: z.string().min(1).max(160),
+    source: z.string().min(1).max(80),
+    status: z.enum(['observed', 'unconfirmed', 'disconnected', 'deferred']),
+  })
+  .strict();
+
+export function dailyPrimaryCoverage(
+  id: string,
+  action?: { name: string; count: number },
+): z.infer<typeof PrimaryCoverage> | undefined {
+  const mapping = dailyPrimaryActions.get(id);
+  if (mapping)
+    return {
+      metric: mapping[1],
+      source: 'Daily events',
+      status:
+        action?.name === mapping[0] && Number.isSafeInteger(action.count) && action.count > 0
+          ? 'observed'
+          : 'unconfirmed',
+    };
+  const external = externalPrimarySources.get(id);
+  if (external)
+    return {
+      metric: external[0],
+      source: external[1],
+      status: id === 'motion' ? 'deferred' : 'disconnected',
+    };
+}
 
 /**
  * One product row. `null` means the surface was not measurable for this
@@ -104,6 +161,7 @@ export const DailyEngagementProductReportV1 = z
       ])
       .optional(),
     /** Positive unsampled receipt only. Absent means unknown, including for local-only products. */
+    primary_coverage: PrimaryCoverage.optional(),
     primary_action: z
       .object({ name: z.string().min(1).max(128), count: z.number().int().positive().safe() })
       .strict()

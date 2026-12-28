@@ -1808,6 +1808,14 @@ it('separates product receipts from intent in one event read alongside visitors 
     expect(report.products[0].primary_action).toEqual(
       rows.length === 1 && rows[0] === event ? { name, count: 2 } : undefined,
     );
+    const annotated = dailyEngagementClientPayload(report, true, true, true, true, true);
+    expect(DailyEngagementReportV1.parse(annotated).products[0].primary_coverage?.status).toBe(
+      report.products[0].primary_action ? 'observed' : 'unconfirmed',
+    );
+    expect(annotated.products[1].primary_coverage).toMatchObject({
+      status: 'disconnected',
+      metric: 'Bucket list items saved',
+    });
     expect(report.products[1].primary_action).toBeUndefined();
     expect(dailyEngagementClientPayload(report, true, true, true).products[0]).not.toHaveProperty(
       'primary_action',

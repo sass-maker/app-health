@@ -57,6 +57,7 @@ it('distinguishes CTA repeats, distinct browsers, unavailable counts and measure
     catalog_id: 'looptv',
     primary_action: { name: 'looptv.playback.sustained_30s', count: 2 },
   });
+  Object.assign(daily.products[1], { catalog_id: 'live' });
   daily.products[0].cta_events = [
     { name: 'download_opened', count: 17, unique_browsers: 3, estimated: false },
     { name: 'signup_clicked', count: 8, unique_browsers: null, estimated: true },
@@ -72,6 +73,7 @@ it('distinguishes CTA repeats, distinct browsers, unavailable counts and measure
   const table = await screen.findByRole('table');
   const mobile = screen.getByRole('list', { name: 'Portfolio project ledger' });
   for (const ledger of [table, mobile]) {
+    expect(within(ledger).getByText('Product database · Bucket list items saved')).toBeTruthy();
     expect(within(ledger).getByText('2 · Sustained playback for 30 seconds')).toBeTruthy();
     expect(within(ledger).getByText('17 events · 3 browsers')).toBeTruthy();
     expect(within(ledger).getByText('approx. 8 events · browser count unavailable')).toBeTruthy();
