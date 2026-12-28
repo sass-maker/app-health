@@ -890,6 +890,17 @@ function clientEndpointWindow(url: URL, endpointWindow: ReturnType<typeof online
     : {};
 }
 
+function dailyReportPayload(url: URL, report: Parameters<typeof dailyEngagementClientPayload>[0]) {
+  return dailyEngagementClientPayload(
+    report,
+    url.searchParams.get('capture_applicability') === '1',
+    url.searchParams.get('browser_visitor_unknown_reason') === '1',
+    url.searchParams.get('feedback_applicability') === '1',
+    url.searchParams.get('primary_action') === '1',
+    url.searchParams.get('primary_coverage') === '1',
+  );
+}
+
 async function handleDailyEngagementRoute(
   request: Request,
   _bundle: AdapterBundle,
@@ -962,14 +973,7 @@ async function handleDailyEngagementRoute(
       return json(200, briefing, true);
     }
     const speedClass = dailySpeedClass(url);
-    const payload = dailyEngagementClientPayload(
-      await measureOwnerRouteRead(timings, loadReport),
-      url.searchParams.get('capture_applicability') === '1',
-      url.searchParams.get('browser_visitor_unknown_reason') === '1',
-      url.searchParams.get('feedback_applicability') === '1',
-      url.searchParams.get('primary_action') === '1',
-      url.searchParams.get('primary_coverage') === '1',
-    );
+    const payload = dailyReportPayload(url, await measureOwnerRouteRead(timings, loadReport));
     const coverage = clientEndpointWindow(url, endpointWindow);
     if (speedClass === null) return json(200, { ...payload, ...coverage }, true);
     return json(
