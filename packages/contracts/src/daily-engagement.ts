@@ -94,7 +94,7 @@ const externalPrimarySources: ReadonlyMap<string, readonly [string, string]> = n
   ['chatgpt-memory-insights', ['Memory analyses completed', 'Private in browser']],
   ['live', ['Bucket list items saved', 'Product database']],
   ['karte', ['Pages created and still published', 'Product database']],
-  ['rolepatch', ['Applications moved to applied', 'Product database']],
+  ['rolepatch', ['Distinct jobs moved to applied', 'Product database']],
   ['starboard', ['New projects saved', 'Product database']],
   ['swe-interview-prep', ['Learning sessions completed', 'Product database']],
   ['motion', ['Motion sessions completed', 'Deferred']],
@@ -104,6 +104,7 @@ const PrimaryCoverage = z
   .object({
     metric: z.string().min(1).max(160),
     source: z.string().min(1).max(80),
+    total: z.number().int().nonnegative().safe().optional(),
     status: z.enum(['observed', 'unconfirmed', 'disconnected', 'deferred']),
   })
   .strict();
@@ -111,6 +112,7 @@ const PrimaryCoverage = z
 export function dailyPrimaryCoverage(
   id: string,
   action?: { name: string; count: number },
+  total?: number | null,
 ): z.infer<typeof PrimaryCoverage> | undefined {
   const mapping = dailyPrimaryActions.get(id);
   if (mapping)
@@ -123,6 +125,13 @@ export function dailyPrimaryCoverage(
           : 'unconfirmed',
     };
   const external = externalPrimarySources.get(id);
+  if (
+    external?.[1] === 'Product database' &&
+    typeof total === 'number' &&
+    Number.isSafeInteger(total) &&
+    total >= 0
+  )
+    return { metric: external[0], source: external[1], status: 'observed', total };
   if (external)
     return {
       metric: external[0],

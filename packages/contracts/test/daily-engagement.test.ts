@@ -27,3 +27,12 @@ it('does not treat missing, unsafe or empty receipts as measured activity', () =
     );
   }
 });
+
+it('retains verified database zeros without accepting totals for private workflows', () => {
+  expect(dailyPrimaryCoverage('live', undefined, 0)).toMatchObject({
+    total: 0,
+    status: 'observed',
+  });
+  expect(dailyPrimaryCoverage('live', undefined, -1)?.total).toBeUndefined();
+  expect(dailyPrimaryCoverage('pace', undefined, 2)?.total).toBeUndefined();
+});

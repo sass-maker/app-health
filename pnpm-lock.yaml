@@ -198,6 +198,9 @@ importers:
       isbot:
         specifier: 5.2.2
         version: 5.2.2
+      jose:
+        specifier: 6.2.12
+        version: 6.2.12
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.20260722.1

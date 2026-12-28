@@ -1,0 +1,105 @@
+import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
+import type { D1DatabaseLike } from './d1-adapter.js';
+import type { FleetProductionMetricBindings } from './fleet-metric-summary.js';
+import { readPublicJson } from './public-body.js';
+import { dailyEngagementWindow } from './daily-engagement-report.js';
+
+const issuer = 'https://token.actions.githubusercontent.com';
+const keys = createRemoteJWKSet(new URL(issuer + '/.well-known/jwks'));
+const destination = 'https://health.sassmaker.com/v1/fleet/daily-actions';
+const sources = new Map<string, readonly [string, string, string]>([
+  ['1343107551', ['Significant-Hobbies/live', '125749502', 'live']],
+  ['1163586959', ['Codevetter/starboard', '305881863', 'starboard']],
+  ['1152636409', ['Significant-Hobbies/swe-interview-prep', '125749502', 'swe-interview-prep']],
+  ['1173915970', ['Significant-Hobbies/karte', '125749502', 'karte']],
+  ['1404321656', ['Significant-Hobbies/rolepatch', '125749502', 'rolepatch']],
+]);
+
+function sourceFor(claims: JWTPayload) {
+  const source = sources.get(String(claims.repository_id));
+  if (!source) return;
+  const [repository, owner, id] = source;
+  if (
+    claims.repository !== repository ||
+    claims.repository_owner_id !== owner ||
+    claims.ref !== 'refs/heads/main' ||
+    claims.ref_type !== 'branch' ||
+    claims.sub !== 'repo:' + repository + ':ref:refs/heads/main' ||
+    claims.workflow_ref !== repository + '/.github/workflows/daily-actions.yml@refs/heads/main' ||
+    (claims.job_workflow_ref && claims.job_workflow_ref !== claims.workflow_ref) ||
+    claims.runner_environment !== 'github-hosted' ||
+    !['schedule', 'workflow_dispatch'].includes(String(claims.event_name))
+  )
+    return;
+  return id;
+}
+
+const insert = `INSERT INTO daily_product_actions(workspace_id,app_id,catalog_id,slot,day,total)
+ SELECT c.workspace_id,c.app_id,c.catalog_id,?, ?, ?
+ FROM current_workspace_catalog c
+ JOIN workspaces w ON w.id=c.workspace_id
+ JOIN apps a ON a.id=c.app_id AND a.archived_at IS NULL
+ WHERE c.workspace_id=? AND w.owner_id=? AND c.catalog_id=? AND c.lifecycle IN ('active','primary')
+ ON CONFLICT(workspace_id,catalog_id,slot) DO UPDATE SET
+ app_id=excluded.app_id,day=excluded.day,total=excluded.total
+ WHERE excluded.day>daily_product_actions.day`;
+
+function aggregate(value: unknown, date: string) {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    Object.keys(value).length !== 2
+  )
+    return;
+  const body = value as Record<string, unknown>;
+  const count = body.count;
+  if (
+    body.date === date &&
+    typeof count === 'number' &&
+    Number.isSafeInteger(count) &&
+    count >= 0 &&
+    count <= 1000000
+  )
+    return count;
+}
+
+export async function handleDailyProductActions(
+  request: Request,
+  env: FleetProductionMetricBindings & { DB?: D1DatabaseLike },
+  now = Date.now(),
+) {
+  const reject = (status: number) =>
+    new Response(null, { status, headers: { 'cache-control': 'no-store' } });
+  if (request.url !== destination || request.method !== 'POST' || request.headers.has('origin'))
+    return reject(404);
+  const {
+    DB,
+    FLEET_PRODUCTION_ACCOUNT_USER_ID: owner,
+    FLEET_PRODUCTION_WORKSPACE_ID: workspace,
+  } = env;
+  if (!DB || !workspace || !owner) return reject(503);
+  const token = request.headers
+    .get('authorization')
+    ?.match(/^Bearer ([A-Za-z0-9_.-]{32,8192})$/)?.[1];
+  if (!token) return reject(401);
+  const day = dailyEngagementWindow(null, now);
+  if ('error' in day) return reject(400);
+  const count = aggregate(await readPublicJson(request, 128).catch(() => null), day.date);
+  if (count === undefined) return reject(400);
+  const verified = await jwtVerify(token, keys, {
+    issuer,
+    audience: destination,
+    algorithms: ['RS256'],
+    requiredClaims: ['exp', 'iat', 'nbf'],
+    maxTokenAge: '5m',
+    currentDate: new Date(now),
+  }).catch(() => null);
+  if (!verified) return reject(401);
+  const id = sourceFor(verified.payload);
+  if (!id) return reject(403);
+  const result = await DB.prepare(insert)
+    .bind(Math.floor(day.to / 86400000) % 31, day.date, count, workspace, owner, id)
+    .run();
+  return reject(result.success && result.meta.changes === 1 ? 204 : 409);
+}

@@ -1891,3 +1891,21 @@ it.each([
   expect(report.products[0].primary_action).toBeUndefined();
   expect(report.products[0].cta_status).toBe('unknown');
 });
+
+it('exposes aggregate snapshots only to opted-in clients and keeps no-data distinct from zero', async () => {
+  const rows = catalog(2);
+  Object.assign(rows[0], { catalog_id: 'live', daily_total: 0 });
+  rows[1].catalog_id = 'karte';
+  const report = await composeDailyEngagementReport({
+    db: new MockDatabase(rows, []),
+    workspaceId: 'ws-1',
+    date: DAY,
+    now: NOW,
+    includeDailyTotals: true,
+  });
+  const legacy = dailyEngagementClientPayload(report, true, true, true, true);
+  expect(legacy.products[0].primary_coverage).toBeUndefined();
+  const current = dailyEngagementClientPayload(report, true, true, true, true, true);
+  expect(current.products[0].primary_coverage).toMatchObject({ total: 0, status: 'observed' });
+  expect(current.products[1].primary_coverage?.total).toBeUndefined();
+});

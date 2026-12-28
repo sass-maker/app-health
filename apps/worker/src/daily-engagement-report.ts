@@ -43,6 +43,7 @@ const DAY_MS = 86_400_000;
 const INDIA_OFFSET_MS = 330 * 60_000;
 
 export interface CatalogProductRow {
+  daily_total?: number | null;
   catalog_id: string;
   app_id: string;
   catalog_name: string;
@@ -682,6 +683,7 @@ function buildProductReport(
   const ctaMeasured = isProductCtaMeasured(row, visitor, input, indexes.ctaByApp);
   const ctas = productCtas(row, input, visitor, indexes.ctaByApp, ctaMeasured);
   const primary = primaryReceipt(row, input);
+  const snapshot = dailyPrimaryCoverage(row.catalog_id, primary, row.daily_total);
   const logCounts = indexes.logCounts.get(row.catalog_id);
   const feedback = metricCount('feedback', input, row, logCounts);
   const newsletter = metricCount('newsletter', input, row, logCounts);
@@ -694,7 +696,7 @@ function buildProductReport(
   const apiActivity = productApiActivity(row, input, indexes);
   const measured =
     Number(browserMetrics.measured) +
-    Number(ctas.length > 0 || !!primary) +
+    Number(ctas.length > 0 || !!primary || snapshot?.total !== undefined) +
     Number(logsMeasured) +
     Number(nativeSessions !== null) +
     Number(apiActivity !== null);
@@ -706,6 +708,7 @@ function buildProductReport(
     browser_visitors_applicability: browserVisitorApplicability(input, row.catalog_id),
     browser_visitors_unknown_reason: browserMetrics.unknownReason,
     ...(primary ? { primary_action: primary } : {}),
+    ...(snapshot?.total !== undefined ? { primary_coverage: snapshot } : {}),
     cta_events: ctas,
     cta_status: productCtaStatus(row, ctas, input),
     feedback_submitted: feedback,
@@ -948,7 +951,8 @@ export function dailyEngagementClientPayload(
     includeBrowserVisitorUnknownReason &&
     includeFeedbackApplicability &&
     includePrimaryAction &&
-    !includePrimaryCoverage
+    !includePrimaryCoverage &&
+    !report.products.some((p) => p.primary_coverage)
   )
     return report;
   return {
@@ -956,7 +960,8 @@ export function dailyEngagementClientPayload(
     products: report.products.map((row) => {
       const legacyRow: Partial<DailyEngagementProductReportV1> = { ...row };
       const coverage =
-        includePrimaryCoverage && dailyPrimaryCoverage(row.catalog_id, row.primary_action);
+        includePrimaryCoverage &&
+        dailyPrimaryCoverage(row.catalog_id, row.primary_action, row.primary_coverage?.total);
       if (coverage) legacyRow.primary_coverage = coverage;
       else delete legacyRow.primary_coverage;
       if (!includePrimaryAction) delete legacyRow.primary_action;
@@ -1008,20 +1013,32 @@ async function readDailyEngagementCatalog(
   db: D1DatabaseLike,
   workspaceId: string,
   scope?: { appId: string; environmentId: string },
+  snapshot?: { date: string; to: number },
 ): Promise<CatalogProductRow[]> {
   const result = await db
     .prepare(
       `SELECT c.catalog_id, c.app_id, c.catalog_name, c.browser_visitors, c.native_sessions, c.server_requests, e.id AS environment_id,
          ac.first_received_at AS analytics_first_received_at
+         ${snapshot ? ', d.total AS daily_total' : ''}
        FROM current_workspace_catalog c
        LEFT JOIN environments e ON e.app_id = c.app_id AND lower(e.name) = 'production'
        LEFT JOIN environment_capabilities ac ON ac.app_id = c.app_id
          AND ac.environment_id = e.id AND ac.capability = 'analytics'
+       ${
+         snapshot
+           ? `LEFT JOIN daily_product_actions d ON d.workspace_id=c.workspace_id AND d.catalog_id=c.catalog_id
+       AND d.app_id=c.app_id AND d.slot=? AND d.day=? AND e.id IS NOT NULL`
+           : ''
+       }
        WHERE c.workspace_id = ? AND c.lifecycle IN ('primary', 'active')
          ${scope ? 'AND c.app_id = ? AND e.id = ?' : ''}
        ORDER BY c.catalog_id LIMIT ${MAX_PORTFOLIO_CATALOG_PRODUCTS + 1}`,
     )
-    .bind(workspaceId, ...(scope ? [scope.appId, scope.environmentId] : []))
+    .bind(
+      ...(snapshot ? [Math.floor(snapshot.to / 86400000) % 31, snapshot.date] : []),
+      workspaceId,
+      ...(scope ? [scope.appId, scope.environmentId] : []),
+    )
     .all<CatalogProductRow>();
   if (result.results.length > MAX_PORTFOLIO_CATALOG_PRODUCTS)
     throw new Error('daily engagement catalog exceeds portfolio capacity');
@@ -1375,6 +1392,7 @@ interface DailyReportOptions {
   partialCtaCatalogIds?: readonly string[];
   ctaNotApplicableCatalogIds?: readonly string[];
   confirmedLogMetricsByCatalogId?: Readonly<Record<string, readonly MetricKind[]>>;
+  includeDailyTotals?: boolean;
   scope?: { appId: string; environmentId: string };
   captureCountsService?: DailyCaptureCountsService;
   endpointColdBucket?: Pick<R2Bucket, 'get'>;
@@ -1386,7 +1404,12 @@ export async function composeDailyEngagementReport(
 ): Promise<DailyEngagementReportV1> {
   const window = dailyEngagementWindow(args.date, args.now);
   if ('error' in window) throw Object.assign(new Error(window.error), { status: 400 });
-  const catalog = await readDailyEngagementCatalog(args.db, args.workspaceId, args.scope);
+  const catalog = await readDailyEngagementCatalog(
+    args.db,
+    args.workspaceId,
+    args.scope,
+    args.includeDailyTotals ? window : undefined,
+  );
   const appIds = catalog.map((row) => row.app_id);
   const sourceCatalogIds = catalog.map((row) => row.catalog_id);
   const ctaEventNamesByCatalogId = args.ctaEventNamesByCatalogId ?? {};

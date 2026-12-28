@@ -813,3 +813,31 @@ const report = {
     },
   ],
 };
+
+it('inspects private reach, database zeros and absent definitions without a second daily read', async () => {
+  const daily = structuredClone(report);
+  Object.assign(daily.products[0], {
+    catalog_id: 'live',
+    primary_coverage: {
+      metric: 'Bucket list items saved',
+      source: 'Product database',
+      status: 'observed',
+      total: 0,
+    },
+  });
+  Object.assign(daily.products[1], { catalog_id: 'pace', native_sessions: 3 });
+  const fetch = vi.fn(async (input: RequestInfo | URL) =>
+    Response.json(String(input).includes('/portfolio-briefing') ? briefing : daily),
+  );
+  vi.stubGlobal('fetch', fetch);
+  render(<DailyEngagement ownerToken="owner" />);
+  const panel = within(await screen.findByRole('region', { name: 'Daily action coverage' }));
+  fireEvent.click(panel.getByRole('button', { name: /Reported/ }));
+  expect(panel.getByRole('list').textContent).toContain('0Bucket list items saved');
+  fireEvent.click(panel.getByRole('button', { name: /Reach only/ }));
+  expect(panel.getByRole('list').textContent).toContain('3 native sessions');
+  expect(panel.getByRole('list').textContent).not.toContain('Bucket list');
+  fireEvent.click(panel.getByRole('button', { name: /Reach only/ }));
+  expect(panel.queryByRole('list')).toBeNull();
+  expect(requestsFor(fetch, '/daily-engagement')).toHaveLength(1);
+});

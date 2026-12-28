@@ -1,7 +1,7 @@
+import { actionEvidence, DailyCoverage } from './DailyCoverage.js';
 import { useWorkspaceScope } from './lib/workspace-scope.js';
 import {
   CatalogImportRequestV1,
-  dailyPrimaryCoverage,
   MAX_PORTFOLIO_CATALOG_PRODUCTS,
   PortfolioBriefingV1,
   type BriefingTraffic,
@@ -454,11 +454,9 @@ function displayResponse(product: DailyProduct): string {
 }
 
 function primaryLabel(product: DailyProduct): string {
-  const action = product.primary_action;
-  const coverage = dailyPrimaryCoverage(product.catalog_id, action);
+  const { definition: coverage, count } = actionEvidence(product);
   if (!coverage) return 'Primary action unavailable here';
-  if (coverage.status === 'observed' && action)
-    return action.count.toLocaleString() + ' · ' + coverage.metric;
+  if (count !== null) return count.toLocaleString() + ' · ' + coverage.metric;
   if (coverage.status === 'unconfirmed') return 'Unknown · ' + coverage.metric;
   return coverage.source + ' · ' + coverage.metric;
 }
@@ -568,6 +566,7 @@ function Stat({
   value,
   detail,
   loading = false,
+  tone = 'neutral',
   className = '',
 }: {
   label: string;
@@ -578,7 +577,9 @@ function Stat({
   className?: string;
 }): ReactElement {
   return (
-    <div className={`min-w-0 rounded-lg border bg-card p-4 ${className}`}>
+    <div
+      className={`min-w-0 border-t-2 px-2 py-3 sm:px-3 ${{ neutral: 'border-muted-foreground/40', sky: 'border-sky-500', green: 'border-emerald-500', amber: 'border-amber-500' }[tone]} ${className}`}
+    >
       <p className="text-[11px] font-medium tracking-[0.03em] text-muted-foreground">{label}</p>
       <div
         className={`mt-3 min-h-10 break-words font-medium tabular-nums text-foreground ${
@@ -825,10 +826,7 @@ function valueForSort(
   if (traffic === 'bots' && (key === 'browser' || key === 'actions')) return null;
   if (key === 'browser') return product.browser_visitors;
   if (key === 'change') return row?.browser_change ?? null;
-  if (key === 'actions')
-    return dailyPrimaryCoverage(product.catalog_id, product.primary_action)?.status === 'observed'
-      ? (product.primary_action?.count ?? null)
-      : null;
+  if (key === 'actions') return actionEvidence(product).count;
   if (key === 'pageviews') return row?.pageviews ?? null;
   return responseCount(product);
 }
@@ -1397,17 +1395,15 @@ function Summary({
     (total, product) => total + (product.browser_visitors ?? 0),
     0,
   );
-  const sources = report.products.map((p) => dailyPrimaryCoverage(p.catalog_id, p.primary_action));
+  const sources = report.products.map((p) => actionEvidence(p).definition);
   const mapped = sources.filter(
     (s) => s?.status === 'observed' || s?.status === 'unconfirmed',
   ).length;
   const deferred = sources.filter((s) => s?.status === 'deferred').length;
   const inScope = sources.length - deferred;
   const receipts = report.products.flatMap((product) => {
-    const action = product.primary_action;
-    return action && dailyPrimaryCoverage(product.catalog_id, action)?.status === 'observed'
-      ? [action.count]
-      : [];
+    const { count } = actionEvidence(product);
+    return count === null ? [] : [count];
   });
   const measuredActionProducts = report.products.filter(
     (product) => product.cta_status === 'measured',
@@ -1460,7 +1456,7 @@ function Summary({
 
   return (
     <section aria-label="Selected day summary" className="space-y-4">
-      <div className="grid grid-cols-2 gap-x-5 sm:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-x-1 gap-y-3 sm:grid-cols-3 xl:grid-cols-6">
         <Stat
           label="known browser counts"
           value={nonBotMetric(
@@ -1529,7 +1525,8 @@ function Summary({
           tone={attentionItems.length ? 'amber' : 'neutral'}
         />
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-3 text-[11px] text-muted-foreground">
+      {traffic !== 'bots' && <DailyCoverage key={report.date} products={report.products} />}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
         <span>
           {report.product_count} linked products · capacity {MAX_PORTFOLIO_CATALOG_PRODUCTS}
         </span>
@@ -1540,12 +1537,15 @@ function Summary({
         {report.sampled ? <Badge variant="outline">some sources sampled</Badge> : null}
       </div>
       <details className="text-xs text-muted-foreground">
-        <summary className="min-h-11 cursor-pointer py-2 font-medium">action coverage</summary>
+        <summary className="min-h-11 cursor-pointer py-2 font-medium">
+          How actions are counted
+        </summary>
         <p className="pb-3">
           {mapped} of {inScope} products have daily event mappings. {inScope - mapped} lack a daily
           source. {deferred > 0 && `${deferred} deferred. `}
-          Primary actions count unsampled events matched to each product’s definition. Missing
-          receipts remain unknown. Counts may include owner activity or automation.
+          Primary actions use confirmed daily totals or unsampled events matched to each product’s
+          definition. A database total can be zero. Missing receipts remain unknown. Counts may
+          include owner activity or automation.
         </p>
         <p className="pb-3">
           Tracked CTA events ·{' '}
