@@ -456,7 +456,12 @@ function displayResponse(product: DailyProduct): string {
 function primaryLabel(product: DailyProduct): string {
   const { definition: coverage, count } = actionEvidence(product);
   if (!coverage) return 'Primary action unavailable here';
-  if (count !== null) return count.toLocaleString() + ' · ' + coverage.metric;
+  if (count !== null)
+    return (
+      count.toLocaleString() +
+      (coverage.source === 'UTC totals only' ? ' UTC · ' : ' · ') +
+      coverage.metric
+    );
   if (coverage.status === 'unconfirmed') return 'Unknown · ' + coverage.metric;
   return coverage.source + ' · ' + coverage.metric;
 }
@@ -1400,8 +1405,8 @@ function Summary({
   const deferred = sources.filter((s) => s?.status === 'deferred').length;
   const inScope = sources.length - deferred;
   const receipts = report.products.flatMap((product) => {
-    const { count } = actionEvidence(product);
-    return count === null ? [] : [count];
+    const { count, definition } = actionEvidence(product);
+    return count === null || definition?.source === 'UTC totals only' ? [] : [count];
   });
   const measuredActionProducts = report.products.filter(
     (product) => product.cta_status === 'measured',
@@ -1491,7 +1496,7 @@ function Summary({
               ? BOT_IDENTITY_DETAIL
               : [
                   receipts.length
-                    ? `${receipts.length} of ${inScope} products reported`
+                    ? `${receipts.length} of ${inScope} reported in IST`
                     : 'No confirmed events',
                   `${mapped} of ${inScope} mapped`,
                   measuredActionProducts
@@ -1539,11 +1544,12 @@ function Summary({
           How actions are counted
         </summary>
         <p className="pb-3">
-          {mapped} of {inScope} products have daily event mappings. {inScope - mapped} lack a daily
+          {mapped} of {inScope} products have a daily source. {inScope - mapped} lack a daily
           source. {deferred > 0 && `${deferred} deferred. `}
           Primary actions use confirmed daily totals or unsampled events matched to each product’s
-          definition. A database total can be zero. Missing receipts remain unknown. Counts may
-          include owner activity or automation.
+          definition. UTC totals appear separately and are excluded from the India-day sum. A
+          database total can be zero. Missing receipts remain unknown. Counts may include owner
+          activity or automation.
         </p>
         <p className="pb-3">
           Tracked CTA events ·{' '}

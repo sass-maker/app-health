@@ -841,3 +841,27 @@ it('inspects private reach, database zeros and absent definitions without a seco
   expect(panel.queryByRole('list')).toBeNull();
   expect(requestsFor(fetch, '/daily-engagement')).toHaveLength(1);
 });
+
+it('keeps successful provider totals on their UTC day outside the India-day sum', async () => {
+  const daily = structuredClone(report);
+  Object.assign(daily.products[0], {
+    catalog_id: 'free-ai',
+    primary_coverage: {
+      metric: 'Recorded chat and transcription successes',
+      source: 'UTC totals only',
+      status: 'observed',
+      total: 77,
+    },
+  });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) =>
+      Response.json(String(input).includes('/portfolio-briefing') ? briefing : daily),
+    ),
+  );
+  render(<DailyEngagement ownerToken="owner" />);
+  expect(
+    await screen.findAllByText('77 UTC · Recorded chat and transcription successes'),
+  ).toHaveLength(2);
+  expect(screen.getByText('primary action events').parentElement?.textContent).toContain('unknown');
+});

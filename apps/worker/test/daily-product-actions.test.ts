@@ -104,6 +104,14 @@ it('accepts an immutable count including zero from the pinned job only, with one
     ])
       expect(await post(bad)).toBe(403);
     expect(prepare).not.toHaveBeenCalled();
+    const utc = {
+      repository: 'sass-maker/free-ai',
+      repository_id: '1158400711',
+      repository_owner_id: '305889503',
+      sub: 'repo:sass-maker/free-ai:ref:refs/heads/main',
+      workflow_ref: 'sass-maker/free-ai/.github/workflows/daily-actions.yml@refs/heads/main',
+    };
+    expect(await post(utc)).toBe(400);
     expect(
       await post({ sub: 'repo:Significant-Hobbies@125749502/live@1343107551:ref:refs/heads/main' }),
     ).toBe(204);
@@ -112,6 +120,11 @@ it('accepts an immutable count including zero from the pinned job only, with one
     expect(sql.prepare('SELECT day,total,app_id FROM daily_product_actions').all()).toEqual([
       { day: value.date, total: 0, app_id: 'a' },
     ]);
+    sql.exec("INSERT INTO current_workspace_catalog VALUES ('w','a','free-ai','active')");
+    expect(await post(utc, { date: '2026-12-26', count: 22 })).toBe(204);
+    expect(
+      sql.prepare("SELECT day,total FROM daily_product_actions WHERE catalog_id='free-ai'").get(),
+    ).toEqual({ day: '2026-12-26', total: 22 });
   } finally {
     vi.unstubAllGlobals();
     sql.close();

@@ -8,6 +8,7 @@ const issuer = 'https://token.actions.githubusercontent.com';
 const keys = createRemoteJWKSet(new URL(issuer + '/.well-known/jwks'));
 const destination = 'https://health.sassmaker.com/v1/fleet/daily-actions';
 const sources = new Map<string, readonly [string, string, string]>([
+  ['1158400711', ['sass-maker/free-ai', '305889503', 'free-ai']],
   ['1343107551', ['Significant-Hobbies/live', '125749502', 'live']],
   ['1163586959', ['Codevetter/starboard', '305881863', 'starboard']],
   ['1152636409', ['Significant-Hobbies/swe-interview-prep', '125749502', 'swe-interview-prep']],
@@ -87,8 +88,8 @@ export async function handleDailyProductActions(
   if (!token) return reject(401);
   const day = dailyEngagementWindow(null, now);
   if ('error' in day) return reject(400);
-  const count = aggregate(await readPublicJson(request, 128).catch(() => null), day.date);
-  if (count === undefined) return reject(400);
+  const body = await readPublicJson(request, 128).catch(() => null);
+  if (!body) return reject(400);
   const verified = await jwtVerify(token, keys, {
     issuer,
     audience: destination,
@@ -100,8 +101,11 @@ export async function handleDailyProductActions(
   if (!verified) return reject(401);
   const id = sourceFor(verified.payload);
   if (!id) return reject(403);
+  const date = id === 'free-ai' ? new Date(now - 86400000).toISOString().slice(0, 10) : day.date;
+  const count = aggregate(body, date);
+  if (count === undefined) return reject(400);
   const result = await DB.prepare(insert)
-    .bind(Math.floor(day.to / 86400000) % 31, day.date, count, workspace, owner, id)
+    .bind((Date.parse(date) / 86400000) % 31, date, count, workspace, owner, id)
     .run();
   return reject(result.success && result.meta.changes === 1 ? 204 : 409);
 }
