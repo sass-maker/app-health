@@ -1,7 +1,11 @@
 import { portfolioFixture } from './portfolio-fixture.js';
 import { describe, expect, it } from 'vitest';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { DailyEngagementProductReportV1, DailyEngagementReportV1 } from '@app-health/contracts';
+import {
+  dailyPrimaryCoverage,
+  DailyEngagementProductReportV1,
+  DailyEngagementReportV1,
+} from '@app-health/contracts';
 import worker, { type Env } from '../src/index.js';
 import {
   buildDailyEngagementReport,
@@ -1808,6 +1812,14 @@ it('separates product receipts from intent in one event read alongside visitors 
     expect(report.products[0].primary_action).toEqual(
       rows.length === 1 && rows[0] === event ? { name, count: 2 } : undefined,
     );
+    const annotated = dailyEngagementClientPayload(report, true, true, true, true, true);
+    expect(DailyEngagementReportV1.parse(annotated).products[0].primary_coverage?.status).toBe(
+      report.products[0].primary_action ? 'observed' : 'unconfirmed',
+    );
+    expect(annotated.products[1].primary_coverage).toMatchObject({
+      status: 'disconnected',
+      metric: 'Bucket list items saved',
+    });
     expect(report.products[1].primary_action).toBeUndefined();
     expect(dailyEngagementClientPayload(report, true, true, true).products[0]).not.toHaveProperty(
       'primary_action',
@@ -1882,4 +1894,22 @@ it.each([
   });
   expect(report.products[0].primary_action).toBeUndefined();
   expect(report.products[0].cta_status).toBe('unknown');
+});
+
+it('keeps product-specific daily evidence separate from private, deferred and disconnected sources', () => {
+  const products =
+    'codevetter pace posttrainllm live saas-maker fleet-social chatgpt-memory-insights free-ai high-signal knowledge-base anime-list looptv swe-interview-prep calorie rolepatch karte starboard ai-game app-health motion web-playables what-it-takes-to-win sarthakagrawal-personal anchor meme-lab nutrition-formula-engine daddyrad techdata domain-inbox linkedin-insights'.split(
+      ' ',
+    );
+  const results = products.map(
+    (id) => dailyPrimaryCoverage(id, { name: 'anime.completed', count: 1 })?.status,
+  );
+  expect(results).not.toContain(undefined);
+  expect(products.filter((_, i) => results[i] === 'observed')).toEqual(['anime-list']);
+  expect(products.filter((_, i) => results[i] === 'deferred')).toEqual(['motion']);
+  expect(results.filter((s) => s === 'disconnected')).toHaveLength(16);
+  expect(dailyPrimaryCoverage('anime-list', { name: 'anime.status_saved', count: 2 })?.status).toBe(
+    'unconfirmed',
+  );
+  expect(dailyPrimaryCoverage('unknown')).toBeUndefined();
 });
