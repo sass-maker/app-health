@@ -39,7 +39,7 @@ jobs:
               headers:{authorization:'Bearer '+value,'content-type':'application/json'},
               body: JSON.stringify({product:process.env.PRODUCT})
             });
-            if (response.status!==204) { stage+=' HTTP '+response.status; throw Error(); }
+            if (response.status!==204) throw Error();
           } catch {
             console.error('Private aggregate unavailable at '+stage);
             process.exitCode=1;

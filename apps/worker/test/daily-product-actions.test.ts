@@ -158,7 +158,7 @@ it('accepts an immutable count including zero from the pinned job only, with one
         .prepare("SELECT day,total FROM daily_product_actions WHERE catalog_id='domain-inbox'")
         .get(),
     ).toEqual({ day: '2026-12-26', total: 5 });
-    expect(await post(trigger, { product: 'fleet-social' })).toBe(400);
+    expect(await post(trigger, { product: 'fleet-social' })).toBe(204);
     expect(await post(trigger, { product: 'fleet-social' })).toBe(400);
     expect(dailyProductTotal).toHaveBeenCalledTimes(2);
     expect(

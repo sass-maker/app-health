@@ -138,7 +138,9 @@ export async function handleDailyProductActions(
     source === 'private-trigger'
       ? await privateSnapshot(body, env, now, day.date)
       : submittedSnapshot(source, body, now, day.date);
-  if (!snapshot || snapshot.count === undefined) return reject(400);
+  if (!snapshot) return reject(400);
+  // A public workflow result must not reveal whether private activity existed.
+  if (snapshot.count === undefined) return reject(source === 'private-trigger' ? 204 : 400);
   const { date, count, id } = snapshot;
   const result = await DB.prepare(insert)
     .bind((Date.parse(date) / 86400000) % 31, date, count, workspace, owner, id)
