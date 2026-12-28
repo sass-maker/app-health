@@ -1,3 +1,4 @@
+import { URL } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
@@ -95,6 +96,7 @@ it('accepts an immutable count including zero from the pinned job only, with one
       { ref: 'other' },
       { ref_type: 'tag' },
       { sub: 'other' },
+      { sub: 'repo:Significant-Hobbies@125749502/live@1163586959:ref:refs/heads/main' },
       { workflow_ref: 'other' },
       { job_workflow_ref: 'other' },
       { runner_environment: 'other' },
@@ -102,7 +104,9 @@ it('accepts an immutable count including zero from the pinned job only, with one
     ])
       expect(await post(bad)).toBe(403);
     expect(prepare).not.toHaveBeenCalled();
-    expect(await post()).toBe(204);
+    expect(
+      await post({ sub: 'repo:Significant-Hobbies@125749502/live@1343107551:ref:refs/heads/main' }),
+    ).toBe(204);
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(await post({ event_name: 'workflow_dispatch' }, { ...value, count: 2 })).toBe(409);
     expect(sql.prepare('SELECT day,total,app_id FROM daily_product_actions').all()).toEqual([

@@ -567,18 +567,16 @@ function Stat({
   detail,
   loading = false,
   tone = 'neutral',
-  className = '',
 }: {
   label: string;
   value: string;
   detail: string;
   loading?: boolean;
   tone?: 'neutral' | 'sky' | 'green' | 'amber';
-  className?: string;
 }): ReactElement {
   return (
     <div
-      className={`min-w-0 border-t-2 px-2 py-3 sm:px-3 ${{ neutral: 'border-muted-foreground/40', sky: 'border-sky-500', green: 'border-emerald-500', amber: 'border-amber-500' }[tone]} ${className}`}
+      className={`min-w-0 border-t-2 px-2 py-3 sm:px-3 ${{ neutral: 'border-muted-foreground/40', sky: 'border-sky-500', green: 'border-emerald-500', amber: 'border-amber-500' }[tone]}`}
     >
       <p className="text-[11px] font-medium tracking-[0.03em] text-muted-foreground">{label}</p>
       <div

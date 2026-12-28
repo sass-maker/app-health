@@ -19,12 +19,14 @@ function sourceFor(claims: JWTPayload) {
   const source = sources.get(String(claims.repository_id));
   if (!source) return;
   const [repository, owner, id] = source;
+  const immutable = repository.replace('/', '@' + owner + '/') + '@' + claims.repository_id;
+  const subjects = [repository, immutable].map((name) => 'repo:' + name + ':ref:refs/heads/main');
   if (
     claims.repository !== repository ||
     claims.repository_owner_id !== owner ||
     claims.ref !== 'refs/heads/main' ||
     claims.ref_type !== 'branch' ||
-    claims.sub !== 'repo:' + repository + ':ref:refs/heads/main' ||
+    !subjects.includes(String(claims.sub)) ||
     claims.workflow_ref !== repository + '/.github/workflows/daily-actions.yml@refs/heads/main' ||
     (claims.job_workflow_ref && claims.job_workflow_ref !== claims.workflow_ref) ||
     claims.runner_environment !== 'github-hosted' ||

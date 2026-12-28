@@ -308,6 +308,17 @@ for (const width of [390, 768, 1440]) {
         quality: 88,
         path: fileURLToPath(new URL(`briefing-after-${width}-${theme}.jpg`, evidence)),
       });
+      const coverage = report.getByRole('region', { name: 'Daily action coverage' });
+      const reach = coverage.getByRole('button', { name: /Reach only/ });
+      await reach.click();
+      await expect(coverage.getByRole('list')).toBeVisible();
+      await expect(coverage).toContainText('Completions stay private');
+      await coverage.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await page.screenshot({
+        path: fileURLToPath(new URL(`coverage-${width}-${theme}.png`, evidence)),
+      });
+      await reach.click();
+      await expect(coverage.getByRole('list')).toHaveCount(0);
       const sources = report
         .getByRole('heading', { name: 'where traffic came from' })
         .locator('..')

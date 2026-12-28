@@ -941,9 +941,7 @@ async function handleDailyEngagementRoute(
             workspaceId,
             query,
             scope,
-            includeDailyTotals:
-              !!env.FLEET_PRODUCTION_ACCOUNT_USER_ID &&
-              workspaceId === env.FLEET_PRODUCTION_WORKSPACE_ID,
+            includeDailyTotals: workspaceId === env.FLEET_PRODUCTION_WORKSPACE_ID,
             date: url.searchParams.get('date'),
             now,
             ctaEventNamesByCatalogId: dailyCtaEventNamesForDate(day.date),
