@@ -55,6 +55,7 @@ it('distinguishes CTA repeats, distinct browsers, unavailable counts and measure
   const daily = structuredClone(report);
   Object.assign(daily.products[0], {
     catalog_id: 'looptv',
+    action_browsers: { total: 2, returning: 1 },
     primary_action: { name: 'looptv.playback.sustained_30s', count: 2 },
   });
   Object.assign(daily.products[1], { catalog_id: 'live' });
@@ -74,7 +75,11 @@ it('distinguishes CTA repeats, distinct browsers, unavailable counts and measure
   const mobile = screen.getByRole('list', { name: 'Portfolio project ledger' });
   for (const ledger of [table, mobile]) {
     expect(within(ledger).getByText('Product database · Bucket list items saved')).toBeTruthy();
-    expect(within(ledger).getByText('2 · Sustained playback for 30 seconds')).toBeTruthy();
+    expect(
+      within(ledger).getByText(
+        '2 · Sustained playback for 30 seconds · 1 of 2 browsers acted on a return visit',
+      ),
+    ).toBeTruthy();
     expect(within(ledger).getByText('17 events · 3 browsers')).toBeTruthy();
     expect(within(ledger).getByText('approx. 8 events · browser count unavailable')).toBeTruthy();
     expect(within(ledger).getByText('0 events · 0 browsers')).toBeTruthy();

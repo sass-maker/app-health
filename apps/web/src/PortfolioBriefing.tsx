@@ -453,6 +453,24 @@ function displayResponse(product: DailyProduct): string {
   );
 }
 
+function browserUse(products: DailyProduct[]) {
+  const observed = products.flatMap((p) => (p.action_browsers ? [p.action_browsers] : []));
+  if (!observed.length) return 'Return visits with actions unknown';
+  const total = observed.reduce((sum, p) => sum + p.total, 0);
+  const returning = observed.reduce((sum, p) => sum + p.returning, 0);
+  const scope =
+    products.length > 1
+      ? ' across ' + observed.length + (observed.length === 1 ? ' product' : ' products')
+      : '';
+  return (
+    returning.toLocaleString() +
+    ' of ' +
+    total.toLocaleString() +
+    ' browsers acted on a return visit' +
+    scope
+  );
+}
+
 function primaryLabel(product: DailyProduct): string {
   const { definition: coverage, count } = actionEvidence(product);
   if (!coverage) return 'Primary action unavailable here';
@@ -460,7 +478,8 @@ function primaryLabel(product: DailyProduct): string {
     return (
       count.toLocaleString() +
       (coverage.source === 'UTC totals only' ? ' UTC · ' : ' · ') +
-      coverage.metric
+      coverage.metric +
+      (product.action_browsers ? ' · ' + browserUse([product]) : '')
     );
   if (coverage.status === 'unconfirmed') return 'Unknown · ' + coverage.metric;
   return coverage.source + ' · ' + coverage.metric;
@@ -1498,6 +1517,7 @@ function Summary({
                   receipts.length
                     ? `${receipts.length} of ${inScope} reported in IST`
                     : 'No confirmed events',
+                  browserUse(report.products),
                   `${mapped} of ${inScope} mapped`,
                   measuredActionProducts
                     ? `${actionEstimated ? '≈ ' : ''}${namedActionCount.toLocaleString()} tracked CTA events`
@@ -1549,7 +1569,10 @@ function Summary({
           Primary actions use confirmed daily totals or unsampled events matched to each product’s
           definition. UTC totals appear separately and are excluded from the India-day sum. A
           database total can be zero. Missing receipts remain unknown. Counts may include owner
-          activity or automation.
+          activity or automation. We count browsers that performed the primary event. Returning
+          means they performed it during a later visit, possibly on the same day. Each browser
+          counts once per product. Only unsampled events with complete browser and visit data
+          qualify.
         </p>
         <p className="pb-3">
           Tracked CTA events ·{' '}
