@@ -434,3 +434,46 @@ it('records restored back-forward cache visits without duplicating the initial p
   expect(restored.events.map((event) => event.type)).toEqual(['pageview']);
   expect(restored.attribution?.source).toBe('');
 });
+
+it.each([undefined, 'session'] as const)(
+  'fills a blank source on a new document without replacing the visit (%s)',
+  async (mode) => {
+    tracker().stop();
+    history.replaceState({}, '', '/first');
+    await install(mode);
+    await tracker().flush();
+    const first = validPayloads()[0];
+    expect(first.attribution?.source).toBe('');
+    tracker().stop();
+    history.replaceState({}, '', '/return?ref=publisher');
+    await install(mode);
+    await tracker().flush();
+    const [second] = validPayloads();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(second.session_id).toBe(first.session_id);
+    expect(second.visitor_id).toBe(first.visitor_id);
+    expect(second.attribution).toMatchObject({ source: 'publisher', entry_path: '/first' });
+    tracker().stop();
+    history.replaceState({}, '', '/next?utm_source=other');
+    await install(mode);
+    await tracker().flush();
+    expect(validPayloads()[0].attribution).toEqual(second.attribution);
+  },
+);
+
+it('recovers only the external host after a direct visit and ignores in-page tags', async () => {
+  tracker().stop();
+  history.replaceState({}, '', '/direct');
+  await install();
+  await tracker().flush();
+  history.pushState({}, '', '/internal?ref=internal');
+  await tracker().flush();
+  expect(validPayloads().at(-1)?.attribution?.source).toBe('');
+  tracker().stop();
+  history.replaceState({}, '', '/return');
+  vi.spyOn(document, 'referrer', 'get').mockReturnValue('https://example.org/private?secret=value');
+  await install();
+  await tracker().flush();
+  expect(validPayloads()[0].attribution?.source).toBe('example.org');
+  expect(JSON.stringify(validPayloads())).not.toContain('secret');
+});
