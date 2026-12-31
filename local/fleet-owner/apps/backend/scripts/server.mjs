@@ -29,6 +29,7 @@ import { BrandEvidenceStore, defaultBrandEvidencePath } from '../lib/brand-evide
 import { startBrandEvidenceScheduler } from '../lib/brand-evidence/scheduler.mjs';
 import { gatewayEnvironment } from '../lib/brand-evidence/gateway-environment.mjs';
 import { startEvidenceScheduler } from '../lib/dashboard-backend/evidence-scheduler.mjs';
+import { adoptionObservations, readAdoption, refreshAdoption } from '../lib/dashboard-backend/adoption.mjs';
 import { appHealthCredential, collectUsageEvidence, readUsageEvidence, summarizeUsageSnapshot, usageFailureSnapshot, usageObservations, writeUsageEvidence } from '../lib/dashboard-backend/usage-evidence.mjs';
 import { createWeeklyReview } from '../lib/dashboard-backend/weekly-review.mjs';
 import { readinessObservations } from '../lib/dashboard-backend/readiness.mjs';
@@ -167,6 +168,7 @@ if (command === 'status') {
     registryIdentity: dashboardRegistryIdentity(registryPath),
     readinessObservationProvider: (currentProjects) => [
       ...usageObservations(currentProjects, readUsageEvidence()),
+      ...(preview ? [] : adoptionObservations(currentProjects, readAdoption())),
       ...providerRevenueObservations(currentProjects, readProviderRevenueEvidence()),
       ...apiModelObservations(currentProjects, brandEvidenceStore),
     ],
@@ -178,6 +180,7 @@ if (command === 'status') {
     lanes: preview || process.env.SITE_HEALTH_SCHEDULED_REFRESH === '0' ? [] : [
       { id: 'provider-refresh', intervalMs: 10 * 60_000, run: () => prefillEvidence({ force: false }) },
       { id: 'indexing-followups', intervalMs: 60 * 60_000, run: () => metricRunController.start({ family: 'indexing', scope: 'portfolio' }) },
+      { id: 'adoption', intervalMs: 60 * 60_000, run: () => refreshAdoption() },
       { id: 'usage', intervalMs: 24 * 60 * 60_000,
         schedule: (now, startup) => refreshReceiptSchedule(
           readRefreshReceipt(store, 'usage'), 24 * 60 * 60_000, now, { startup },
@@ -229,6 +232,7 @@ if (command === 'status') {
         createWeeklyReview({ store, observations: [
           ...readinessObservations(store.projects, projectionProvider()),
           ...usageObservations(store.projects, readUsageEvidence()),
+          ...adoptionObservations(store.projects, readAdoption()),
           ...providerRevenueObservations(store.projects, readProviderRevenueEvidence()),
           ...apiModelObservations(store.projects, brandEvidenceStore),
         ] });
