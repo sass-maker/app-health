@@ -81,6 +81,7 @@ export async function refreshAdoption(force = false) {
   const { stdout } = await promisify(execFile)('/usr/bin/python3', ['-IB', provider],
     { timeout: 300000, maxBuffer: 128 * 1024 });
   const data = JSON.parse(stdout);
+  if (data?.portfolio && !catalogIds().length) throw new Error('Active portfolio catalog unavailable');
   if (!validAdoption(data)) throw new Error('Invalid account aggregate');
   const temp = cache + '.' + randomUUID();
   writeFileSync(temp, JSON.stringify(data), { mode: 0o600, flag: 'wx' });

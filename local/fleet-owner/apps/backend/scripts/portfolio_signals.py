@@ -4,8 +4,9 @@ from datetime import timedelta
 
 
 def collect(remote, owner, end, active):
-    if not owner or not owner.isascii() or "'" in owner or owner.count("@") != 1:
+    if not isinstance(owner, str) or not owner.isascii() or not owner.isprintable() or " " in owner or "'" in owner or owner.count("@") != 1:
         raise ValueError("missing owner")
+    owner = owner.lower()
     day = str(end - timedelta(days=1))
     start = str(end - timedelta(days=30))
     week = str(end - timedelta(days=7))

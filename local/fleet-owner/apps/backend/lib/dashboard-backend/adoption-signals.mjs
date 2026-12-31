@@ -83,7 +83,7 @@ export function portfolioText(data) {
     '| Project | Accounts | Repeat | Both weeks / earlier week | Actions | Sign-in accounts only | Browsers | API | MCP | Daily receipt |',
     '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
   ];
-  const ids = [...new Set([...Object.keys(portfolio), ...Object.keys(records)])].sort();
+  const ids = [...new Set([...Object.keys(portfolio), ...Object.keys(records), ...Object.keys(sessions ?? {})])].sort();
   for (const id of ids) {
     const p = portfolio[id] ?? {};
     const month = records[id]?.month?.other;
