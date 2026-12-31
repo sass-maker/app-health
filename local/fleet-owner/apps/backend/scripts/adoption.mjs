@@ -1,4 +1,6 @@
 import { readAdoption, refreshAdoption } from '../lib/dashboard-backend/adoption.mjs';
-const data = process.argv.includes('--refresh') ? await refreshAdoption(true) : readAdoption();
+import { portfolioText } from '../lib/dashboard-backend/adoption-signals.mjs';
+const data = process.argv.includes('--refresh') ? await refreshAdoption(true) :
+  process.argv.includes('--ensure') ? await refreshAdoption() : readAdoption();
 if (!data) throw new Error('Current local adoption aggregates unavailable');
-console.log(JSON.stringify(data, null, 2));
+console.log(process.argv.includes('--report') ? portfolioText(data) : JSON.stringify(data, null, 2));

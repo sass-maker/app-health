@@ -5,6 +5,15 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isCurrentPortfolioProject } from './domain-scope.mjs';
+import { sessionScopes, signalObservations, validSignals } from './adoption-signals.mjs';
+
+function catalogIds() {
+  const path = new URL('../../../../catalog/projects.json', import.meta.url);
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')).projects
+      .filter(p => p.lifecycle.portfolioStatus === 'active').map(p => p.id);
+  } catch { return []; }
+}
 
 const directory = join(homedir(), '.fleet', 'usage');
 const provider = join(directory, 'adoption.py');
@@ -20,8 +29,9 @@ const today = now => new Date(now + 330 * 60000).toISOString().slice(0, 10);
 
 function validPeriod(period) {
   return fields(period, ['other', 'agent', 'unknown', 'fixture', 'owner'])
-    && Object.values(period).every(row => fields(row, ['actions', 'accounts', 'repeat_accounts'])
+    && Object.values(period).every(row => fields(row, ['actions', 'accounts', 'repeat_accounts', 'retained'])
       && [row.actions, row.accounts, row.repeat_accounts].every(count)
+      && (!Object.hasOwn(row, 'retained') || (count(row.retained) && row.retained <= row.repeat_accounts))
       && row.repeat_accounts <= row.accounts && row.accounts + row.repeat_accounts <= row.actions);
 }
 
@@ -34,12 +44,20 @@ function validOperators(row, total) {
 }
 
 // No identifiers, URLs, arbitrary labels, or raw provider output enter the dashboard.
-export function validAdoption(data, now = Date.now()) {
-  return Boolean(fields(data, ['version', 'ownerRules', 'end', 'records', 'operators'])
+function validWindows(periods) {
+  if (!fields(periods, ['month', 'week', 'prior', 'day']) || !Object.values(periods).every(validPeriod)) return false;
+  const kept = periods.month?.other?.retained;
+  return kept === undefined || kept <= Math.min(periods.week?.other?.accounts ?? 0, periods.prior?.other?.accounts ?? 0);
+}
+
+export function validAdoption(data, now = Date.now(), scopes) {
+  return Boolean(fields(data, ['version', 'ownerRules', 'end', 'records', 'operators', 'sessions', 'portfolio', 'agentActivity'])
     && data.version === 1 && count(data.ownerRules) && data.ownerRules > 0 && data.end === today(now)
     && fields(data.records, products) && Object.keys(data.records).length
-    && Object.values(data.records).every(periods => fields(periods, ['month', 'week', 'prior', 'day'])
-      && Object.values(periods).every(validPeriod))
+    && Object.values(data.records).every(validWindows)
+    && (!Object.hasOwn(data, 'sessions') || (fields(data.sessions, sessionScopes)
+      && Object.values(data.sessions).every(validWindows)))
+    && validSignals(data, scopes ?? (data.portfolio ? catalogIds() : []))
     && (!Object.hasOwn(data, 'operators') || validOperators(data.operators, data.records.karte?.month?.agent?.actions ?? 0)));
 }
 
@@ -71,11 +89,12 @@ export async function refreshAdoption(force = false) {
 }
 
 export function adoptionObservations(projects, data, now = Date.now()) {
-  if (!validAdoption(data, now)) return [];
   const active = new Set(projects.filter(isCurrentPortfolioProject).map(p => p.id));
+  const known = catalogIds();
+  if (!validAdoption(data, now, known.length ? known : [...active])) return [];
   const observedAt = new Date(data.end + 'T00:00:00+05:30').toISOString();
   const window = new Date(Date.parse(observedAt) - 30 * day).toISOString() + ' to ' + observedAt;
-  const result = [];
+  const result = signalObservations(active, data, observedAt, window);
   for (const [scope, periods] of Object.entries(data.records)) {
     const projectId = games.includes(scope) ? 'web-playables' : scope;
     if (!active.has(projectId)) continue;
@@ -89,6 +108,9 @@ export function adoptionObservations(projects, data, now = Date.now()) {
     const month = periods.month ?? {};
     add('accounts', 'Verified non-owner accounts', month.other?.accounts, 'users');
     add('repeat', 'Accounts active on multiple dates', month.other?.repeat_accounts, 'users');
+    add('prior', 'Verified accounts in earlier week', periods.prior?.other?.accounts, 'users');
+    add('latest', 'Verified accounts in latest week', periods.week?.other?.accounts, 'users');
+    if (periods.prior?.other?.accounts) add('retained', 'Verified accounts in both weeks', month.other?.retained, 'users');
     add('actions', prefix ? 'Verified account retained saves' : 'Verified account actions', month.other?.actions);
     add('agent', 'Agent profiles', month.agent?.actions);
     add('owner', 'Excluded owner actions', month.owner?.actions);
