@@ -1,6 +1,7 @@
 """Read only owner-scoped, bounded aggregates. No cross-product identity joins."""
 
 from datetime import timedelta
+import json
 
 
 def collect(remote, owner, end, active):
@@ -71,22 +72,25 @@ def collect(remote, owner, end, active):
             break
         key = row.pop("catalog_id")
         result[key].update(row)
-    # Use a single resolution, bounded by the composite primary key.
-    endpoints = read(f""", sample AS MATERIALIZED (
-      SELECT c.catalog_id,c.surface,r.request_count,r.error_count,r.upstream_sampled
-      FROM current c CROSS JOIN endpoint_rollups r
-      ON r.app_id=c.app_id AND r.environment_id=c.environment_id
-      AND r.resolution_ms=60000
-      AND r.bucket_start>=unixepoch('{day} 00:00:00','-330 minutes')*1000
-      AND r.bucket_start<unixepoch('{end} 00:00:00','-330 minutes')*1000
-      LIMIT 10001)
-      SELECT catalog_id,surface,sum(request_count) requests,sum(error_count) errors,
-        max(upstream_sampled) sampled,(SELECT count(*) FROM sample) scanned
-      FROM sample GROUP BY catalog_id,surface""")
+    # Each environment gets a separate index range and limit, in one statement.
+    # Only the capped surface becomes unavailable if route volume spikes.
+    endpoints = read(f"""
+      SELECT c.catalog_id, c.surface,
+        (SELECT json_object('requests',sum(request_count),'errors',sum(error_count),
+                          'sampled',max(upstream_sampled),'scanned',count(*))
+         FROM (SELECT r.request_count,r.error_count,r.upstream_sampled
+               FROM endpoint_rollups r
+               WHERE r.app_id=c.app_id AND r.environment_id=c.environment_id
+               AND r.resolution_ms=60000
+               AND r.bucket_start>=unixepoch('{day} 00:00:00','-330 minutes')*1000
+               AND r.bucket_start<unixepoch('{end} 00:00:00','-330 minutes')*1000
+               LIMIT 4001)) AS summary
+      FROM current c""")
     for row in endpoints:
-        if row["scanned"] > 10000 or row["sampled"] != 0:
+        summary = json.loads(row["summary"])
+        if summary["scanned"] > 4000 or summary["sampled"] != 0:
             continue
         prefix = "mcp" if row["surface"] == "mcp" else "api"
         for metric in ("requests", "errors"):
-            result[row["catalog_id"]][prefix + "_" + metric] = row[metric]
+            result[row["catalog_id"]][prefix + "_" + metric] = summary[metric]
     return result

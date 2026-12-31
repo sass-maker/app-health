@@ -75,3 +75,12 @@ test('report preserves unknowns, distinguishes sign-ins and does not total accou
   assert.ok(text.includes('Karte agent profiles · 6'));
   assert.throws(() => portfolioText(sample));
 });
+
+test('catalog validation rejects private or unknown scopes and impossible agent activity', () => {
+  const unknown = { ...sample, portfolio: { 'unregistered-test-scope': {live_connections:0} } };
+  assert.equal(validAdoption(unknown, now), false);
+  assert.equal(validAdoption(unknown, now, ['unregistered-test-scope']), true);
+  for (const patch of [{views:4}, {interactions:3}, {profiles:5}, {observed:-1}, {visitor:'private'}]) {
+    assert.equal(validAdoption({...sample, agentActivity:{profiles:1,observed:3,views:2,interactions:1,...patch}}, now), false);
+  }
+});
