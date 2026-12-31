@@ -130,29 +130,44 @@
       return null;
     }
   }
-  function attribution(path) {
-    const url = new URL(path || location.href, location.href);
-    const value = (name) =>
-      String(
-        (!entered &&
-          (url.searchParams.get(`utm_${name}`) ||
-            (name === 'source' &&
-              (referralTag(url, 'ref') || referralTag(url, 'via') || referrer())))) ||
-          '',
-      )
-        .replace(/[^a-zA-Z0-9 _.,:+/-]/g, '')
-        .slice(0, 100);
+  const fields = ['source', 'medium', 'campaign', 'content', 'term'];
+  function tags(path, value) {
     return {
       ...Object.fromEntries(
-        ['source', 'medium', 'campaign', 'content', 'term'].map((name) => [name, value(name)]),
+        fields.map((name) => [
+          name,
+          String(value(name) || '')
+            .replace(/[^a-zA-Z0-9 _.,:+/-]/g, '')
+            .slice(0, 100),
+        ]),
       ),
-      entry_path: safePath(url.href),
+      entry_path: safePath(path),
     };
+  }
+  function attribution(path) {
+    const url = new URL(path || location.href, location.href);
+    return tags(
+      url.href,
+      (name) =>
+        !entered &&
+        (url.searchParams.get(`utm_${name}`) ||
+          (name === 'source' &&
+            (referralTag(url, 'ref') || referralTag(url, 'via') || referrer()))),
+    );
   }
 
   function referralTag(url, name) {
     const value = url.searchParams.get(name) || '';
     return /^[a-zA-Z0-9 _.,+-]{1,100}$/.test(value) ? value : '';
+  }
+
+  // A new document can supply the first known source during an active visit.
+  // Keep the original entry path and never mix campaigns or rewrite past batches.
+  function fillSource(current, path) {
+    const existing = current.attribution;
+    if (entered || fields.some((name) => existing[name])) return;
+    const incoming = attribution(path);
+    if (incoming.source) current.attribution = { ...incoming, entry_path: existing.entry_path };
   }
 
   function validVisit(value) {
@@ -178,7 +193,7 @@
         last: now,
         attribution: attribution(path),
       };
-    }
+    } else fillSource(visit, path);
     entered = true;
     visit = { ...visit, last: now };
     if (sessionOnly && storage && !writeStored(visitKey, visit)) {
@@ -201,7 +216,7 @@
         settled = true;
         clearTimeout(timeout);
         if (cancelOpen === fail) cancelOpen = undefined;
-        reject(new Error('Identity storage unavailable'));
+        reject();
       };
       const timeout = setTimeout(fail, 2000);
       cancelOpen = fail;
@@ -236,7 +251,7 @@
     return openIdentity(version).then(
       (db) =>
         new Promise((resolve, reject) => {
-          if (!enabled() || generation !== version) return reject(new Error('Identity cancelled'));
+          if (!enabled() || generation !== version) return reject();
           const transaction = db.transaction('scopes', 'readwrite');
           const timeout = setTimeout(cancel, 2000);
           let candidate;
@@ -255,12 +270,11 @@
           transactions.set(transaction, cancel);
           transaction.onabort = transaction.onerror = () => {
             finish();
-            reject(new Error('Identity transaction failed'));
+            reject();
           };
           transaction.oncomplete = () => {
             finish();
-            if (!enabled() || generation !== version)
-              return reject(new Error('Identity cancelled'));
+            if (!enabled() || generation !== version) return reject();
             if (meaningful && candidate) {
               try {
                 storage.setItem(migratedKey, '1');
@@ -325,22 +339,16 @@
                   : null;
               }
               if (!current) return;
+              if (meaningful) fillSource(current, path);
               current = {
                 id: current.id,
                 last: current.last,
                 visitor_id: visitor.id,
                 type: current.type,
-                attribution: {
-                  ...Object.fromEntries(
-                    ['source', 'medium', 'campaign', 'content', 'term'].map((name) => [
-                      name,
-                      String(current.attribution[name] || '')
-                        .replace(/[^a-zA-Z0-9 _.,:+/-]/g, '')
-                        .slice(0, 100),
-                    ]),
-                  ),
-                  entry_path: safePath(current.attribution.entry_path),
-                },
+                attribution: tags(
+                  current.attribution.entry_path,
+                  (name) => current.attribution[name],
+                ),
               };
               candidate = { visitor, visit: meaningful ? { ...current, last: now } : current };
               if (meaningful) store.put(candidate, scope);
@@ -384,9 +392,7 @@
         .split('/')
         .map((part) => {
           const decoded = decodeURIComponent(part);
-          return /[@?\s#\\]/.test(decoded) || /\d/.test(decoded) || decoded.length > 40
-            ? ':id'
-            : part;
+          return /[@?\s#\d\\]/.test(decoded) || decoded.length > 40 ? ':id' : part;
         })
         .join('/');
       return safe.length > 256 ? '/:path' : safe;
@@ -397,7 +403,7 @@
 
   function referrer() {
     try {
-      const host = document.referrer ? new URL(document.referrer).hostname : '';
+      const host = document.referrer && new URL(document.referrer).hostname;
       return host !== location.hostname && /^[a-z0-9.-]*$/i.test(host) ? host : '';
     } catch {
       return '';

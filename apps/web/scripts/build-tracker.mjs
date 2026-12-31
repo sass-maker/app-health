@@ -6,7 +6,7 @@ import { minify } from 'terser';
 const source = new URL('./tracker-source.js', import.meta.url);
 const output = new URL('../public/tracker.js', import.meta.url);
 const result = await minify(await readFile(source, 'utf8'), {
-  compress: { passes: 2 },
+  compress: { passes: 2, sequences: false },
   mangle: true,
   format: {
     preamble: '// Edit scripts/tracker-source.js',
