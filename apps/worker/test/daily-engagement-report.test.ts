@@ -1887,8 +1887,10 @@ it('includes session-only receipts while preserving visitor-only CTAs even when 
       dailyEngagementClientPayload(mixed, true, true, true, true, true).products[0].action_browsers,
     ).toBeUndefined();
     expect(
-      dailyEngagementClientPayload(mixed, true, true, true, true, true, true).products[0]
-        .action_browsers,
+      dailyEngagementClientPayload(mixed, true, true, true, true, {
+        primaryCoverage: true,
+        actionBrowsers: true,
+      }).products[0].action_browsers,
     ).toEqual({ total: 3, returning: 2 });
     insert.run(name, 'other', FROM, '');
     expect((await read()).products[0].action_browsers).toBeUndefined();

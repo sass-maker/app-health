@@ -963,9 +963,10 @@ export function dailyEngagementClientPayload(
   includeBrowserVisitorUnknownReason = false,
   includeFeedbackApplicability = false,
   includePrimaryAction = false,
-  includePrimaryCoverage = false,
-  includeActionBrowsers = false,
+  options: boolean | { primaryCoverage: boolean; actionBrowsers: boolean } = false,
 ) {
+  const includePrimaryCoverage = typeof options === 'boolean' ? options : options.primaryCoverage;
+  const includeActionBrowsers = typeof options !== 'boolean' && options.actionBrowsers;
   if (
     includeCaptureApplicability &&
     includeBrowserVisitorUnknownReason &&

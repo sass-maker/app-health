@@ -90,6 +90,28 @@ it('distinguishes CTA repeats, distinct browsers, unavailable counts and measure
   }
 });
 
+it.each([
+  [0, 'unknown'],
+  [12, '12'],
+] as const)('marks a partial browser sum with %i known visitors', async (count, label) => {
+  const daily = structuredClone(report);
+  daily.products[0].browser_visitors = count;
+  Object.assign(daily.products[1], {
+    browser_visitors_applicability: 'applicable',
+    browser_visitors_unknown_reason: 'sampled_visitor_group',
+  });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) =>
+      Response.json(String(input).includes('/portfolio-briefing') ? briefing : daily),
+    ),
+  );
+  render(<DailyEngagement ownerToken="owner" />);
+  const stat = (await screen.findByText('known browser counts')).parentElement!;
+  expect(within(stat).getByText(label)).toBeTruthy();
+  expect(stat.textContent).toContain('1 unknown');
+});
+
 it('shows browser counts, action intent, response receipts, sources, and applicable unknown states', async () => {
   expect(PortfolioBriefingV1.safeParse(briefing).success).toBe(true);
   const fetch = vi.fn(async (input: RequestInfo | URL) => responseFor(input));

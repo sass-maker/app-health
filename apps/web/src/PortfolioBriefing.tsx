@@ -1413,6 +1413,9 @@ function Summary({
   const browserProducts = report.products.filter(
     (product) => product.browser_visitors !== null,
   ).length;
+  const missingBrowsers = report.products.filter(
+    (p) => p.browser_visitors === null && p.browser_visitors_applicability !== 'not_applicable',
+  ).length;
   const browserCounts = report.products.reduce(
     (total, product) => total + (product.browser_visitors ?? 0),
     0,
@@ -1483,12 +1486,14 @@ function Summary({
           label="known browser counts"
           value={nonBotMetric(
             traffic,
-            browserProducts ? browserCounts.toLocaleString() : 'unknown',
+            browserProducts && (browserCounts || !missingBrowsers)
+              ? browserCounts.toLocaleString()
+              : 'unknown',
           )}
           detail={
             traffic === 'bots'
               ? BOT_IDENTITY_DETAIL
-              : `${browserProducts} products with reportable counts · scopes may overlap${nonBotSuffix}`
+              : `${browserProducts} products with reportable counts${missingBrowsers ? ' · ' + missingBrowsers + ' unknown' : ''} · scopes may overlap${nonBotSuffix}`
           }
           tone="sky"
         />
