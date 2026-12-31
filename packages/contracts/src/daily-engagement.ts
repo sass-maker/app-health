@@ -172,6 +172,15 @@ export const DailyEngagementProductReportV1 = z
       .optional(),
     /** Positive unsampled receipt only. Absent means unknown, including for local-only products. */
     primary_coverage: PrimaryCoverage.optional(),
+    /** Product-scoped browsers performing this action, including those on a return visit. */
+    action_browsers: z
+      .object({
+        total: z.number().int().positive().safe(),
+        returning: z.number().int().nonnegative().safe(),
+      })
+      .strict()
+      .refine((row) => row.returning <= row.total)
+      .optional(),
     primary_action: z
       .object({ name: z.string().min(1).max(128), count: z.number().int().positive().safe() })
       .strict()

@@ -91,8 +91,8 @@ const tools: {
   {
     name: 'daily_engagement',
     description:
-      'Read daily browser, API, native and named engagement measurements for one authorized project environment. primary_action is a positive unsampled receipt, distinct from CTA intent. primary_coverage.total is a verified database count including zero. UTC totals only use the named UTC date. Unconfirmed or disconnected counts are unknown. Dates use Asia/Kolkata; defaults to the last completed day. Set speed_class to include daily Web Vitals and server timings for the same environment.',
-    path: '/v1/reports/daily-engagement?capture_applicability=1&browser_visitor_unknown_reason=1&feedback_applicability=1&primary_action=1&primary_coverage=1',
+      'Read daily browser, API, native and named engagement measurements for one authorized project environment. primary_action is a positive unsampled receipt, distinct from CTA intent. action_browsers counts distinct browsers performing it and the subset acting on a return visit, possibly the same day. Missing counts are unknown. primary_coverage.total is a verified database count including zero. UTC totals only use the named UTC date. Unconfirmed or disconnected counts are unknown. Dates use Asia/Kolkata; defaults to the last completed day. Set speed_class to include daily Web Vitals and server timings for the same environment.',
+    path: '/v1/reports/daily-engagement?capture_applicability=1&browser_visitor_unknown_reason=1&feedback_applicability=1&primary_action=1&primary_coverage=1&action_browsers=1',
     properties: {
       ...scopeProperties,
       date: { type: 'string', format: 'date' },

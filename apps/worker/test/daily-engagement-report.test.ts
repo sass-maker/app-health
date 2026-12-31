@@ -1839,10 +1839,10 @@ it('includes session-only receipts while preserving visitor-only CTAs even when 
   const sqlDb = new DatabaseSync(':memory:');
   try {
     sqlDb.exec(
-      'CREATE TABLE app_health_browser_v1(index1,blob1,blob2,blob3,blob5,blob8,double2,_sample_interval)',
+      'CREATE TABLE app_health_browser_v1(index1,blob1,blob2,blob3,blob5,blob8,double2,_sample_interval,blob9)',
     );
     const add = sqlDb.prepare(
-      "INSERT INTO app_health_browser_v1 VALUES ('ws-1','app-000',?,'event',?,?,?,1)",
+      "INSERT INTO app_health_browser_v1 VALUES ('ws-1','app-000',?,'event',?,?,?,1,'new')",
     );
     for (const visitor of ['', '', 'visitor']) add.run('env-000', name, visitor, FROM);
     add.run('env-000', name, '', TO);
@@ -1856,6 +1856,44 @@ it('includes session-only receipts while preserving visitor-only CTAs even when 
       query: async (sql) => (sql.includes('AS name') ? sqlDb.prepare(sql).all() : []),
     });
     expect(report.products[0].primary_action).toEqual({ name, count: 3 });
+    expect(report.products[0].action_browsers).toBeUndefined();
+    sqlDb.exec("DELETE FROM app_health_browser_v1 WHERE blob8 = ''");
+    const insert = sqlDb.prepare(
+      "INSERT INTO app_health_browser_v1 VALUES ('ws-1','app-000','env-000','event',?,?,?,1,?)",
+    );
+    const read = async () => {
+      let events = 0;
+      const result = await composeDailyEngagementReport({
+        db: new MockDatabase(products, []),
+        workspaceId: 'ws-1',
+        date: DAY,
+        now: NOW,
+        ctaEventNamesByCatalogId: { techdata: [name] },
+        query: async (sql) => {
+          if (!sql.includes('AS name')) return [];
+          events++;
+          return sqlDb.prepare(sql).all();
+        },
+      });
+      expect(events).toBe(1);
+      return result;
+    };
+    expect((await read()).products[0].action_browsers).toEqual({ total: 1, returning: 0 });
+    for (const id of ['visitor', 'visitor', 'other']) insert.run(name, id, FROM, 'returning');
+    add.run('env-000', name, 'first', FROM);
+    const mixed = await read();
+    expect(mixed.products[0].action_browsers).toEqual({ total: 3, returning: 2 });
+    expect(
+      dailyEngagementClientPayload(mixed, true, true, true, true, true).products[0].action_browsers,
+    ).toBeUndefined();
+    expect(
+      dailyEngagementClientPayload(mixed, true, true, true, true, {
+        primaryCoverage: true,
+        actionBrowsers: true,
+      }).products[0].action_browsers,
+    ).toEqual({ total: 3, returning: 2 });
+    insert.run(name, 'other', FROM, '');
+    expect((await read()).products[0].action_browsers).toBeUndefined();
     expect(report.products[0].cta_events).toEqual([
       { name, count: 1, unique_browsers: 1, estimated: false },
     ]);

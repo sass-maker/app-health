@@ -68,6 +68,8 @@ interface CtaEventRow {
   unique_browsers: number;
   sample_interval: number;
   identified?: boolean;
+  returning_browsers?: number;
+  untyped?: number;
 }
 
 interface NativeSessionRow {
@@ -653,6 +655,21 @@ function metricCount(
   return confirmed.includes(kind) ? (counts?.[kind] ?? 0) : null;
 }
 
+function actionBrowsers(events: readonly CtaEventRow[]) {
+  const [event] = events;
+  if (events.length !== 1 || !event?.identified || event.untyped !== 0) return;
+  const { unique_browsers: total, returning_browsers: returning } = event;
+  if (!Number.isSafeInteger(total) || total < 1 || total > event.count) return;
+  if (
+    returning === undefined ||
+    !Number.isSafeInteger(returning) ||
+    returning < 0 ||
+    returning > total
+  )
+    return;
+  return { total, returning };
+}
+
 function primaryReceipt(row: CatalogProductRow, input: DailyEngagementInputs) {
   const name = dailyPrimaryActions.get(row.catalog_id)?.[0];
   if (!name || !row.environment_id || !(input.ctaMeasured ?? input.browserMeasured)) return;
@@ -669,7 +686,9 @@ function primaryReceipt(row: CatalogProductRow, input: DailyEngagementInputs) {
   )
     return;
   const count = matches.reduce((sum, event) => sum + event.count, 0);
-  return Number.isSafeInteger(count) && count > 0 ? { name, count } : undefined;
+  if (!Number.isSafeInteger(count) || count <= 0) return;
+  const browsers = actionBrowsers(matches);
+  return { primary_action: { name, count }, ...(browsers ? { action_browsers: browsers } : {}) };
 }
 
 function buildProductReport(
@@ -683,7 +702,7 @@ function buildProductReport(
   const ctaMeasured = isProductCtaMeasured(row, visitor, input, indexes.ctaByApp);
   const ctas = productCtas(row, input, visitor, indexes.ctaByApp, ctaMeasured);
   const primary = primaryReceipt(row, input);
-  const snapshot = dailyPrimaryCoverage(row.catalog_id, primary, row.daily_total);
+  const snapshot = dailyPrimaryCoverage(row.catalog_id, primary?.primary_action, row.daily_total);
   const logCounts = indexes.logCounts.get(row.catalog_id);
   const feedback = metricCount('feedback', input, row, logCounts);
   const newsletter = metricCount('newsletter', input, row, logCounts);
@@ -707,7 +726,7 @@ function buildProductReport(
     browser_visitors: browserMetrics.count,
     browser_visitors_applicability: browserVisitorApplicability(input, row.catalog_id),
     browser_visitors_unknown_reason: browserMetrics.unknownReason,
-    ...(primary ? { primary_action: primary } : {}),
+    ...primary,
     ...(snapshot?.total !== undefined ? { primary_coverage: snapshot } : {}),
     cta_events: ctas,
     cta_status: productCtaStatus(row, ctas, input),
@@ -944,15 +963,17 @@ export function dailyEngagementClientPayload(
   includeBrowserVisitorUnknownReason = false,
   includeFeedbackApplicability = false,
   includePrimaryAction = false,
-  includePrimaryCoverage = false,
+  options: boolean | { primaryCoverage: boolean; actionBrowsers: boolean } = false,
 ) {
+  const includePrimaryCoverage = typeof options === 'boolean' ? options : options.primaryCoverage;
+  const includeActionBrowsers = typeof options !== 'boolean' && options.actionBrowsers;
   if (
     includeCaptureApplicability &&
     includeBrowserVisitorUnknownReason &&
     includeFeedbackApplicability &&
     includePrimaryAction &&
     !includePrimaryCoverage &&
-    !report.products.some((p) => p.primary_coverage)
+    !report.products.some((p) => p.primary_coverage || p.action_browsers)
   )
     return report;
   return {
@@ -965,6 +986,7 @@ export function dailyEngagementClientPayload(
       if (coverage) legacyRow.primary_coverage = coverage;
       else delete legacyRow.primary_coverage;
       if (!includePrimaryAction) delete legacyRow.primary_action;
+      if (!includePrimaryAction || !includeActionBrowsers) delete legacyRow.action_browsers;
       if (!includeCaptureApplicability) {
         delete legacyRow.newsletter_applicability;
         delete legacyRow.waitlist_applicability;
@@ -1221,6 +1243,8 @@ interface CtaQueryRow {
   name: string;
   count: number | string;
   unique_browsers: number | string;
+  returning_browsers?: number | string;
+  untyped?: number | string;
   sample_interval: number | string;
 }
 interface NativeSessionQueryRow {
@@ -1266,6 +1290,8 @@ async function readDailyEngagementBrowser(
   const ctaNames = ctaEventNames.map(sqlLiteral).join(',');
   const ctaSql = `SELECT blob1 AS app_id, blob5 AS name, IF(blob8 = '', 0, 1) AS identified,
     SUM(_sample_interval) AS count, COUNT(DISTINCT blob8) AS unique_browsers,
+    COUNT(DISTINCT IF(blob9 = 'returning', blob8, '')) - MAX(IF(blob9 = 'returning', 0, 1)) AS returning_browsers,
+    MAX(IF(blob9 IN ('new', 'returning'), 0, 1)) AS untyped,
     MAX(_sample_interval) AS sample_interval
     FROM app_health_browser_v1
     WHERE index1 = ${sqlLiteral(workspace)} AND double2 >= ${from} AND double2 < ${to}
@@ -1289,6 +1315,9 @@ async function readDailyEngagementBrowser(
       identified: visitorBucket(row.identified),
       count: aggregateInteger(row.count, 1),
       unique_browsers: aggregateInteger(row.unique_browsers, 0),
+      returning_browsers:
+        row.returning_browsers == null ? undefined : Number(row.returning_browsers),
+      untyped: row.untyped == null ? undefined : Number(row.untyped),
       sample_interval: aggregateInteger(row.sample_interval, 1),
     }));
   // Run the two queries independently so a CTA failure does not discard

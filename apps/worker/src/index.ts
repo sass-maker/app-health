@@ -898,7 +898,10 @@ function dailyReportPayload(url: URL, report: Parameters<typeof dailyEngagementC
     url.searchParams.get('browser_visitor_unknown_reason') === '1',
     url.searchParams.get('feedback_applicability') === '1',
     url.searchParams.get('primary_action') === '1',
-    url.searchParams.get('primary_coverage') === '1',
+    {
+      primaryCoverage: url.searchParams.get('primary_coverage') === '1',
+      actionBrowsers: url.searchParams.get('action_browsers') === '1',
+    },
   );
 }
 
