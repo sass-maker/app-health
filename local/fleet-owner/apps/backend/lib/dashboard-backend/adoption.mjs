@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isCurrentPortfolioProject } from './domain-scope.mjs';
-import { sessionScopes, signalObservations, validSignals } from './adoption-signals.mjs';
+import { observationWindow, sessionScopes, signalObservations, validSignals } from './adoption-signals.mjs';
 
 function catalogIds() {
   const path = new URL('../../../../catalog/projects.json', import.meta.url);
@@ -103,8 +103,8 @@ export function adoptionObservations(projects, data, now = Date.now()) {
     function add(id, label, value, unit = 'events') {
       if (!count(value)) return;
       result.push({ projectId, id: 'adoption-' + scope + '-' + id, source: 'usage', unit,
-        label: prefix + label, value, observedAt, window, status: 'available', qualification: 'proxy',
-        gap: '30 completed IST days. Known owner logins excluded from verified accounts. Accounts can overlap. Operator claims and discovery are self-reported. Retained saves can include autosaves.' });
+        label: prefix + label, value, observedAt, window: observationWindow(id, observedAt, window), status: 'available', qualification: 'proxy',
+        gap: 'Completed IST dates. Known owner logins excluded from verified accounts. Accounts can overlap. Operator claims and discovery are self-reported. Retained saves can include autosaves.' });
     }
     const month = periods.month ?? {};
     add('accounts', 'Verified non-owner accounts', month.other?.accounts, 'users');

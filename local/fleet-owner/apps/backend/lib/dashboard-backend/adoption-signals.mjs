@@ -28,6 +28,14 @@ export function validSignals(data, scopes) {
   });
 }
 
+export function observationWindow(id, end, fallback) {
+  const offset = days => new Date(Date.parse(end) - days * 86400000).toISOString();
+  if (id === 'prior' || id === 'prior-browser') return offset(14) + ' to ' + offset(7);
+  if (id === 'latest' || id === 'latest-browser') return offset(7) + ' to ' + end;
+  if (id === 'retained' || id === 'retained-browser') return offset(14) + ' to ' + end;
+  return fallback;
+}
+
 export function signalObservations(active, data, observedAt, window) {
   const result = [];
   const daily = new Date(Date.parse(observedAt) - 86400000).toISOString() + ' to ' + observedAt;
@@ -35,7 +43,7 @@ export function signalObservations(active, data, observedAt, window) {
     function add(id, label, value, gap, unit = 'events', period = window) {
       if (!count(value)) return;
       result.push({ projectId, id: 'adoption-' + projectId + '-' + id, source: 'usage', unit, label,
-        value, observedAt, window: period, status: 'available', qualification: 'proxy', gap });
+        value, observedAt, window: observationWindow(id, observedAt, period), status: 'available', qualification: 'proxy', gap });
     }
     const row = data.portfolio?.[projectId] ?? {};
     const note = 'Retained product-scoped browser records. Partial coverage. Owner and automated activity may remain.';

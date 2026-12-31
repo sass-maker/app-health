@@ -45,7 +45,7 @@ assert row['api_requests']==7 and row['api_errors']==2 and 'mcp_requests' not in
 def capped(name,sql):
     rows=remote(name,sql)['results']
     for item in rows:
-        if 'scanned' in item: item['scanned']=60001
+        if 'reach' in item: item['reach']=json.dumps(dict(json.loads(item['reach']),scanned=60001))
         if 'summary' in item and item['surface']=='production':
             item['summary']=json.dumps(dict(json.loads(item['summary']),scanned=4001))
     return {'results':rows}

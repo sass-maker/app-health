@@ -54,24 +54,24 @@ def collect(remote, owner, end, active):
         raise ValueError("incomplete catalog")
 
     # Retained rows only. No inference about human identity, bot status or full coverage.
-    visitors = read(f""", sample AS MATERIALIZED (
-      SELECT c.catalog_id,v.visitor_hash,v.india_day FROM current c
-      JOIN browser_visitor_days v USING(workspace_id,app_id,environment_id)
-      WHERE c.surface='production' AND v.india_day>='{start}' AND v.india_day<'{end}'
-      LIMIT 60001), grouped AS (
-      SELECT catalog_id,visitor_hash,count(*) days,
-        max(india_day>='{prior}' AND india_day<'{week}') previous,
-        max(india_day>='{week}') latest
-      FROM sample GROUP BY catalog_id,visitor_hash)
-      SELECT catalog_id,count(*) browsers,sum(days>1) repeat_browsers,
-          sum(previous) previous_browsers,sum(latest) latest_browsers,
-          sum(previous AND latest) retained_browsers,
-          (SELECT count(*) FROM sample) scanned FROM grouped GROUP BY catalog_id""")
+    visitors = read(f"""
+      SELECT c.catalog_id,
+        (SELECT json_object('browsers',count(*),'repeat_browsers',sum(days>1),
+            'previous_browsers',sum(previous),'latest_browsers',sum(latest),
+            'retained_browsers',sum(previous AND latest),'scanned',sum(days))
+          FROM (SELECT visitor_hash,count(*) days,
+                  max(india_day>='{prior}' AND india_day<'{week}') previous,
+                  max(india_day>='{week}') latest
+                FROM (SELECT visitor_hash,india_day FROM browser_visitor_days v
+                      WHERE v.workspace_id=c.workspace_id AND v.app_id=c.app_id
+                      AND v.environment_id=c.environment_id AND v.india_day>='{start}'
+                      AND v.india_day<'{end}' LIMIT 60001)
+                GROUP BY visitor_hash)) AS reach
+        FROM current c WHERE surface='production'""")
     for row in visitors:
-        if row.pop("scanned") > 60000:
-            break
-        key = row.pop("catalog_id")
-        result[key].update(row)
+        reach = json.loads(row["reach"])
+        if 0 < (reach.pop("scanned") or 0) <= 60000:
+            result[row["catalog_id"]].update(reach)
     # Each environment gets a separate index range and limit, in one statement.
     # Only the capped surface becomes unavailable if route volume spikes.
     endpoints = read(f"""

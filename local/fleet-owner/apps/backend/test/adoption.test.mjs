@@ -51,6 +51,13 @@ test('retain account cohorts separately from observed browser overlap and sign-i
   const all = [...projects, {id:'saas-maker',lifecycle:'active'}];
   const read = () => adoptionObservations(all, data, now);
   const rows = Object.fromEntries(read().map(r => [r.id, r.value]));
+  for (const row of read()) {
+    const key = row.id.split('-').filter(k => ['retained', 'latest', 'prior'].includes(k))[0];
+    if (!key) continue;
+    const [start, stop] = row.window.split(' to ').map(Date.parse);
+    assert.equal(stop, key === 'prior' ? now - 7 * 86400000 : now);
+    assert.equal((stop - start) / 86400000, key === 'retained' ? 14 : 7);
+  }
   assert.equal(rows['adoption-karte-receipt'], 0);
   assert.equal(rows['adoption-karte-mcp-requests'], 5);
   assert.equal(rows['adoption-karte-agent-interactions'], 1);
