@@ -22,6 +22,23 @@ export async function auditReference(
   return (await hashKey(JSON.stringify([workspace, kind, id]))).slice(0, 16);
 }
 
+function auditOutcome(status: number) {
+  if (status === 401 || status === 403) return 'denied';
+  return status >= 500 ? 'failed' : status >= 400 ? 'invalid' : 'allowed';
+}
+
+function inAuditScope(channel: AccessChannel, method: string, status: number) {
+  return channel !== 'account' || method !== 'GET' || status === 403;
+}
+
+function checkWrite(
+  result: { success: boolean; meta: { changes?: number } },
+  channel: AccessChannel,
+) {
+  if (!result.success) securitySignal(channel, 'unavailable');
+  else if (result.meta.changes === 0) securitySignal(channel, 'limit');
+}
+
 export async function auditAccess(
   db: D1DatabaseLike,
   owner: OwnerIdentity,
@@ -30,23 +47,12 @@ export async function auditAccess(
   status: number,
   tool?: string,
 ) {
-  if (!owner.workspaceId) return;
+  if (!owner.workspaceId || !inAuditScope(channel, request.method, status)) return;
   try {
     const url = new URL(request.url);
     const operation = tool ?? auditRoute(url.pathname, request.method);
-    const scope = owner.apiScopes?.find(
-      (x) =>
-        x.app_id === url.searchParams.get('app_id') &&
-        x.environment_id === url.searchParams.get('environment_id'),
-    );
-    const outcome =
-      status === 401 || status === 403
-        ? 'denied'
-        : status >= 500
-          ? 'failed'
-          : status >= 400
-            ? 'invalid'
-            : 'allowed';
+    const scope = auditScope(owner, url);
+    const outcome = auditOutcome(status);
     const actor = await auditReference(owner.workspaceId, owner.authKind, owner.id);
     const now = Date.now();
     const day = Math.floor(now / 86400000);
@@ -72,8 +78,7 @@ export async function auditAccess(
         day,
       )
       .run();
-    if (!result.success) securitySignal(channel, 'unavailable');
-    else if (result.meta.changes === 0) securitySignal(channel, 'limit');
+    checkWrite(result, channel);
   } catch {
     securitySignal(channel, 'unavailable');
   }
@@ -110,4 +115,12 @@ export async function expireAudit(db: D1DatabaseLike) {
   }
   securitySignal('account', 'limit');
   return deleted;
+}
+
+function auditScope(owner: OwnerIdentity, url: URL) {
+  return owner.apiScopes?.find(
+    (x) =>
+      x.app_id === url.searchParams.get('app_id') &&
+      x.environment_id === url.searchParams.get('environment_id'),
+  );
 }

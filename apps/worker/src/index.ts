@@ -1364,8 +1364,7 @@ async function handleAccountOwner(
       ...preloadedAccountCapability(account, capabilityScope),
     },
   );
-  if (request.method !== 'GET' || response.status === 403)
-    await auditAccess(env.DB, account.owner, 'account', request, response.status);
+  await auditAccess(env.DB, account.owner, 'account', request, response.status);
   if (timings && ownerHandlerStarted !== undefined)
     timings.ownerHandlerTotalMs = performance.now() - ownerHandlerStarted;
   if (path === '/v1/apps')
@@ -1676,6 +1675,12 @@ async function handleCredentialRoutes(
   return handlePublicAnalytics(request, env, bundle.repos, bundle.local);
 }
 
+async function cleanupAccountHistory(db: D1DatabaseLike) {
+  await expireAudit(db).catch(() => securitySignal('account', 'unavailable'));
+  const accounts = await cleanupExpiredAccountRecords(db);
+  if (!accounts.ok) console.warn(JSON.stringify({ event: 'account_cleanup_failed' }));
+}
+
 const unmonitoredWorker = {
   async fetch(request: Request, env: Env, ctx?: WorkerContext): Promise<Response> {
     const url = new URL(request.url);
@@ -1790,9 +1795,7 @@ const unmonitoredWorker = {
       );
       await control.cleanupBrowserQuotaExpired(Date.now() - 60 * 60 * 1000);
       if (env.APP_HEALTH_ACCOUNTS === 'enabled') {
-        await expireAudit(env.DB).catch(() => securitySignal('account', 'unavailable'));
-        const accounts = await cleanupExpiredAccountRecords(env.DB);
-        if (!accounts.ok) console.warn(JSON.stringify({ event: 'account_cleanup_failed' }));
+        await cleanupAccountHistory(env.DB);
       }
     } finally {
       await monitoring;

@@ -9,40 +9,14 @@ export function AccessHistory({
   actors?: { audit_ref?: string; name: string }[];
 }) {
   const labels = new Map(actors.map((actor) => [actor.audit_ref, actor.name]));
-  const [page, setPage] = useState<WorkspaceAccessPage>();
-  const [state, setState] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
+  const { page, state, load } = useAccessHistory();
   const [denied, setDenied] = useState(false);
-  useEffect(() => {
-    if (state !== 'loading') return;
-    const controller = new AbortController();
-    void ownerFetch('/v1/workspace/audit', '', { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw Error();
-        const data = WorkspaceAccessPageV1.parse(await response.json());
-        if (!controller.signal.aborted) {
-          setPage(data);
-          setState('ready');
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setState('error');
-      });
-    return () => controller.abort();
-  }, [state]);
   const rows = page?.events.filter((row) => !denied || row.outcome === 'denied') ?? [];
   return (
     <section className="space-y-3 rounded-lg border p-4" aria-label="Access history">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-medium">access history</h3>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={state === 'loading'}
-          onClick={() => {
-            setPage(undefined);
-            setState('loading');
-          }}
-        >
+        <Button variant="outline" size="sm" disabled={state === 'loading'} onClick={load}>
           {state === 'idle' ? 'view history' : state === 'loading' ? 'loading…' : 'refresh'}
         </Button>
       </div>
@@ -111,4 +85,34 @@ export function AccessHistory({
       ) : null}
     </section>
   );
+}
+
+function useAccessHistory() {
+  const [page, setPage] = useState<WorkspaceAccessPage>();
+  const [state, setState] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
+  useEffect(() => {
+    if (state !== 'loading') return;
+    const controller = new AbortController();
+    void ownerFetch('/v1/workspace/audit', '', { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw Error();
+        const data = WorkspaceAccessPageV1.parse(await response.json());
+        if (!controller.signal.aborted) {
+          setPage(data);
+          setState('ready');
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setState('error');
+      });
+    return () => controller.abort();
+  }, [state]);
+  return {
+    page,
+    state,
+    load: () => {
+      setPage(undefined);
+      setState('loading');
+    },
+  };
 }
