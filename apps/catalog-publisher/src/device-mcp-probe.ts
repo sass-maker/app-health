@@ -34,7 +34,6 @@ const adapters = {
   },
   techdata: { project: 'techdata', tool: 'export_product_hunt_research_trace', args: {} },
   'domain-inbox': { project: 'domain-inbox', tool: 'list_accounts', args: {} },
-  anchor: { project: 'anchor', tool: 'focus_overview', args: {} },
 
   codevetter: { project: 'codevetter', tool: 'list_invocations', args: { limit: 1 } },
   posttrainllm: { project: 'posttrainllm', tool: 'list_learning_paths', args: {} },
@@ -90,11 +89,6 @@ function isNodeAdapter(adapter: string) {
 }
 function pinnedEntry(entry: Record<string, unknown>, keys: string, adapter: string) {
   if (typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) return false;
-  if (adapter === 'anchor')
-    return (
-      keys === 'adapter,executable,executableTarget,sha256' &&
-      basename(String(entry.executable)) === 'anchor-mcp'
-    );
   return (
     keys === 'adapter,executable,executableTarget,script,sha256' &&
     pathValue(entry.script) &&
@@ -104,7 +98,7 @@ function pinnedEntry(entry: Record<string, unknown>, keys: string, adapter: stri
   );
 }
 function needsPin(adapter: string) {
-  return isScript(adapter) || adapter === 'free-ai' || adapter === 'anchor';
+  return isScript(adapter) || adapter === 'free-ai';
 }
 function entryValid(entry: unknown, home: string): entry is Entry {
   if (
@@ -170,7 +164,6 @@ async function trustedExecutable(entry: Entry, home: string) {
   )
     return false;
   if (isNodeAdapter(entry.adapter)) return basename(executable) === 'node';
-  if (entry.adapter === 'anchor') return basename(executable) === 'anchor-mcp';
   return entry.adapter === 'daddyrad'
     ? basename(executable) === 'daddyrad-mcp'
     : python(executable);
@@ -235,14 +228,6 @@ async function configureMashup(entry: Entry, home: string, config: Command) {
 // Only fixed entry points, with explicit local approval of the file content.
 // Neither the report nor the manifest accepts an arbitrary argument or environment.
 function pinnedPath(entry: Entry, home: string, root: string) {
-  if (entry.adapter === 'anchor') {
-    const path = entry.executableTarget;
-    return ['debug', 'release'].some(
-      (mode) => path === join(root, 'anchor/.build/arm64-apple-macosx', mode, 'anchor-mcp'),
-    )
-      ? path
-      : null;
-  }
   if (entry.adapter === 'free-ai') {
     const path = entry.script!;
     const rel = relative(join(home, '.local/share/fleet/mcp/free-ai'), path);
@@ -260,16 +245,14 @@ async function configurePinned(entry: Entry, home: string, root: string, config:
       .digest('hex') !== entry.sha256
   )
     return null;
-  if (entry.adapter !== 'anchor') config.args = [path];
+  config.args = [path];
   if (entry.adapter === 'domain-inbox') config.args.unshift('--experimental-transform-types');
   if (entry.adapter === 'knowledge-base') config.args.push('--probe');
   if (entry.adapter === 'rolepatch') config.env.ROLEPATCH_BASE_URL = 'https://rolepatch.com';
-  if (entry.adapter === 'anchor' || entry.adapter === 'techdata') {
+  if (entry.adapter === 'techdata') {
     config.scratch = await mkdtemp(join(tmpdir(), 'app-health-device-'));
-    if (entry.adapter === 'anchor')
-      config.env.ANCHOR_STORE_PATH = join(config.scratch, 'probe.json');
     // Trace export reads only process memory. Never load a personal catalogue.
-    else config.args.push('--parquet', join(config.scratch, 'unused.parquet'));
+    config.args.push('--parquet', join(config.scratch, 'unused.parquet'));
   }
   return config;
 }

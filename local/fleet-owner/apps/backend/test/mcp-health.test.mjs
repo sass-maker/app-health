@@ -128,7 +128,6 @@ test('qualifies cloud CI evidence for local adapters without claiming device run
     ['knowledge-base','sass-maker/knowledge-base','ci.yml','Run pnpm test:coverage'],
     ['rolepatch','Significant-Hobbies/rolepatch','ci.yml','Run pnpm quality'],
     ['app-health','sass-maker/app-health','ci.yml','Run pnpm run test:backend:ci'],
-    ['anchor','Significant-Hobbies/anchor','native-review.yml','Verify shared package'],
     ['meme-lab','Significant-Hobbies/meme-lab','ci.yml','Run pnpm test'],
     ['nutrition-formula-engine','Significant-Hobbies/nutrition-formula-engine','ci.yml','Run uv run --locked --python 3.12 --project mcp python -B -m unittest discover -s mcp -v'],
     ['daddyrad','sass-maker/saas-maker','daddyrad-mcp-ci.yml','Run node apps/mcp/local/daddyrad/scripts/check.mjs'],
@@ -140,16 +139,20 @@ test('qualifies cloud CI evidence for local adapters without claiming device run
   }));
   localQualification[8]={...localQualification[8],runRevision:'b'.repeat(40),status:'stale'};
   const qualified=qualifyMcpHealth(raw(passed,{localQualification}),identity,now);
-  assert.equal(qualified.localQualification.length,14);
-  const rows=mcpHealthRows(qualified,['codevetter','anchor'],now);
+  assert.equal(qualified.localQualification.length,13);
+  const legacy = [...localQualification, {...localQualification[0],projectId:'anchor',repo:'Significant-Hobbies/anchor',workflow:'native-review.yml',step:'Verify shared package'}];
+  assert.deepEqual(qualifyMcpHealth(raw(passed,{localQualification:legacy}),identity,now),qualified);
+  assert.ok(!qualified.localQualification.some(row=>row.projectId==='anchor'));
+  const rows=mcpHealthRows(qualified,['codevetter','anchor','meme-lab'],now);
   const local=rows.find(row=>row.id==='mcp:local:codevetter');
   assert.equal(local.health,'unavailable');assert.equal(local.freshness,'missing');
   assert.match(local.summary,/CI fixture qualification: passed at observed main revision/);
   assert.equal(local.evidenceUrl,'https://github.com/Codevetter/codevetter/actions/runs/123456789');
-  assert.match(rows.find(row=>row.id==='mcp:local:anchor').summary,/stale or from a different revision/);
+  assert.ok(!rows.some(row=>row.id==='mcp:local:anchor'));
+  assert.match(rows.find(row=>row.id==='mcp:local:meme-lab').summary,/stale or from a different revision/);
   const aged=mcpHealthRows(qualified,['codevetter'],new Date(Date.parse(checkedAt)+37*3_600_000).toISOString());
   assert.match(aged.find(row=>row.id==='mcp:local:codevetter').summary,/CI fixture qualification: stale/);
-  const catalog = { projects: ['codevetter','anchor'].map(id => ({ id, name:id, lifecycle: { status:'active' }, purpose: { audience:'internal' }, classification: { kind:'web' } })) };
+  const catalog = { projects: ['codevetter','anchor','meme-lab'].map(id => ({ id, name:id, lifecycle: { status:'active' }, purpose: { audience:'internal' }, classification: { kind:'web' } })) };
   const snapshot=readOperationsSnapshot(buildOperationsSnapshot({catalog,mcpHealth:rows,now}));
   const snapshotLocal=snapshot.feeds.find(row=>row.id==='mcp:local:codevetter');
   assert.deepEqual(snapshotLocal.localQualification,{status:'passed',checkedAt});
@@ -210,7 +213,7 @@ test('qualifies cloud CI evidence for local adapters without claiming device run
     row.projectId==='codevetter'?{...row,runRevision:null,status:'unverified',step:null}:row)};
   const upgraded=mcpHealthPublication({seedDigest,receipt:unknownLegacy},later(localQualification),seedDigest);
   assert.equal(upgraded.state,'accepted');
-  assert.equal(new Map(upgraded.next.ciIdentities).size,16);
+  assert.equal(new Map(upgraded.next.ciIdentities).size,localQualification.length + 2);
   assert.deepEqual(new Map(upgraded.next.ciIdentities).get('Codevetter/codevetter/123456789'),['ci.yml','a'.repeat(40)]);
   const manyOldIdentities=Array.from({length:512},(_,i)=>[`Codevetter/codevetter/${i+1}`,['ci.yml','a'.repeat(40)]]);
   const bounded=mcpHealthPublication({...previous,ciIdentities:manyOldIdentities},later(localQualification),seedDigest);
