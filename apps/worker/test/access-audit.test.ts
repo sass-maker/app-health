@@ -111,7 +111,7 @@ it('finds denials outside the most recent page using the workspace index', async
  INSERT INTO workspace_access_audit(workspace_id,occurred_at,channel,actor,authority,operation,outcome)
  SELECT 'ws',${Date.now()},'api','abcdef1234567890','read','sites','allowed' FROM tally`);
     const all = await (await handleWorkspaceAccess(request, db, owner))!.json();
-    expect(all.more).toBe(true);
+    expect(all).toMatchObject({ more: true });
     const filtered = await (await handleWorkspaceAccess(
       new Request(request.url + '?outcome=denied'),
       db,
