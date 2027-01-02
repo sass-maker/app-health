@@ -565,3 +565,14 @@ it('pins scripts to a canonical path and digest, with fixed arguments and no inh
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it('rejects the retired Anchor executable even with a pinned digest', () => {
+  const executable = '/tmp/anchor-mcp';
+  const entry = {
+    adapter: 'anchor',
+    executable,
+    executableTarget: executable,
+    sha256: 'a'.repeat(64),
+  };
+  expect(() => parseDeviceProbeApproval({ version: 2, entries: [entry] }, '/tmp')).toThrow();
+});

@@ -91,7 +91,6 @@ export const localMcpConnections = [
   ['knowledge-base', 'Knowledge Base'],
   ['rolepatch', 'RolePatch'],
   ['app-health', 'App Health'],
-  ['anchor', 'Anchor'],
   ['meme-lab', 'Meme Lab'],
   ['nutrition-formula-engine', 'Nutrition Formula Engine'],
   ['daddyrad', 'DaddyRad / StorageDaddy'],
@@ -110,7 +109,6 @@ const localCiSources = new Map([
   ['knowledge-base', ['sass-maker/knowledge-base', 'ci.yml', 'Run pnpm test:coverage']],
   ['rolepatch', ['Significant-Hobbies/rolepatch', 'ci.yml', 'Run pnpm quality']],
   ['app-health', ['sass-maker/app-health', 'ci.yml', 'Run pnpm run test:backend:ci']],
-  ['anchor', ['Significant-Hobbies/anchor', 'native-review.yml', 'Verify shared package']],
   ['meme-lab', ['Significant-Hobbies/meme-lab', 'ci.yml', 'Run pnpm test']],
   ['nutrition-formula-engine', ['Significant-Hobbies/nutrition-formula-engine', 'ci.yml', 'Run uv run --locked --python 3.12 --project mcp python -B -m unittest discover -s mcp -v']],
   ['daddyrad', ['sass-maker/saas-maker', 'daddyrad-mcp-ci.yml', 'Run node apps/mcp/local/daddyrad/scripts/check.mjs']],
@@ -138,14 +136,20 @@ const allowedPaginationSkip = ({ id, skipReason }) =>
   skipReason === 'pagination_dataset_too_small';
 
 function qualifyLocalCi(rows, receiptAt, now, identity) {
-  if (!Array.isArray(rows) || rows.length !== localCiSources.size) invalid();
+  // During rollout validate the complete former receipt before dropping its retired row.
+  if (!Array.isArray(rows)) invalid();
+  const sources = new Map(localCiSources);
+  if (rows.length === sources.size + 1) {
+    sources.set('anchor', ['Significant-Hobbies/anchor', 'native-review.yml', 'Verify shared package']);
+  }
+  if (rows.length !== sources.size) invalid();
   const seen = new Set();
   const runs = new Map();
   const isSha = (value) => typeof value === 'string' && /^[a-f0-9]{40}$/u.test(value);
   const isRunId = (value) => typeof value === 'string' && /^[1-9][0-9]{0,19}$/u.test(value);
   return rows.map((row) => {
     if (!exactKeys(row, 'checkedAt,projectId,repo,runId,runRevision,sourceRevision,status,step,workflow')) invalid();
-    const source = localCiSources.get(row.projectId);
+    const source = sources.get(row.projectId);
     if (!source || seen.has(row.projectId) || row.repo !== source[0] || row.workflow !== source[1] ||
         !['passed', 'failed', 'stale', 'unverified'].includes(row.status) ||
         (row.step !== null && row.step !== source[2]) ||
@@ -171,7 +175,7 @@ function qualifyLocalCi(rows, receiptAt, now, identity) {
     seen.add(row.projectId);
     return {projectId:row.projectId, repo:row.repo, workflow:row.workflow, checkedAt:row.checkedAt,
       sourceRevision:row.sourceRevision,runId:row.runId,runRevision:row.runRevision,status:row.status,step:row.step};
-  }).sort((a,b)=>a.projectId.localeCompare(b.projectId));
+  }).filter(row => row.projectId !== 'anchor').sort((a,b)=>a.projectId.localeCompare(b.projectId));
 }
 
 export function qualifyMcpHealth(input, identity, now = new Date().toISOString()) {
