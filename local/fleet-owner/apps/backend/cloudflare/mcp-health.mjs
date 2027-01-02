@@ -38,6 +38,7 @@ export const mcpConnections = [
     ...oauthChecks,
     'native-public-read',
   ]),
+  hosted('paths', 'what-it-takes-to-win', 'Paths · gateway MCP', 'public', publicChecks),
   hosted('starboard', 'starboard', 'Starboard · gateway MCP', 'public', publicChecks),
   hosted('high-signal', 'high-signal', 'High Signal · gateway MCP', 'public', publicChecks),
   hosted('high-signal-native', 'high-signal', 'High Signal · native MCP', 'public', [
