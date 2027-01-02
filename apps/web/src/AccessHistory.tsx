@@ -1,20 +1,7 @@
+import { WorkspaceAccessPageV1, type WorkspaceAccessPage } from '@app-health/contracts';
 import { useEffect, useState } from 'react';
 import { Button } from '@saas-maker/ui/components/button';
 import { ownerFetch } from './lib/owner-fetch.js';
-
-type Entry = {
-  sequence: number;
-  occurred_at: number;
-  channel: string;
-  authority: string;
-  actor: string;
-  operation: string;
-  outcome: string;
-  app_id: string | null;
-  environment_id: string | null;
-  previous_state: string | null;
-  next_state: string | null;
-};
 
 export function AccessHistory({
   actors = [],
@@ -22,7 +9,7 @@ export function AccessHistory({
   actors?: { audit_ref?: string; name: string }[];
 }) {
   const labels = new Map(actors.map((actor) => [actor.audit_ref, actor.name]));
-  const [page, setPage] = useState<{ events: Entry[]; more: boolean }>();
+  const [page, setPage] = useState<WorkspaceAccessPage>();
   const [state, setState] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
   const [denied, setDenied] = useState(false);
   useEffect(() => {
@@ -31,8 +18,7 @@ export function AccessHistory({
     void ownerFetch('/v1/workspace/audit', '', { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw Error();
-        const data = await response.json();
-        if (!Array.isArray(data?.events)) throw Error();
+        const data = WorkspaceAccessPageV1.parse(await response.json());
         if (!controller.signal.aborted) {
           setPage(data);
           setState('ready');

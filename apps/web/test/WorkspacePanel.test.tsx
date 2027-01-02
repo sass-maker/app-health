@@ -140,3 +140,40 @@ it('drops selected pairs that disappear when the project inventory refreshes', a
     { app_id: 'app-one', environment_id: 'prod-one' },
   ]);
 });
+
+it('loads audit evidence on demand and rejects unexpected payloads', async () => {
+  mockRequests();
+  render(<WorkspacePanel ownerToken="" project={selected} projects={projects} />);
+  await openTokenForm();
+  expect(ownerFetch.mock.calls.some(([path]) => path === '/v1/workspace/audit')).toBe(false);
+  const event = {
+    sequence: 1,
+    occurred_at: 1000000,
+    channel: 'mcp',
+    actor: 'abcdef1234567890',
+    authority: 'read',
+    operation: 'revenue_report',
+    outcome: 'allowed',
+    app_id: 'app',
+    environment_id: 'prod',
+    previous_state: null,
+    next_state: null,
+  };
+  ownerFetch.mockResolvedValueOnce(
+    Response.json({
+      events: [event, { ...event, sequence: 2, outcome: 'denied', operation: 'save_definition' }],
+      more: false,
+    }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'view history' }));
+  expect(await screen.findByText('revenue report')).toBeTruthy();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Denied only' }));
+  expect(screen.queryByText('revenue report')).toBeNull();
+  expect(screen.getByText('save definition')).toBeTruthy();
+  ownerFetch.mockResolvedValueOnce(
+    Response.json({ events: [{ ...event, payload: 'unexpected' }], more: false }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'refresh' }));
+  expect(await screen.findByText(/History unavailable/)).toBeTruthy();
+  expect(screen.queryByText('save definition')).toBeNull();
+});

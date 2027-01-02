@@ -1,3 +1,4 @@
+import { WorkspaceAccessPageV1 } from '@app-health/contracts';
 import type { D1DatabaseLike } from './d1-adapter.js';
 import type { OwnerIdentity } from './identity.js';
 import { hashKey } from './crypto.js';
@@ -87,7 +88,7 @@ export async function auditHistory(db: D1DatabaseLike, workspace: string) {
     )
     .bind(workspace, Date.now() - retention)
     .all();
-  return { events: results.slice(0, 100), more: results.length > 100 };
+  return WorkspaceAccessPageV1.parse({ events: results.slice(0, 100), more: results.length > 100 });
 }
 
 export async function expireAudit(db: D1DatabaseLike) {
