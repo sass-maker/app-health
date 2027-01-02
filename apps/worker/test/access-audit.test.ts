@@ -71,3 +71,27 @@ it('captures role transitions without storing user identifiers', () => {
     sqlite.close();
   }
 });
+
+it('stops recording request rows at the daily budget and signals the gap', async () => {
+  const { db, sqlite } = analysisDatabase();
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const now = Date.now();
+    sqlite
+      .prepare(
+        "INSERT INTO workspace_access_audit(workspace_id,occurred_at,channel,actor,authority,operation,outcome,day,slot) VALUES('ws',?,'api','ref','read','sites','allowed',?,1999)",
+      )
+      .run(now, Math.floor(now / 86400000));
+    await auditAccess(db, owner, 'account', request, 403);
+    await auditAccess(db, owner, 'account', request, 403);
+    expect(warning).toHaveBeenCalledExactlyOnceWith(
+      JSON.stringify({ event: 'workspace_access', channel: 'account', outcome: 'limit' }),
+    );
+    expect(
+      sqlite.prepare('SELECT max(slot) AS maximum FROM workspace_access_audit').get()?.maximum,
+    ).toBe(2000);
+  } finally {
+    warning.mockRestore();
+    sqlite.close();
+  }
+});

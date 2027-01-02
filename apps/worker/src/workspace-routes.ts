@@ -1,4 +1,4 @@
-import { auditHistory } from './access-audit.js';
+import { auditHistory, auditReference } from './access-audit.js';
 import { WorkspaceMemberInput } from '@app-health/contracts';
 import type { D1DatabaseLike } from './d1-adapter.js';
 import type { OwnerIdentity } from './identity.js';
@@ -50,7 +50,14 @@ async function members(request: Request, db: D1DatabaseLike, owner: OwnerIdentit
       .bind(owner.workspaceId)
       .all();
     if (result.results.length > 100) return json(409, { error: 'Member limit exceeded' });
-    return json(200, { members: result.results });
+    return json(200, {
+      members: await Promise.all(
+        result.results.map(async (row) => ({
+          ...row,
+          audit_ref: await auditReference(owner.workspaceId!, 'account', String(row.id)),
+        })),
+      ),
+    });
   }
   if (!id || !['PUT', 'DELETE'].includes(request.method))
     return json(405, { error: 'Method not allowed' });
@@ -105,10 +112,13 @@ async function apiTokens(request: Request, db: D1DatabaseLike, owner: OwnerIdent
       .bind(owner.workspaceId, Date.now())
       .all();
     return json(200, {
-      tokens: rows.results.map(({ scopes_json, ...row }) => ({
-        ...row,
-        scopes: JSON.parse(String(scopes_json)),
-      })),
+      tokens: await Promise.all(
+        rows.results.map(async ({ scopes_json, ...row }) => ({
+          audit_ref: await auditReference(owner.workspaceId!, 'api-token', String(row.id)),
+          ...row,
+          scopes: JSON.parse(String(scopes_json)),
+        })),
+      ),
     });
   }
   if (request.method === 'POST' && !id)

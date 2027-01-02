@@ -257,3 +257,19 @@ test('Paths reports every public check against its canonical Fleet project', () 
   assert.throws(() => qualifyMcpHealth(raw([...others, ...paths.slice(1)]), identity, now));
   assert.throws(() => qualifyMcpHealth(raw([...others, ...paths, {...paths[0],plugin:'unregistered'}]), identity, now));
 });
+
+test('source review is distinct from runtime health and restricted to active projects', () => {
+  const receipt = qualifyMcpHealth(raw([...passed,
+    {plugin:'saas-maker',id:'source-review-karte',status:'passed'},
+    {plugin:'saas-maker',id:'source-review-pace',status:'failed',errorCode:'source_review_required'},
+  ]),identity,now);
+  const rows=mcpHealthRows(receipt,['saas-maker','karte','pace'],now);
+  const status=id=>rows.find(row=>row.id===id).health;
+  assert.equal(status('mcp:saas-maker'),'healthy');
+  assert.equal(status('mcp:source:saas-maker'),'unavailable');
+  assert.equal(status('mcp:source:karte'),'healthy');
+  assert.equal(status('mcp:source:pace'),'failing');
+  const [stale]=mcpHealthRows(receipt,['karte'],new Date(Date.parse(now)+37*3600000).toISOString());
+  assert.equal(stale.health,'unknown');
+  assert.equal(stale.freshness,'stale');
+});

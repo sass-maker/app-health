@@ -13,6 +13,14 @@ export function securitySignal(
   console.warn(JSON.stringify({ event: 'workspace_access', channel, outcome }));
 }
 
+export async function auditReference(
+  workspace: string,
+  kind: OwnerIdentity['authKind'],
+  id: string,
+) {
+  return (await hashKey(JSON.stringify([workspace, kind, id]))).slice(0, 16);
+}
+
 export async function auditAccess(
   db: D1DatabaseLike,
   owner: OwnerIdentity,
@@ -38,9 +46,7 @@ export async function auditAccess(
           : status >= 400
             ? 'invalid'
             : 'allowed';
-    const actor = (
-      await hashKey(JSON.stringify([owner.workspaceId, owner.authKind, owner.id]))
-    ).slice(0, 16);
+    const actor = await auditReference(owner.workspaceId, owner.authKind, owner.id);
     const now = Date.now();
     const day = Math.floor(now / 86400000);
     const result = await db

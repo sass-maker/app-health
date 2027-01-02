@@ -8,7 +8,7 @@ import { LabeledSelect } from './LabeledSelect.js';
 import { ownerFetch } from './lib/owner-fetch.js';
 import { selectWorkspace, useWorkspaceScope } from './lib/workspace-scope.js';
 
-type Member = { id: string; name: string; email: string; role: string };
+type Member = { audit_ref?: string; id: string; name: string; email: string; role: string };
 type Invite = {
   id: string;
   email: string;
@@ -18,6 +18,7 @@ type Invite = {
   expires_at: number;
 };
 type Token = {
+  audit_ref?: string;
   id: string;
   name: string;
   permission: string;
@@ -486,7 +487,10 @@ export function WorkspacePanel({
                   </div>
                 </div>
               ) : null}
-              <AccessHistory key={scope.id + ':' + scope.epoch + ':' + revision} />
+              <AccessHistory
+                actors={[...members, ...tokens]}
+                key={scope.id + ':' + scope.epoch + ':' + revision}
+              />
             </>
           ) : (
             <p className="text-xs text-muted-foreground">

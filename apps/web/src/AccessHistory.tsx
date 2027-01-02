@@ -16,7 +16,12 @@ type Entry = {
   next_state: string | null;
 };
 
-export function AccessHistory() {
+export function AccessHistory({
+  actors = [],
+}: {
+  actors?: { audit_ref?: string; name: string }[];
+}) {
+  const labels = new Map(actors.map((actor) => [actor.audit_ref, actor.name]));
   const [page, setPage] = useState<{ events: Entry[]; more: boolean }>();
   const [state, setState] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
   const [denied, setDenied] = useState(false);
@@ -82,7 +87,9 @@ export function AccessHistory() {
               rows.map((row) => (
                 <div key={row.sequence} className="space-y-1 py-3 [overflow-wrap:anywhere]">
                   <div className="flex flex-wrap items-baseline justify-between gap-1">
-                    <strong className="font-medium">{row.operation.replaceAll('_', ' ')}</strong>
+                    <strong className="font-medium">
+                      {row.operation.replaceAll('_', ' ').replaceAll('.', ' · ')}
+                    </strong>
                     <span
                       className={
                         row.outcome === 'allowed' ? 'text-muted-foreground' : 'text-destructive'
@@ -98,7 +105,8 @@ export function AccessHistory() {
                   ) : null}
                   <div className="text-muted-foreground">
                     {new Date(row.occurred_at).toLocaleString()} · {row.channel.toUpperCase()} ·{' '}
-                    {row.authority} · {row.actor}
+                    {row.authority} · {labels.get(row.actor) ? labels.get(row.actor) + ' · ' : ''}
+                    {row.actor}
                   </div>
                   {row.app_id ? (
                     <div className="text-muted-foreground">
