@@ -113,6 +113,6 @@ export class D1AnalysisStore implements AnalysisStore {
       )
       .bind(...bindings(scope), id)
       .run();
-    return result.meta.changes === 1;
+    return !!result.meta.changes;
   }
 }

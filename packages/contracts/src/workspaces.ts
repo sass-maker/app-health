@@ -38,3 +38,33 @@ export const WorkspaceAccess = z.object({
   workspace: WorkspaceSummary,
   user: z.object({ name: z.string() }),
 });
+
+// Server-issued evidence only. Never derive a route from an unrecognized URL
+// or accept arbitrary client-provided metadata, request bodies or user names.
+const transition = z
+  .enum(['owner', 'editor', 'viewer', 'read', 'manage', 'revoked', 'goal', 'segment', 'funnel'])
+  .nullable();
+export const WorkspaceAccessEventV1 = z
+  .object({
+    sequence: z.number().int().positive(),
+    occurred_at: z.number().int().nonnegative().max(8640000000000000),
+    channel: z.enum(['mcp', 'api', 'account', 'change']),
+    actor: z.string().regex(/^(?:database|[a-f0-9]{16})$/),
+    authority: z.enum(['read', 'manage', 'owner', 'editor', 'viewer', 'unknown', 'system']),
+    operation: z
+      .string()
+      .regex(/^(?:(?:GET|POST|PUT|PATCH|DELETE|OTHER) )?[a-z][a-z0-9_./-]{0,99}$/),
+    outcome: z.enum(['allowed', 'denied', 'invalid', 'failed']),
+    app_id: ApiTokenScope.shape.app_id.nullable(),
+    environment_id: ApiTokenScope.shape.environment_id.nullable(),
+    previous_state: transition,
+    next_state: transition,
+  })
+  .strict();
+export const WorkspaceAccessPageV1 = z
+  .object({
+    events: z.array(WorkspaceAccessEventV1).max(100),
+    more: z.boolean(),
+  })
+  .strict();
+export type WorkspaceAccessPage = z.infer<typeof WorkspaceAccessPageV1>;

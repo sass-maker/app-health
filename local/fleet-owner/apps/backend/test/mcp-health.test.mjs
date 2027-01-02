@@ -104,7 +104,8 @@ test('production Operations distinguishes public, protected, failing, stale, inc
 });
 
 test('maximum bounded receipt preserves useful failure detail without invalidating Operations',()=>{
-  const checks=[...passed,...Array.from({length:100},(_,index)=>({
+  const extra=180-passed.length;
+  const checks=[...passed,...Array.from({length:extra},(_,index)=>({
     plugin:'starboard',id:`test-${String(index).padStart(3,'0')}-${'x'.repeat(70)}`,status:'failed',errorCode:'x'.repeat(80)
   }))];
   const receipt=qualifyMcpHealth(raw(checks),identity,now);
@@ -112,8 +113,8 @@ test('maximum bounded receipt preserves useful failure detail without invalidati
   const catalog={projects:[{id:'starboard',name:'Starboard',lifecycle:{status:'active'},purpose:{audience:'public'},classification:{kind:'web'}}]};
   const snapshot=readOperationsSnapshot(buildOperationsSnapshot({catalog,mcpHealth:rows,now}));
   assert.equal(snapshot.feeds[0].health,'failing');
-  assert.match(snapshot.feeds[0].summary,/100 failed/);
-  assert.match(snapshot.feeds[0].summary,/95 more failures/);
+  assert.ok(snapshot.feeds[0].summary.includes(`${extra} failed`));
+  assert.ok(snapshot.feeds[0].summary.includes(`${extra-5} more failures`));
   assert.ok(snapshot.feeds[0].summary.length<2000);
 });
 
@@ -243,4 +244,32 @@ test('qualifies cloud CI evidence for local adapters without claiming device run
   ];
   for(const rows of invalidRows) assert.throws(()=>qualifyMcpHealth(raw(passed,{localQualification:rows}),identity,now),/Invalid MCP health receipt/);
   assert.equal(qualifyMcpHealth(raw(),identity,now).localQualification,undefined);
+});
+
+test('Paths reports every public check against its canonical Fleet project', () => {
+  const paths = ['health','host-isolation','initialize','mutation-absence','pagination','representative-read','tools-readonly']
+    .map(id => ({ plugin: 'paths', id, status: 'passed' }));
+  const others = passed.filter(row => row.plugin !== 'paths');
+  const receipt = qualifyMcpHealth(raw([...others, ...paths]), identity, now);
+  const [row] = mcpHealthRows(receipt, ['what-it-takes-to-win'], now);
+  assert.equal(row.id, 'mcp:paths');
+  assert.equal(row.health, 'healthy');
+  assert.throws(() => qualifyMcpHealth(raw([...others, ...paths.slice(1)]), identity, now));
+  assert.throws(() => qualifyMcpHealth(raw([...others, ...paths, {...paths[0],plugin:'unregistered'}]), identity, now));
+});
+
+test('source review is distinct from runtime health and restricted to active projects', () => {
+  const receipt = qualifyMcpHealth(raw([...passed,
+    {plugin:'saas-maker',id:'source-review-karte',status:'passed'},
+    {plugin:'saas-maker',id:'source-review-pace',status:'failed',errorCode:'source_review_required'},
+  ]),identity,now);
+  const rows=mcpHealthRows(receipt,['saas-maker','karte','pace'],now);
+  const status=id=>rows.find(row=>row.id===id).health;
+  assert.equal(status('mcp:saas-maker'),'healthy');
+  assert.equal(status('mcp:source:saas-maker'),'unavailable');
+  assert.equal(status('mcp:source:karte'),'healthy');
+  assert.equal(status('mcp:source:pace'),'failing');
+  const [stale]=mcpHealthRows(receipt,['karte'],new Date(Date.parse(now)+37*3600000).toISOString());
+  assert.equal(stale.health,'unknown');
+  assert.equal(stale.freshness,'stale');
 });

@@ -1,3 +1,4 @@
+import { auditHistory, auditReference, auditAccess } from './access-audit.js';
 import { WorkspaceMemberInput } from '@app-health/contracts';
 import type { D1DatabaseLike } from './d1-adapter.js';
 import type { OwnerIdentity } from './identity.js';
@@ -12,6 +13,18 @@ export async function handleWorkspaceAccess(
   db: D1DatabaseLike,
   owner: OwnerIdentity,
 ): Promise<Response | null> {
+  const response = await workspaceResponse(request, db, owner);
+  if (
+    response &&
+    owner.authKind === 'account' &&
+    (request.method !== 'GET' || response.status === 403)
+  ) {
+    await auditAccess(db, owner, 'account', request, response.status);
+  }
+  return response;
+}
+
+async function workspaceResponse(request: Request, db: D1DatabaseLike, owner: OwnerIdentity) {
   const path = new URL(request.url).pathname;
   if (!isWorkspaceRoute(path)) return null;
   if (owner.authKind !== 'account' || !owner.workspaceId)
@@ -24,6 +37,17 @@ export async function handleWorkspaceAccess(
     if (path === '/v1/invites/accept') return acceptInvitation(request, db, owner);
     if (owner.workspaceRole !== 'owner')
       return json(403, { error: 'Workspace owner access required' });
+    if (path === '/v1/workspace/audit')
+      return request.method === 'GET'
+        ? json(
+            200,
+            await auditHistory(
+              db,
+              owner.workspaceId,
+              new URL(request.url).searchParams.get('outcome') === 'denied',
+            ),
+          )
+        : json(405, { error: 'Method not allowed' });
     const [, , , collection, id] = path.split('/');
     if (collection === 'members') return members(request, db, owner, id);
     if (collection === 'invites') return invites(request, db, owner, id);
@@ -45,7 +69,14 @@ async function members(request: Request, db: D1DatabaseLike, owner: OwnerIdentit
       .bind(owner.workspaceId)
       .all();
     if (result.results.length > 100) return json(409, { error: 'Member limit exceeded' });
-    return json(200, { members: result.results });
+    return json(200, {
+      members: await Promise.all(
+        result.results.map(async (row) => ({
+          ...row,
+          audit_ref: await auditReference(owner.workspaceId!, 'account', String(row.id)),
+        })),
+      ),
+    });
   }
   if (!id || !['PUT', 'DELETE'].includes(request.method))
     return json(405, { error: 'Method not allowed' });
@@ -100,10 +131,13 @@ async function apiTokens(request: Request, db: D1DatabaseLike, owner: OwnerIdent
       .bind(owner.workspaceId, Date.now())
       .all();
     return json(200, {
-      tokens: rows.results.map(({ scopes_json, ...row }) => ({
-        ...row,
-        scopes: JSON.parse(String(scopes_json)),
-      })),
+      tokens: await Promise.all(
+        rows.results.map(async ({ scopes_json, ...row }) => ({
+          audit_ref: await auditReference(owner.workspaceId!, 'api-token', String(row.id)),
+          ...row,
+          scopes: JSON.parse(String(scopes_json)),
+        })),
+      ),
     });
   }
   if (request.method === 'POST' && !id)
@@ -126,7 +160,7 @@ async function acceptInvitation(request: Request, db: D1DatabaseLike, owner: Own
 
 function isWorkspaceRoute(path: string) {
   return (
-    ['/v1/workspaces', '/v1/invites/accept'].includes(path) ||
+    ['/v1/workspaces', '/v1/invites/accept', '/v1/workspace/audit'].includes(path) ||
     /^\/v1\/workspace\/(members|invites|api-tokens)(\/[^/]+)?$/.test(path)
   );
 }

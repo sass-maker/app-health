@@ -136,7 +136,7 @@ export async function createApiToken(db: D1DatabaseLike, owner: OwnerIdentity, v
       now,
     )
     .run();
-  if (result.meta.changes !== 1) throw new Error('API token limit reached');
+  if (!result.meta.changes) throw new Error('API token limit reached');
   return {
     id,
     token: raw,

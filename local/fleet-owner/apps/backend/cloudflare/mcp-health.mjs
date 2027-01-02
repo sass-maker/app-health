@@ -38,6 +38,7 @@ export const mcpConnections = [
     ...oauthChecks,
     'native-public-read',
   ]),
+  hosted('paths', 'what-it-takes-to-win', 'Paths · gateway MCP', 'public', publicChecks),
   hosted('starboard', 'starboard', 'Starboard · gateway MCP', 'public', publicChecks),
   hosted('high-signal', 'high-signal', 'High Signal · gateway MCP', 'public', publicChecks),
   hosted('high-signal-native', 'high-signal', 'High Signal · native MCP', 'public', [
@@ -332,7 +333,7 @@ export function mcpHealthRows(receipt, activeIds, now) {
   const rows = mcpConnections
     .filter(({ projectId }) => active.has(projectId))
     .map((connection) => {
-      const checks = receipt?.checks.filter(({ plugin }) => plugin === connection.plugin) ?? [];
+      const checks = receipt?.checks.filter(({ plugin,id }) => plugin === connection.plugin && !id.startsWith('source-review-')) ?? [];
       const missing = connection.required.filter((id) => !checks.some((check) => check.id === id));
       const failed = checks.filter(({ status }) => status === 'failed');
       const skipped = checks.filter(({ status }) => status === 'skipped');
@@ -410,6 +411,25 @@ export function mcpHealthRows(receipt, activeIds, now) {
       ...(qualification ? { localQualification: { status: qualification.status, checkedAt: qualification.checkedAt } } : {}),
       limitations: 'CI qualifies the adapter source and fixture execution. Actual device-local runtime is unmeasured.',
       ...(qualification?.runId ? { evidenceUrl: `https://github.com/${qualification.repo}/actions/runs/${qualification.runId}` } : {}),
+    });
+  }
+  // Keep governance independent of runtime probes and per-device status.
+  for (const projectId of active) {
+    const check = receipt?.checks.find(row => row.plugin === 'saas-maker' && row.id === 'source-review-' + projectId);
+    const observedAt = check ? receipt.checkedAt : null;
+    const freshness = !check ? 'missing' :
+      Date.parse(now) - Date.parse(observedAt) > mcpHealthMaximumAgeMs ? 'stale' : 'current';
+    const health = !check ? 'unavailable' : check.status === 'failed' ? 'failing'
+      : freshness !== 'current' || check.status !== 'passed' ? 'unknown' : 'healthy';
+    rows.push({
+      id: 'mcp:source:' + projectId, name: projectId + ' · MCP source review',
+      projectId, scope: 'source', observedAt, freshness, health,
+      checks: check ? [check] : [],
+      summary: health === 'healthy' ? 'Tracked MCP source matches the reviewed inventory.'
+        : health === 'failing' ? 'MCP source changed. Review the tool list, grants and dispatch before updating the inventory.'
+        : 'No current MCP source review is available.',
+      limitations: 'Checks source changes only. It does not verify live tool availability, authorization or semantic duplication.',
+      ...(check ? { evidenceUrl: `https://github.com/sass-maker/saas-maker/actions/runs/${receipt.runId}/attempts/${receipt.runAttempt}` } : {}),
     });
   }
   return rows;
