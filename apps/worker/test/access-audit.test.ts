@@ -102,3 +102,23 @@ it('stops recording request rows at the daily budget and signals the gap', async
     sqlite.close();
   }
 });
+
+it('finds denials outside the most recent page using the workspace index', async () => {
+  const { sqlite, db } = analysisDatabase();
+  try {
+    await auditAccess(db, owner, 'api', request, 403);
+    sqlite.exec(`WITH RECURSIVE tally(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM tally WHERE i<101)
+ INSERT INTO workspace_access_audit(workspace_id,occurred_at,channel,actor,authority,operation,outcome)
+ SELECT 'ws',${Date.now()},'api','abcdef1234567890','read','sites','allowed' FROM tally`);
+    const all = await (await handleWorkspaceAccess(request, db, owner))!.json();
+    expect(all.more).toBe(true);
+    const filtered = await (await handleWorkspaceAccess(
+      new Request(request.url + '?outcome=denied'),
+      db,
+      owner,
+    ))!.json();
+    expect(filtered).toMatchObject({ more: false, events: [{ outcome: 'denied' }] });
+  } finally {
+    sqlite.close();
+  }
+});

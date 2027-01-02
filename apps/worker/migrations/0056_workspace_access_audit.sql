@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS workspace_access_audit (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS workspace_access_slot ON workspace_access_audit(workspace_id,day,slot) WHERE day IS NOT NULL;
 CREATE INDEX IF NOT EXISTS workspace_access_history ON workspace_access_audit(workspace_id, occurred_at DESC, sequence DESC);
+CREATE INDEX IF NOT EXISTS workspace_access_denials ON workspace_access_audit(workspace_id, occurred_at DESC, sequence DESC) WHERE outcome='denied';
 CREATE INDEX IF NOT EXISTS workspace_access_expiry ON workspace_access_audit(occurred_at);
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON workspace_access_audit
 BEGIN SELECT RAISE(ABORT,'Audit records cannot be updated'); END;

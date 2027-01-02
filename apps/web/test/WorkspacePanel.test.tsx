@@ -167,9 +167,16 @@ it('loads audit evidence on demand and rejects unexpected payloads', async () =>
   );
   fireEvent.click(screen.getByRole('button', { name: 'view history' }));
   expect(await screen.findByText('revenue report')).toBeTruthy();
+  ownerFetch.mockResolvedValueOnce(
+    Response.json({
+      events: [{ ...event, sequence: 2, outcome: 'denied', operation: 'save_definition' }],
+      more: false,
+    }),
+  );
   fireEvent.click(screen.getByRole('checkbox', { name: 'Denied only' }));
   expect(screen.queryByText('revenue report')).toBeNull();
-  expect(screen.getByText('save definition')).toBeTruthy();
+  expect(await screen.findByText('save definition')).toBeTruthy();
+  expect(ownerFetch.mock.calls.at(-1)?.[0]).toBe('/v1/workspace/audit?outcome=denied');
   ownerFetch.mockResolvedValueOnce(
     Response.json({ events: [{ ...event, payload: 'unexpected' }], more: false }),
   );

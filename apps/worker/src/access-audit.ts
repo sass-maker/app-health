@@ -84,11 +84,11 @@ export async function auditAccess(
   }
 }
 
-export async function auditHistory(db: D1DatabaseLike, workspace: string) {
+export async function auditHistory(db: D1DatabaseLike, workspace: string, denied = false) {
   const { results } = await db
     .prepare(
       `SELECT sequence,occurred_at,channel,actor,authority,operation,outcome,app_id,environment_id,previous_state,next_state
-    FROM workspace_access_audit WHERE workspace_id=? AND occurred_at>=?
+    FROM workspace_access_audit WHERE workspace_id=? AND occurred_at>=? ${denied ? "AND outcome='denied'" : ''}
     ORDER BY occurred_at DESC,sequence DESC LIMIT 101`,
     )
     .bind(workspace, Date.now() - retention)

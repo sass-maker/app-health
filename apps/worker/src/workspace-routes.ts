@@ -39,7 +39,14 @@ async function workspaceResponse(request: Request, db: D1DatabaseLike, owner: Ow
       return json(403, { error: 'Workspace owner access required' });
     if (path === '/v1/workspace/audit')
       return request.method === 'GET'
-        ? json(200, await auditHistory(db, owner.workspaceId))
+        ? json(
+            200,
+            await auditHistory(
+              db,
+              owner.workspaceId,
+              new URL(request.url).searchParams.get('outcome') === 'denied',
+            ),
+          )
         : json(405, { error: 'Method not allowed' });
     const [, , , collection, id] = path.split('/');
     if (collection === 'members') return members(request, db, owner, id);

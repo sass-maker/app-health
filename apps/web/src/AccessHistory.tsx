@@ -9,8 +9,8 @@ export function AccessHistory({
   actors?: { audit_ref?: string; name: string }[];
 }) {
   const labels = new Map(actors.map((actor) => [actor.audit_ref, actor.name]));
-  const { page, state, load } = useAccessHistory();
   const [denied, setDenied] = useState(false);
+  const { page, state, load } = useAccessHistory(denied);
   const rows = page?.events.filter((row) => !denied || row.outcome === 'denied') ?? [];
   return (
     <section className="space-y-3 rounded-lg border p-4" aria-label="Access history">
@@ -37,7 +37,10 @@ export function AccessHistory({
               <input
                 type="checkbox"
                 checked={denied}
-                onChange={(e) => setDenied(e.target.checked)}
+                onChange={(e) => {
+                  setDenied(e.target.checked);
+                  load();
+                }}
               />
               Denied only
             </label>
@@ -87,13 +90,15 @@ export function AccessHistory({
   );
 }
 
-function useAccessHistory() {
+function useAccessHistory(denied: boolean) {
   const [page, setPage] = useState<WorkspaceAccessPage>();
   const [state, setState] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
   useEffect(() => {
     if (state !== 'loading') return;
     const controller = new AbortController();
-    void ownerFetch('/v1/workspace/audit', '', { signal: controller.signal })
+    void ownerFetch('/v1/workspace/audit' + (denied ? '?outcome=denied' : ''), '', {
+      signal: controller.signal,
+    })
       .then(async (response) => {
         if (!response.ok) throw Error();
         const data = WorkspaceAccessPageV1.parse(await response.json());
@@ -106,7 +111,7 @@ function useAccessHistory() {
         if (!controller.signal.aborted) setState('error');
       });
     return () => controller.abort();
-  }, [state]);
+  }, [state, denied]);
   return {
     page,
     state,
