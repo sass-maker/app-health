@@ -1,3 +1,4 @@
+import { auditHistory } from './access-audit.js';
 import { WorkspaceMemberInput } from '@app-health/contracts';
 import type { D1DatabaseLike } from './d1-adapter.js';
 import type { OwnerIdentity } from './identity.js';
@@ -24,6 +25,10 @@ export async function handleWorkspaceAccess(
     if (path === '/v1/invites/accept') return acceptInvitation(request, db, owner);
     if (owner.workspaceRole !== 'owner')
       return json(403, { error: 'Workspace owner access required' });
+    if (path === '/v1/workspace/audit')
+      return request.method === 'GET'
+        ? json(200, await auditHistory(db, owner.workspaceId))
+        : json(405, { error: 'Method not allowed' });
     const [, , , collection, id] = path.split('/');
     if (collection === 'members') return members(request, db, owner, id);
     if (collection === 'invites') return invites(request, db, owner, id);
@@ -126,7 +131,7 @@ async function acceptInvitation(request: Request, db: D1DatabaseLike, owner: Own
 
 function isWorkspaceRoute(path: string) {
   return (
-    ['/v1/workspaces', '/v1/invites/accept'].includes(path) ||
+    ['/v1/workspaces', '/v1/invites/accept', '/v1/workspace/audit'].includes(path) ||
     /^\/v1\/workspace\/(members|invites|api-tokens)(\/[^/]+)?$/.test(path)
   );
 }

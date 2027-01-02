@@ -113,3 +113,16 @@ function editorWriteAllowed(method: string, path: string) {
     /^\/v1\/(public-keys|native-keys)\/[^/]+\/revoke$/.test(path)
   );
 }
+
+export function auditRoute(path: string, method: string) {
+  const verb = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ? method : 'OTHER';
+  const access = /^\/v1\/workspace\/(members|invites|api-tokens|audit)(?:\/[^/]+)?$/.exec(path);
+  const resource =
+    access?.[1] ??
+    (definitionPath.test(path)
+      ? 'analytics/definitions'
+      : tokenReads.has(path) || dataReads.has(path)
+        ? path.slice(4)
+        : 'other');
+  return verb + ' ' + resource;
+}

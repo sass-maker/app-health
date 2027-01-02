@@ -309,9 +309,18 @@ function endpointReport(body: unknown, { limit, offset }: ReturnType<typeof endp
   };
 }
 
-async function callTool(params: unknown, owner: OwnerIdentity, origin: string, dispatch: Dispatch) {
+type Observe = (operation: string, status: number) => void;
+async function callTool(
+  params: unknown,
+  owner: OwnerIdentity,
+  origin: string,
+  dispatch: Dispatch,
+  observe?: Observe,
+) {
+  observe?.('unrecognized', 400);
   const { name, args } = resolveCall(params);
   const tool = tools.find((entry) => entry.name === name);
+  if (tool) observe?.(tool.name, tool.write && owner.apiPermission !== 'manage' ? 403 : 400);
   if (
     !tool ||
     (tool.write && owner.apiPermission !== 'manage') ||
@@ -378,6 +387,7 @@ export async function handleAnalyticsMcp(
   request: Request,
   owner: OwnerIdentity,
   dispatch: Dispatch,
+  observe?: Observe,
 ) {
   const origin = new URL(request.url).origin;
   if (request.headers.has('origin') && request.headers.get('origin') !== origin)
@@ -429,7 +439,7 @@ export async function handleAnalyticsMcp(
   else if (message.method === 'tools/list') result = { tools: catalog(owner) };
   else if (message.method === 'tools/call') {
     try {
-      result = await callTool(message.params, owner, origin, dispatch);
+      result = await callTool(message.params, owner, origin, dispatch, observe);
     } catch {
       return rpcError(message.id, -32602, 'Invalid or unauthorized tool arguments');
     }

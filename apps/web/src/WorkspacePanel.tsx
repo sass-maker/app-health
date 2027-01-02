@@ -1,3 +1,4 @@
+import { AccessHistory } from './AccessHistory.js';
 import { useEffect, useState, type FormEvent } from 'react';
 import { WorkspaceList } from '@app-health/contracts';
 import { Button } from '@saas-maker/ui/components/button';
@@ -485,6 +486,7 @@ export function WorkspacePanel({
                   </div>
                 </div>
               ) : null}
+              <AccessHistory key={scope.id + ':' + scope.epoch + ':' + revision} />
             </>
           ) : (
             <p className="text-xs text-muted-foreground">

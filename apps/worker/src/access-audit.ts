@@ -1,0 +1,94 @@
+import type { D1DatabaseLike } from './d1-adapter.js';
+import type { OwnerIdentity } from './identity.js';
+import { hashKey } from './crypto.js';
+import { auditRoute } from './access-policy.js';
+
+const retention = 30 * 86400000;
+export type AccessChannel = 'api' | 'account' | 'mcp';
+
+export function securitySignal(
+  channel: AccessChannel,
+  outcome: 'denied' | 'unavailable' | 'limit',
+) {
+  console.warn(JSON.stringify({ event: 'workspace_access', channel, outcome }));
+}
+
+export async function auditAccess(
+  db: D1DatabaseLike,
+  owner: OwnerIdentity,
+  channel: AccessChannel,
+  request: Request,
+  status: number,
+  tool?: string,
+) {
+  if (!owner.workspaceId) return;
+  try {
+    const url = new URL(request.url);
+    const operation = tool ?? auditRoute(url.pathname, request.method);
+    const scope = owner.apiScopes?.find(
+      (x) =>
+        x.app_id === url.searchParams.get('app_id') &&
+        x.environment_id === url.searchParams.get('environment_id'),
+    );
+    const outcome =
+      status === 401 || status === 403
+        ? 'denied'
+        : status >= 500
+          ? 'failed'
+          : status >= 400
+            ? 'invalid'
+            : 'allowed';
+    const actor = (
+      await hashKey(JSON.stringify([owner.workspaceId, owner.authKind, owner.id]))
+    ).slice(0, 16);
+    const now = Date.now();
+    const day = Math.floor(now / 86400000);
+    const result = await db
+      .prepare(
+        `INSERT INTO workspace_access_audit
+      (workspace_id,occurred_at,channel,actor,authority,operation,outcome,app_id,environment_id,day,slot)
+      SELECT ?,?,?,?,?,?,?,?,?,?,next FROM
+        (SELECT coalesce(max(slot),0)+1 AS next FROM workspace_access_audit WHERE workspace_id=? AND day=?) WHERE next<=2000`,
+      )
+      .bind(
+        owner.workspaceId,
+        now,
+        channel,
+        actor,
+        owner.apiPermission ?? owner.workspaceRole ?? 'unknown',
+        operation,
+        outcome,
+        scope?.app_id ?? null,
+        scope?.environment_id ?? null,
+        day,
+        owner.workspaceId,
+        day,
+      )
+      .run();
+    if (!result.success) securitySignal(channel, 'unavailable');
+    else if (result.meta.changes === 0) securitySignal(channel, 'limit');
+  } catch {
+    securitySignal(channel, 'unavailable');
+  }
+}
+
+export async function auditHistory(db: D1DatabaseLike, workspace: string) {
+  const { results } = await db
+    .prepare(
+      `SELECT sequence,occurred_at,channel,actor,authority,operation,outcome,app_id,environment_id,previous_state,next_state
+    FROM workspace_access_audit WHERE workspace_id=? AND occurred_at>=?
+    ORDER BY occurred_at DESC,sequence DESC LIMIT 101`,
+    )
+    .bind(workspace, Date.now() - retention)
+    .all();
+  return { events: results.slice(0, 100), more: results.length > 100 };
+}
+
+export async function expireAudit(db: D1DatabaseLike) {
+  return db
+    .prepare(
+      'DELETE FROM workspace_access_audit WHERE sequence IN (SELECT sequence FROM workspace_access_audit WHERE occurred_at < ? ORDER BY occurred_at LIMIT 1000)',
+    )
+    .bind(Date.now() - retention - 1000)
+    .run();
+}

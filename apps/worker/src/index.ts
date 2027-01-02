@@ -1,3 +1,4 @@
+import { auditAccess, securitySignal, expireAudit } from './access-audit.js';
 import { handleDailyProductActions } from './daily-product-actions.js';
 import { handleFleetOperations } from './operations.js';
 import {
@@ -1349,6 +1350,8 @@ async function handleAccountOwner(
       true,
     );
   const access = await handleWorkspaceAccess(request, env.DB, account.owner);
+  if (access && request.method !== 'GET')
+    await auditAccess(env.DB, account.owner, 'account', request, access.status);
   if (access) return completeWorkspaceAccess(access, request, env, account.workspace.id, path);
   const response = await handleOwnerRoutes(
     request,
@@ -1363,6 +1366,8 @@ async function handleAccountOwner(
       ...preloadedAccountCapability(account, capabilityScope),
     },
   );
+  if (request.method !== 'GET' || response.status === 403)
+    await auditAccess(env.DB, account.owner, 'account', request, response.status);
   if (timings && ownerHandlerStarted !== undefined)
     timings.ownerHandlerTotalMs = performance.now() - ownerHandlerStarted;
   if (path === '/v1/apps')
@@ -1478,6 +1483,7 @@ async function handleApiTokenOwner(
   ctx?: WorkerContext,
 ): Promise<Response> {
   const tokenOwner = env.DB ? await apiTokenIdentity(env.DB, token) : null;
+  if (!tokenOwner) securitySignal('api', 'denied');
   if (!tokenOwner)
     return json(401, { error: 'Invalid, expired or revoked workspace API token' }, true);
   const path = url.pathname;
@@ -1491,6 +1497,7 @@ async function handleApiTokenOwner(
     env,
     { ctx, ...(timings ? { timings } : {}) },
   );
+  await auditAccess(env.DB!, tokenOwner, 'api', request, response.status);
   // Do not expose diagnostics for route, authentication or permission errors.
   return finishBearerReportTiming(response, timings, started);
 }
@@ -1597,20 +1604,48 @@ async function handleMcpRequest(
   ctx?: WorkerContext,
 ) {
   const url = new URL(request.url);
-  if (request.headers.has('origin') && request.headers.get('origin') !== url.origin)
+  if (request.headers.has('origin') && request.headers.get('origin') !== url.origin) {
+    securitySignal('mcp', 'denied');
     return json(403, { error: 'Origin forbidden' }, true);
-  const owner = env.DB ? await apiTokenIdentity(env.DB, extractBearerKey(request)) : null;
-  if (!owner) return json(401, { error: 'Workspace API token required' }, true);
-  return handleAnalyticsMcp(request, owner, (toolRequest, identity) =>
-    handleOwnerRoutes(
-      toolRequest,
-      workspaceBundle(bundle, env.DB!, identity.workspaceId!),
-      identity,
-      new URL(toolRequest.url),
-      env,
-      { ctx },
-    ),
-  );
+  }
+  const db = env.DB;
+  const owner = db ? await apiTokenIdentity(db, extractBearerKey(request)) : null;
+  if (!owner || !db) {
+    securitySignal('mcp', 'denied');
+    return json(401, { error: 'Workspace API token required' }, true);
+  }
+  let operation: string | undefined;
+  let status: number | undefined;
+  let target = request;
+  try {
+    const response = await handleAnalyticsMcp(
+      request,
+      owner,
+      async (toolRequest, identity) => {
+        target = toolRequest;
+        status = 500;
+        const result = await handleOwnerRoutes(
+          toolRequest,
+          workspaceBundle(bundle, db, identity.workspaceId!),
+          identity,
+          new URL(toolRequest.url),
+          env,
+          { ctx },
+        );
+        status = result.status;
+        return result;
+      },
+      (name, code) => {
+        operation = name;
+        status = code;
+      },
+    );
+    status ??= response.status;
+    return response;
+  } finally {
+    if (operation || (status ?? 500) >= 400)
+      await auditAccess(db, owner, 'mcp', target, status ?? 500, operation ?? 'protocol');
+  }
 }
 
 async function maintainProductArchiveSafely(env: Env) {
@@ -1757,6 +1792,7 @@ const unmonitoredWorker = {
       );
       await control.cleanupBrowserQuotaExpired(Date.now() - 60 * 60 * 1000);
       if (env.APP_HEALTH_ACCOUNTS === 'enabled') {
+        await expireAudit(env.DB).catch(() => securitySignal('account', 'unavailable'));
         const accounts = await cleanupExpiredAccountRecords(env.DB);
         if (!accounts.ok) console.warn(JSON.stringify({ event: 'account_cleanup_failed' }));
       }

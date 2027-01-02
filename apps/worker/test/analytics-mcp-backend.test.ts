@@ -185,6 +185,24 @@ it('reads installation and paginated request measurements only for the authorize
         error: 'Credential or workspace role does not permit this route',
       });
     }
+    await call('save_definition', { definition: { private: 'do-not-record' } });
+    await call('do-not-record');
+    const audit = sqlite.prepare("SELECT * FROM workspace_access_audit WHERE channel='mcp'").all();
+    expect(audit).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          operation: 'request_failures',
+          app_id: 'app',
+          environment_id: 'env',
+          outcome: 'allowed',
+        }),
+        expect.objectContaining({ operation: 'request_health', app_id: null, outcome: 'denied' }),
+        expect.objectContaining({ operation: 'save_definition', outcome: 'denied' }),
+        expect.objectContaining({ operation: 'unrecognized', outcome: 'invalid' }),
+      ]),
+    );
+    expect(JSON.stringify(audit)).not.toContain('do-not-record');
+    expect(JSON.stringify(audit)).not.toContain(token.token);
   } finally {
     analytics.mockRestore();
     sqlite.close();
