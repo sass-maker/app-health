@@ -181,8 +181,94 @@ const json = (status: number, body: unknown) =>
 const rpcError = (id: unknown, code: number, message: string) =>
   json(200, { jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
+// Discovery and dispatch share the same closed read groups. Keep money,
+// site enumeration and both manage-only operations separate.
+const reports = [
+  {
+    name: 'service_health',
+    description: 'Check monitoring, alerts, installation, endpoint health or request failures.',
+    options: [
+      'monitoring_report',
+      'alerts',
+      'installation_status',
+      'request_health',
+      'request_failures',
+    ],
+  },
+  {
+    name: 'audience_analytics',
+    description: 'Read traffic, bot coverage, engagement, conversions or saved definitions.',
+    options: [
+      'traffic_report',
+      'traffic_quality',
+      'daily_engagement',
+      'conversion_report',
+      'list_definitions',
+    ],
+  },
+];
+
+function describeTool(tool: (typeof tools)[number]) {
+  return {
+    name: tool.name,
+    description: tool.description,
+    inputSchema: {
+      type: 'object',
+      properties: tool.properties,
+      required: tool.required,
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: !tool.write,
+      destructiveHint: tool.name === 'delete_definition',
+    },
+  };
+}
+
+function catalog(owner: OwnerIdentity) {
+  const available = tools.filter((tool) => !tool.write || owner.apiPermission === 'manage');
+  const standalone = available.filter(
+    (tool) => !reports.some((group) => group.options.includes(tool.name)),
+  );
+  return [
+    ...standalone.map(describeTool),
+    ...reports.map((group) => ({
+      name: group.name,
+      description: group.description + ' Supply exactly one named option containing its arguments.',
+      inputSchema: {
+        type: 'object',
+        properties: Object.fromEntries(
+          available
+            .filter((tool) => !tool.write && group.options.includes(tool.name))
+            .map((tool) => [
+              tool.name,
+              { ...describeTool(tool).inputSchema, description: tool.description },
+            ]),
+        ),
+        additionalProperties: false,
+        minProperties: 1,
+        maxProperties: 1,
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    })),
+  ];
+}
+
+function resolveCall(params: unknown) {
+  if (!params || typeof params !== 'object') throw new Error('Invalid tool parameters');
+  const { name, arguments: args = {} } = params as { name?: unknown; arguments?: unknown };
+  const group = reports.find((report) => report.name === name);
+  if (!group) return { name, args };
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid option');
+  const keys = Object.keys(args);
+  const option = keys[0];
+  if (keys.length !== 1 || !option || !group.options.includes(option))
+    throw new Error('Select one report');
+  return { name: option, args: (args as Record<string, unknown>)[option] };
+}
+
 export function integrationSkill(owner: OwnerIdentity, origin: string) {
-  return `---\nname: app-health-instance\ndescription: Query this App Health instance and manage authorized conversion definitions.\n---\n\n# App Health\n\nUse the stateless Streamable HTTP MCP endpoint at ${origin}/v1/mcp.\nAuthenticate with Authorization: Bearer and an App Health workspace API token.\nKeep the token in your client's secret configuration. Never place it in browser storage, source control, prompts, URLs, or report output.\n\nThe token is restricted to these project/environment pairs:\n${(owner.apiScopes ?? []).map((scope) => `- ${scope.app_id} / ${scope.environment_id}`).join('\n')}\n\nAvailable reports include traffic and named events, archived goals/funnels/properties, and recorded revenue. Read sampling and source-coverage fields before interpreting counts. Revenue currencies remain separate. No provider completeness is inferred. For revenue_report, the default is custom recorded cashflows; pass basis=provider (or provider=stripe|polar|dodo) for connected-provider revenue and read coverage_note.\n\n${owner.apiPermission === 'manage' ? 'This token can also create, update and delete goals, funnels and saved segments.' : 'This token is read-only.'}\nIt cannot create API tokens, manage members or invitations, rotate ingest keys, or publish analytics shares.\n\nCall sites first, then a report with explicit app_id and environment_id. Use installation_status to confirm the first and latest accepted backend request. Use request_health to inspect aggregated route measurements and follow next_offset to page. Use request_failures to inspect retained 4xx and 5xx samples for that environment. Use traffic_quality for recognized bot attempts and their sampling or coverage status. Use daily_engagement for the last completed Asia/Kolkata day or specify a date in YYYY-MM-DD format; pass speed_class to include the scoped daily speed report. Use short periods when archive limits are reached. For conversion definitions, list_definitions precedes any mutation; reuse an existing definition id when updating.\n`;
+  return `---\nname: app-health-instance\ndescription: Query this App Health instance and manage authorized conversion definitions.\n---\n\n# App Health\n\nUse the stateless Streamable HTTP MCP endpoint at ${origin}/v1/mcp.\nAuthenticate with Authorization: Bearer and an App Health workspace API token.\nKeep the token in your client's secret configuration. Never place it in browser storage, source control, prompts, URLs, or report output.\n\nThe token is restricted to these project/environment pairs:\n${(owner.apiScopes ?? []).map((scope) => `- ${scope.app_id} / ${scope.environment_id}`).join('\n')}\n\nAvailable reports include traffic and named events, archived goals/funnels/properties, and recorded revenue. Read sampling and source-coverage fields before interpreting counts. Revenue currencies remain separate. No provider completeness is inferred. For revenue_report, the default is custom recorded cashflows; pass basis=provider (or provider=stripe|polar|dodo) for connected-provider revenue and read coverage_note.\n\n${owner.apiPermission === 'manage' ? 'This token can also create, update and delete goals, funnels and saved segments.' : 'This token is read-only.'}\nIt cannot create API tokens, manage members or invitations, rotate ingest keys, or publish analytics shares.\n\nCall sites first. Use service_health for backend checks, audience_analytics for engagement and conversions, and revenue_report for cashflows. For grouped tools pass one named option with app_id and environment_id inside it, for example service_health({alerts: {app_id, environment_id}}). Use installation_status to confirm the first and latest accepted backend request. Use request_health to inspect aggregated route measurements and follow next_offset to page. Use request_failures to inspect retained 4xx and 5xx samples for that environment. Use traffic_quality for recognized bot attempts and their sampling or coverage status. Use daily_engagement for the last completed Asia/Kolkata day or specify a date in YYYY-MM-DD format; pass speed_class to include the scoped daily speed report. Use short periods when archive limits are reached. For conversion definitions, list_definitions precedes any mutation; reuse an existing definition id when updating.\n`;
 }
 
 function revenuePath(input: Record<string, unknown>) {
@@ -224,8 +310,7 @@ function endpointReport(body: unknown, { limit, offset }: ReturnType<typeof endp
 }
 
 async function callTool(params: unknown, owner: OwnerIdentity, origin: string, dispatch: Dispatch) {
-  if (!params || typeof params !== 'object') throw new Error('Invalid tool parameters');
-  const { name, arguments: args = {} } = params as { name?: unknown; arguments?: unknown };
+  const { name, args } = resolveCall(params);
   const tool = tools.find((entry) => entry.name === name);
   if (
     !tool ||
@@ -341,25 +426,7 @@ export async function handleAnalyticsMcp(
       serverInfo: { name: 'App Health', version: '1.0.0' },
     };
   } else if (message.method === 'ping') result = {};
-  else if (message.method === 'tools/list')
-    result = {
-      tools: tools
-        .filter((tool) => !tool.write || owner.apiPermission === 'manage')
-        .map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-          inputSchema: {
-            type: 'object',
-            properties: tool.properties,
-            required: tool.required,
-            additionalProperties: false,
-          },
-          annotations: {
-            readOnlyHint: !tool.write,
-            destructiveHint: tool.name === 'delete_definition',
-          },
-        })),
-    };
+  else if (message.method === 'tools/list') result = { tools: catalog(owner) };
   else if (message.method === 'tools/call') {
     try {
       result = await callTool(message.params, owner, origin, dispatch);
