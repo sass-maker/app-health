@@ -32,7 +32,10 @@ it('isolates history by workspace and role and keeps inputs out of evidence', as
       expect((await handleWorkspaceAccess(request, db, other))?.status).toBe(403);
     const history = await (await handleWorkspaceAccess(request, db, owner))!.json();
     expect(history).toMatchObject({
-      events: [{ outcome: 'denied', operation: 'DELETE members' }],
+      events: [
+        { outcome: 'denied', operation: 'GET audit' },
+        { outcome: 'denied', operation: 'DELETE members' },
+      ],
       more: false,
     });
     expect(JSON.stringify(history)).not.toMatch(/private|Name|user/);
@@ -47,7 +50,11 @@ it('isolates history by workspace and role and keeps inputs out of evidence', as
     sqlite.exec(
       "INSERT INTO workspace_access_audit(workspace_id,occurred_at,channel,actor,authority,operation,outcome) VALUES('ws',1,'api','ref','read','sites','allowed')",
     );
-    expect((await expireAudit(db)).meta.changes).toBe(1);
+    sqlite.exec(`WITH RECURSIVE tally(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM tally WHERE i<1000)
+ INSERT INTO workspace_access_audit(workspace_id,occurred_at,channel,actor,authority,operation,outcome)
+ SELECT 'ws',1,'api','ref','read','sites','allowed' FROM tally`);
+    expect(await expireAudit(db)).toBe(1001);
+    expect(sqlite.prepare('SELECT count(*) AS n FROM workspace_access_audit').get()?.n).toBe(2);
   } finally {
     sqlite.close();
   }

@@ -1350,8 +1350,6 @@ async function handleAccountOwner(
       true,
     );
   const access = await handleWorkspaceAccess(request, env.DB, account.owner);
-  if (access && request.method !== 'GET')
-    await auditAccess(env.DB, account.owner, 'account', request, access.status);
   if (access) return completeWorkspaceAccess(access, request, env, account.workspace.id, path);
   const response = await handleOwnerRoutes(
     request,

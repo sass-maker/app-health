@@ -91,10 +91,22 @@ export async function auditHistory(db: D1DatabaseLike, workspace: string) {
 }
 
 export async function expireAudit(db: D1DatabaseLike) {
-  return db
-    .prepare(
-      'DELETE FROM workspace_access_audit WHERE sequence IN (SELECT sequence FROM workspace_access_audit WHERE occurred_at < ? ORDER BY occurred_at LIMIT 1000)',
-    )
-    .bind(Date.now() - retention - 1000)
-    .run();
+  let deleted = 0;
+  const cutoff = Date.now() - retention - 1000;
+  for (let batch = 0; batch < 5; batch++) {
+    const result = await db
+      .prepare(
+        'DELETE FROM workspace_access_audit WHERE sequence IN (SELECT sequence FROM workspace_access_audit WHERE occurred_at < ? ORDER BY occurred_at LIMIT 1000)',
+      )
+      .bind(cutoff)
+      .run();
+    if (!result.success) {
+      securitySignal('account', 'unavailable');
+      return deleted;
+    }
+    deleted += result.meta.changes ?? 0;
+    if ((result.meta.changes ?? 0) < 1000) return deleted;
+  }
+  securitySignal('account', 'limit');
+  return deleted;
 }

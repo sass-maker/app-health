@@ -1,4 +1,4 @@
-import { auditHistory, auditReference } from './access-audit.js';
+import { auditHistory, auditReference, auditAccess } from './access-audit.js';
 import { WorkspaceMemberInput } from '@app-health/contracts';
 import type { D1DatabaseLike } from './d1-adapter.js';
 import type { OwnerIdentity } from './identity.js';
@@ -13,6 +13,18 @@ export async function handleWorkspaceAccess(
   db: D1DatabaseLike,
   owner: OwnerIdentity,
 ): Promise<Response | null> {
+  const response = await workspaceResponse(request, db, owner);
+  if (
+    response &&
+    owner.authKind === 'account' &&
+    (request.method !== 'GET' || response.status === 403)
+  ) {
+    await auditAccess(db, owner, 'account', request, response.status);
+  }
+  return response;
+}
+
+async function workspaceResponse(request: Request, db: D1DatabaseLike, owner: OwnerIdentity) {
   const path = new URL(request.url).pathname;
   if (!isWorkspaceRoute(path)) return null;
   if (owner.authKind !== 'account' || !owner.workspaceId)

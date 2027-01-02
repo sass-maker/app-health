@@ -33,7 +33,7 @@ BEGIN
   INSERT INTO workspace_access_audit(workspace_id,occurred_at,channel,actor,authority,operation,outcome,app_id,environment_id,previous_state,next_state)
   VALUES(NEW.workspace_id,unixepoch()*1000,'change','database','system','workspace_members.update','allowed',NULL,NULL,OLD.role,NEW.role);
 END;
-CREATE TRIGGER IF NOT EXISTS audit_workspace_members_delete AFTER DELETE ON workspace_members
+CREATE TRIGGER IF NOT EXISTS audit_workspace_members_delete AFTER DELETE ON workspace_members WHEN EXISTS(SELECT 1 FROM workspaces WHERE id=OLD.workspace_id)
 BEGIN
   INSERT INTO workspace_access_audit(workspace_id,occurred_at,channel,actor,authority,operation,outcome,app_id,environment_id,previous_state,next_state)
   VALUES(OLD.workspace_id,unixepoch()*1000,'change','database','system','workspace_members.delete','allowed',NULL,NULL,OLD.role,NULL);
@@ -48,7 +48,7 @@ BEGIN
   INSERT INTO workspace_access_audit(workspace_id,occurred_at,channel,actor,authority,operation,outcome,app_id,environment_id,previous_state,next_state)
   VALUES(NEW.workspace_id,unixepoch()*1000,'change','database','system','workspace_api_tokens.update','allowed',NULL,NULL,CASE WHEN OLD.revoked_at IS NULL THEN OLD.permission ELSE 'revoked' END,CASE WHEN NEW.revoked_at IS NULL THEN NEW.permission ELSE 'revoked' END);
 END;
-CREATE TRIGGER IF NOT EXISTS audit_workspace_api_tokens_delete AFTER DELETE ON workspace_api_tokens
+CREATE TRIGGER IF NOT EXISTS audit_workspace_api_tokens_delete AFTER DELETE ON workspace_api_tokens WHEN EXISTS(SELECT 1 FROM workspaces WHERE id=OLD.workspace_id)
 BEGIN
   INSERT INTO workspace_access_audit(workspace_id,occurred_at,channel,actor,authority,operation,outcome,app_id,environment_id,previous_state,next_state)
   VALUES(OLD.workspace_id,unixepoch()*1000,'change','database','system','workspace_api_tokens.delete','allowed',NULL,NULL,CASE WHEN OLD.revoked_at IS NULL THEN OLD.permission ELSE 'revoked' END,NULL);
@@ -63,7 +63,7 @@ BEGIN
   INSERT INTO workspace_access_audit(workspace_id,occurred_at,channel,actor,authority,operation,outcome,app_id,environment_id,previous_state,next_state)
   VALUES(NEW.workspace_id,unixepoch()*1000,'change','database','system','analytics_definitions.update','allowed',NEW.app_id,NEW.environment_id,OLD.kind,NEW.kind);
 END;
-CREATE TRIGGER IF NOT EXISTS audit_analytics_definitions_delete AFTER DELETE ON analytics_definitions
+CREATE TRIGGER IF NOT EXISTS audit_analytics_definitions_delete AFTER DELETE ON analytics_definitions WHEN EXISTS(SELECT 1 FROM workspaces WHERE id=OLD.workspace_id)
 BEGIN
   INSERT INTO workspace_access_audit(workspace_id,occurred_at,channel,actor,authority,operation,outcome,app_id,environment_id,previous_state,next_state)
   VALUES(OLD.workspace_id,unixepoch()*1000,'change','database','system','analytics_definitions.delete','allowed',OLD.app_id,OLD.environment_id,OLD.kind,NULL);
